@@ -15,6 +15,8 @@ pytestmark = pytest.mark.skipif(not POWERSHELL, reason='PowerShell is unavailabl
 @pytest.mark.parametrize('mode, expected', [
     ([], ['--max-tasks', '3']),
     (['-MaxTasks', '1'], ['--max-tasks', '1']),
+    (['-MaxTasks', '3', '-StopAt', '2030-12-12T21:30:00+08:00'],
+     ['--max-tasks', '3', '--stop-at', '2030-12-12T21:30:00+08:00']),
     (['-Continuous', '-RestartBeforeLoop'], ['--continuous', '--restart-before-loop']),
     (['-Continuous', '-ContinueAfterFailure', '-StopFile', 'operator request.stop'],
      ['--continuous', '--continue-after-failure', '--stop-file']),
@@ -77,6 +79,7 @@ def test_dispatch_preserves_arguments_and_runner_exit_without_a_device(tmp_path,
         str(ROOT / 'scripts/windows/run-alas-local-scheduler.ps1'),
         '-BundleDirectory', str(tmp_path), '-MaxTasks', '1',
         '-RestartBeforeLoop', '-Output', str(tmp_path / 'receipt with spaces.json'),
+        '-StopAt', '2030-12-12T21:30:00+08:00',
     ], env={**os.environ, 'ALAS_LAUNCH_TEST_CAPTURE': str(capture),
             'ALAS_LAUNCH_TEST_EXIT': str(exit_code)},
         capture_output=True, text=True, encoding='utf-8', timeout=30)
@@ -84,6 +87,104 @@ def test_dispatch_preserves_arguments_and_runner_exit_without_a_device(tmp_path,
     dispatched = json.loads(capture.read_text(encoding='utf-8-sig'))
     assert dispatched['arguments'][2] == 'runtime with spaces'
     assert '--restart-before-loop' in dispatched['arguments']
+    assert dispatched['arguments'][dispatched['arguments'].index('--stop-at') + 1] == '2030-12-12T21:30:00+08:00'
     assert dispatched['arguments'][-2:] == ['--budget', manifest['scheduler_budgets'][0]]
     assert dispatched['path'].startswith('adb tools' + os.pathsep)
     assert not (tmp_path / 'receipt with spaces.json').exists()
+
+
+def managed_command(bundle, *args, shell=POWERSHELL):
+    return subprocess.run([
+        shell, '-NoProfile', '-NonInteractive', '-File',
+        str(ROOT / 'scripts/windows/run-alas-local-scheduler.ps1'),
+        '-BundleDirectory', str(bundle), *args,
+    ], capture_output=True, text=True, encoding='utf-8', timeout=30)
+
+
+@pytest.fixture
+def managed(tmp_path):
+    bundle = tmp_path / 'retained bundle'
+    (bundle / 'config').mkdir(parents=True)
+    (bundle / 'manifest.json').write_text(json.dumps({
+        'python': 'not-invoked', 'alas_root': str(bundle), 'scheduler_managed': True,
+        'runtime_config': 'runtime-config.json', 'scheduler_config': 'regular',
+        'scheduler_seed': 'obsolete', 'scheduler_stop_local': '22:30',
+        'observer': {'revision': 'retained'},
+    }), encoding='utf-8')
+    (bundle / 'config' / 'regular.json').write_text(json.dumps({
+        'Main': {'Scheduler': {'Enable': False}},
+        'Research': {'Scheduler': {'Enable': True, 'NextRun': '2026-12-18 01:32:21'}},
+    }), encoding='utf-8')
+    return bundle
+
+
+def test_managed_plan_is_read_only_and_explicit_deadline_wins(managed):
+    files = {p: p.read_bytes() for p in managed.rglob('*') if p.is_file()}
+    for extra in ([], ['-StopAt', '2031-05-01T15:00:00+08:00']):
+        result = managed_command(managed, '-Continuous', '-Plan', *extra)
+        assert result.returncode == 0, result.stderr
+        plan = json.loads(result.stdout.lstrip('\ufeff'))
+        args = plan['arguments']
+        assert plan['managed'] and '--restart-before-loop' in args
+        assert args[args.index('--runtime-config') + 1] == str(managed / 'runtime-config.json')
+        assert args[args.index('--stop-file') + 1] == plan['output'] + '.stop'
+        assert plan['schedule'] == [{'task': 'Research', 'next_run': '2026-12-18 01:32:21'}]
+        assert plan['stop_at'] == extra[-1] if extra else 'T22:30:00' in plan['stop_at']
+    assert files == {p: p.read_bytes() for p in managed.rglob('*') if p.is_file()}
+
+
+@pytest.mark.parametrize('shell', sorted({p for p in (POWERSHELL, shutil.which('powershell.exe')) if p}))
+def test_managed_status_and_stop_use_only_current_receipt(managed, shell):
+    status = managed_command(managed, '-Status', shell=shell)
+    assert not json.loads(status.stdout.lstrip('\ufeff'))['running'], status.stderr
+    receipt, stop = managed / 'run.json', managed / 'request.stop'
+    (managed / 'operator-current.json').write_text(json.dumps({
+        'output': str(receipt), 'pid': os.getpid(), 'stop_file': str(stop)
+    }), encoding='utf-8')
+    receipt.write_text(json.dumps({'terminal': True, 'passed': False,
+                                   'tasks': [{'command': 'daily', 'terminal': True, 'return': None}],
+                                   'project': {'cleanup_completed': True}}), encoding='utf-8')
+    status = json.loads(managed_command(managed, '-Status', shell=shell).stdout.lstrip('\ufeff'))
+    assert status['failed_commands'] == ['daily'] and status['passed'] is False
+    assert status['project_cleanup_completed']
+    assert managed_command(managed, '-RequestStop', shell=shell).returncode != 0
+    assert not stop.exists()
+    receipt.write_text(json.dumps({'terminal': False, 'passed': False, 'tasks': [{'command': 'daily'}]}), encoding='utf-8')
+    status = json.loads(managed_command(managed, '-Status', shell=shell).stdout.lstrip('\ufeff'))
+    assert status['running'] and status['last_command'] == 'daily'
+    assert status['passed'] is None
+    assert managed_command(managed, '-RequestStop', shell=shell).returncode == 0
+    assert stop.is_file()
+    stop.write_text('original request')
+    assert managed_command(managed, '-RequestStop', shell=shell).returncode == 0
+    assert stop.read_text() == 'original request'
+
+
+@pytest.mark.parametrize('named, running, expected', [
+    ('', 'unrelated', 'False'),
+    ('another-project', '', 'True'),
+    ('', 'alas-redroid-wsl-localdev', 'True'),
+    ('', 'alas-redroid-wsl-api31-extra', 'False'),
+    ('', 'read-error', 'refused'),
+])
+def test_keepalive_cleanup_checks_only_running_containers(named, running, expected):
+    # Execute the manager function in isolation. Windows PowerShell 5.1 treats
+    # stderr on inspect of a missing historical container as an exception.
+    script = (ROOT / 'scripts/windows/manage-redroid-wsl-local-dev.ps1').read_text(encoding='utf8')
+    check = script[script.index('function Test-ManagedContainerRunning'):script.index('switch ($Action)')]
+    stub = r"""
+$ErrorActionPreference = 'Stop'
+function wsl.exe {
+    if ($args -notcontains 'ps') { throw 'unexpected container operation' }
+    $global:LASTEXITCODE = 0
+    if ($args -contains '--filter') { return $env:ALAS_TEST_NAMED }
+    if ($env:ALAS_TEST_RUNNING -eq 'read-error') { $global:LASTEXITCODE = 1; return }
+    return @('unrelated', $env:ALAS_TEST_RUNNING)
+}
+"""
+    result = subprocess.run([
+        shutil.which('powershell.exe') or POWERSHELL, '-NoProfile', '-NonInteractive',
+        '-Command', stub + check + "\ntry { Test-ManagedContainerRunning } catch { 'refused' }",
+    ], capture_output=True, text=True, timeout=20,
+        env={**os.environ, 'ALAS_TEST_NAMED': named, 'ALAS_TEST_RUNNING': running})
+    assert result.returncode == 0 and result.stdout.strip() == expected, result.stderr

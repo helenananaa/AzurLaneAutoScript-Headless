@@ -23,12 +23,14 @@ def test_native_loop_stop_exit_preserves_real_failure_codes(code, requested):
     if requested:
         stop.set()
     app = SimpleNamespace(stop_event=stop, loop=Mock(side_effect=SystemExit(code)))
+    config_class = SimpleNamespace(stop_event=None)
     if requested and code in (None, 0):
-        assert module.run_native_loop(app) is True
+        assert module.run_native_loop(app, config_class) is True
     else:
         with pytest.raises(SystemExit) as caught:
-            module.run_native_loop(app)
+            module.run_native_loop(app, config_class)
         assert caught.value.code == code
+    assert config_class.stop_event is None
     app.loop.assert_called_once_with()
 
 
@@ -58,13 +60,38 @@ def test_native_loop_normal_return_reports_actual_stop_request(requested):
     if requested:
         stop.set()
     app = SimpleNamespace(stop_event=stop, loop=Mock(return_value=None))
-    assert module.run_native_loop(app) is requested
+    assert module.run_native_loop(app, SimpleNamespace()) is requested
     app.loop.assert_called_once_with()
 
 
 def test_native_loop_return_without_optional_stop_event_is_not_stop_evidence():
     from types import SimpleNamespace
     assert module.run_native_loop(SimpleNamespace(loop=lambda: None)) is False
+
+
+def test_stop_reaches_native_sortie_boundary_after_config_reload_and_copy(tmp_path):
+    import threading
+    from types import SimpleNamespace
+
+    previous = threading.Event()
+
+    class Config:
+        stop_event = previous
+
+    stop = threading.Event()
+    request = tmp_path / 'operator.stop'
+    initial = Config()
+
+    def loop():
+        reloaded = Config()
+        campaign = copy.deepcopy(reloaded)
+        assert not campaign.stop_event.is_set()
+        request.touch()
+        module.watch_stop_file(request, stop, threading.Event())
+        assert all(cfg.stop_event.is_set() for cfg in (initial, reloaded, campaign))
+
+    assert module.run_native_loop(SimpleNamespace(loop=loop, stop_event=stop), Config)
+    assert Config.stop_event is previous and not previous.is_set()
 
 
 def test_stop_file_watcher_finishes_without_requesting_stop(tmp_path):
@@ -119,9 +146,8 @@ def test_oracle_rebuild_keeps_one_session_failure_diagnostic():
     from types import SimpleNamespace
     from unittest.mock import Mock
     from tests.semantic_support.observer_fixtures import FakeBackend, make_oracle
-    main = next(node for node in ast.parse(Path(module.__file__).read_text(encoding='utf8')).body
-                if isinstance(node, ast.FunctionDef) and node.name == 'main')
-    bind = next(node for node in ast.walk(main) if isinstance(node, ast.FunctionDef) and node.name == 'bind_runtime')
+    tree = ast.parse(Path(module.__file__).read_text(encoding='utf8'))
+    bind = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == 'bind_runtime')
     harness = 'def fixture(app, current):\n    session = oracle = last_observed_state = None\n    instrumented, instrumented_sessions, action_receipts_seen = [], [], []\n'
     harness += '\n'.join('    ' + line for line in ast.unparse(bind).splitlines())
     harness += '\n    return bind_runtime\n'
@@ -141,6 +167,11 @@ def test_oracle_rebuild_keeps_one_session_failure_diagnostic():
         _frame_or_live_observation_oracle=lambda: selected.oracle)
     record = {'actions': []}
     bind_runtime = namespace['fixture'](SimpleNamespace(device=SimpleNamespace(semantic_adapter=session)), record)
+    open_ready = session.open
+    session.open = Mock(side_effect=AssertionError('cold Restart must create the game first'))
+    bind_runtime(before_cold_start=True)
+    session.open.assert_not_called()
+    session.open = open_ready
     bind_runtime()
     selected.oracle = make_oracle(FakeBackend([]))
     bind_runtime()
@@ -258,6 +289,66 @@ def test_continuous_mode_leaves_failed_task_delay_and_reselection_to_alas():
     assert module.should_stop(False, 3, 3, continue_after_failure=True)
 
 
+@pytest.mark.parametrize('wrong', ['Serial', 'PackageName', None])
+def test_managed_config_only_resumes_own_saved_device_without_reset(tmp_path, wrong):
+    import json
+    from types import SimpleNamespace
+    runtime = SimpleNamespace(serial='127.0.0.1:5678', package='example.game')
+    (tmp_path / 'config').mkdir()
+    path = tmp_path / 'config' / 'daily.json'
+    emulator = {'Serial': runtime.serial, 'PackageName': runtime.package}
+    with pytest.raises(ValueError, match='existing persistent'):
+        module.prepare_run_config(tmp_path, {}, None, 'daily', runtime=runtime)
+    assert not path.exists()
+    if wrong:
+        emulator[wrong] = 'another'
+    saved = {'Alas': {'Emulator': emulator, 'Error': {'SaveError': False, 'OnePushConfig': ''}},
+             'Daily': {'Scheduler': {'NextRun': '2026-12-19 12:00:00'}, 'future': 10}}
+    raw = json.dumps(saved)
+    path.write_text(raw, encoding='utf-8')
+    if wrong:
+        with pytest.raises(ValueError, match='device or package'):
+            module.prepare_run_config(tmp_path, {}, None, 'daily', runtime=runtime)
+    else:
+        assert module.prepare_run_config(tmp_path, {}, None, 'daily', runtime=runtime)[2] == saved
+    assert path.read_text(encoding='utf-8') == raw
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows local scheduler')
+def test_local_device_ownership_ends_on_exit_and_is_scoped_to_port(tmp_path):
+    with module.scheduler_owner(tmp_path, '127.0.0.1:5588'):
+        with module.scheduler_owner(tmp_path, '127.0.0.1:5589'):
+            with pytest.raises(ValueError, match='already owns'):
+                with module.scheduler_owner(tmp_path, '127.0.0.1:5588'):
+                    pytest.fail('duplicate input owner')
+    with module.scheduler_owner(tmp_path, '127.0.0.1:5588'):
+        pass
+
+
+@pytest.mark.parametrize('owned, failure', [(True, 'boot'), (True, 'native'), (False, None)])
+def test_project_unwinds_after_start_including_boot_failure(owned, failure):
+    from unittest.mock import Mock
+    backend = Mock()
+    instance = {'owned': owned, 'initially_running': not owned}
+    backend.start.return_value = instance
+    backend.wait_android_ready.return_value = {'boot_completed': True}
+    if failure == 'boot':
+        backend.wait_adb.side_effect = RuntimeError('boot')
+    record = {}
+    def run():
+        with module.managed_project(backend, record):
+            assert record['boot_completed']
+            if failure == 'native':
+                raise RuntimeError('native')
+    if failure:
+        with pytest.raises(RuntimeError, match=failure):
+            run()
+    else:
+        run()
+    backend.stop.assert_called_once_with(instance)
+    assert record['cleanup_completed'] and record['owned'] is owned
+
+
 def test_continuous_mode_has_no_qualification_task_count_cutoff():
     assert not module.should_stop(True, 1000, None, continue_after_failure=True)
     assert not module.should_stop(None, 1000, None, continue_after_failure=True)
@@ -363,6 +454,59 @@ def test_native_owner_recovery_cannot_enable_disabled_task():
         module.request_startup_task(app, 'Tactical')
     assert app.run is original
     config.override.assert_not_called()
+
+
+def test_expired_deadline_refuses_start_before_loading_config(monkeypatch, tmp_path, capsys):
+    import sys
+    monkeypatch.setattr(sys, 'argv', [
+        'scheduler', '--alas-root', str(tmp_path), '--seed-config', 'unused',
+        '--driver-revision', 'revision', '--output', str(tmp_path / 'receipt.json'),
+        '--continuous', '--login-before-loop', '--stop-at', '2000-01-01T21:30:00+08:00'])
+    with pytest.raises(SystemExit, match='2'):
+        module.main()
+    assert 'stop-at has already elapsed' in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_managed_stop_during_boot_skips_restart_and_preserves_all_timers(tmp_path, monkeypatch):
+    import json
+    import os
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    monkeypatch.setattr(sys, 'path', sys.path.copy())
+    monkeypatch.setattr(os, 'environ', os.environ.copy())
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / 'config').mkdir()
+    saved = tmp_path / 'config' / 'local.json'
+    stop = tmp_path / 'day.stop'
+    output = tmp_path / 'receipt.json'
+    runtime = Mock(serial='127.0.0.1:5593', package='example.game', adb='adb', adb_server_port=5037)
+    runtime.start.return_value = {'owned': True}
+    runtime.wait_android_ready.side_effect = lambda *_: (stop.touch() or {'boot_completed': True})
+    cfg = {'Alas': {'Emulator': {'Serial': runtime.serial, 'PackageName': runtime.package},
+                    'Error': {'OnePushConfig': '', 'SaveError': False}},
+           'Research': {'Scheduler': {'Enable': True, 'NextRun': '2030-04-05 01:30:00'}}}
+    saved.write_text(json.dumps(cfg), encoding='utf8')
+    monkeypatch.setattr(module, 'project_backend', lambda path: runtime)
+    app = Mock()
+    monkeypatch.setitem(sys.modules, 'alas', SimpleNamespace(
+        AzurLaneAutoScript=lambda name: app, inflection=Mock()))
+    monkeypatch.setitem(sys.modules, 'module.config.config', SimpleNamespace(AzurLaneConfig=Mock()))
+    monkeypatch.setattr(sys, 'argv', [
+        'scheduler', '--alas-root', str(tmp_path), '--seed-config', 'missing',
+        '--persistent-config', 'local', '--driver-revision', 'fixture',
+        '--runtime-config', str(tmp_path / 'runtime.json'), '--output', str(output),
+        '--restart-before-loop', '--stop-file', str(stop), '--continuous'])
+    assert module.main() == 1
+    result = json.loads(output.read_bytes())
+    assert result['project']['cleanup_completed'] and result['stopped_before_loop']
+    assert result['terminal'] and not result['passed'] and result['tasks'] == []
+    assert result['cooperative_stop_request']['reason'] == 'stop-file'
+    assert result['resumed_config'] and result['source_config'] == 'local'
+    assert result['final_config'] == cfg == json.loads(saved.read_bytes())
+    app.config.task_call.assert_not_called()
+    app.loop.assert_not_called()
+    runtime.stop.assert_called_once_with({'owned': True})
 
 
 def test_operator_deadline_requests_existing_stop_without_stop_file(monkeypatch):

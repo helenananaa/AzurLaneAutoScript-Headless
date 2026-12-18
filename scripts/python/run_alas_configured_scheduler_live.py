@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, ExitStack
 import copy
 import dataclasses
 from datetime import datetime
@@ -10,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -92,17 +94,76 @@ def prepare_config(seed, campaign_run_limit):
     return config, overrides
 
 
-def prepare_run_config(alas_root, seed, campaign_run_limit, persistent_name=None):
-    """Keep native timers and progress when resuming a named ALAS config."""
-    name = persistent_name or '_codex_scheduler_' + uuid.uuid4().hex
+def config_path(alas_root, name):
     if Path(name).name != name or name in ('.', '..') or '/' in name or '\\' in name:
         raise ValueError('config name must be a name within the ALAS config directory')
-    path = alas_root / 'config' / (name + '.json')
+    return alas_root / 'config' / (name + '.json')
+
+
+def prepare_run_config(alas_root, seed, campaign_run_limit, persistent_name=None, *, runtime=None):
+    """Keep native timers and progress when resuming a named ALAS config."""
+    name = persistent_name or '_codex_scheduler_' + uuid.uuid4().hex
+    path = config_path(alas_root, name)
     resumed = bool(persistent_name and path.exists())
-    source = json.loads(path.read_text(encoding='utf-8')) if resumed else seed
+    if runtime is not None and not resumed:
+        raise ValueError('managed scheduler needs its existing persistent config; check the bundle before recovery')
+    source = json.loads(path.read_text(encoding='utf-8-sig')) if resumed else seed
+    if runtime is not None:
+        emulator = source['Alas']['Emulator']
+        if emulator.get('Serial') != runtime.serial or emulator.get('PackageName') != runtime.package:
+            raise ValueError('persistent ALAS device or package differs from the Project runtime')
     config, overrides = prepare_config(source, campaign_run_limit)
-    path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    if not resumed or config != source:
+        write_scheduler_receipt(path, config)
     return name, path, config, overrides, resumed
+
+
+@contextmanager
+def scheduler_owner(alas_root, serial):
+    """Two Windows schedulers on one local ADB endpoint would interleave inputs."""
+    match = re.fullmatch(r'127\.0\.0\.1:(\d+)', serial)
+    if sys.platform != 'win32' or not match:
+        yield
+        return
+    import msvcrt
+    # OS ownership ends on process exit, including a crash. File existence
+    # never decides whether a previous session is still alive.
+    path = alas_root / ('.scheduler-' + match[1] + '.owner')
+    with path.open('a+b') as owner:
+        owner.seek(0)
+        try:
+            msvcrt.locking(owner.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            raise ValueError(f'another scheduler already owns {serial} in this ALAS installation') from exc
+        try:
+            yield
+        finally:
+            owner.seek(0)
+            msvcrt.locking(owner.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def project_backend(path):
+    from alas_headless.runtime_backends import backend_from_config, WslRedroidBackend
+    from alas_headless.runtime_command import RuntimeCommandExecutor, RuntimeExecutionPolicy
+    config = json.loads(path.read_text(encoding='utf-8-sig'))
+    backend = backend_from_config(config, RuntimeCommandExecutor(RuntimeExecutionPolicy(True, True)))
+    if not isinstance(backend, WslRedroidBackend):
+        raise ValueError('managed launch requires a Windows/WSL Redroid Project runtime')
+    return backend
+
+
+@contextmanager
+def managed_project(backend, record):
+    """Own only the host we start. Native Restart/LoginHandler owns the client."""
+    instance = backend.start(backend.existing_project())
+    try:
+        record.update(instance)
+        backend.wait_adb(instance, 45)
+        record.update(backend.wait_android_ready(instance, 60))
+        yield
+    finally:
+        backend.stop(instance)
+        record['cleanup_completed'] = True
 
 
 def should_stop(returned, task_count, max_tasks, continue_after_failure=False):
@@ -110,17 +171,26 @@ def should_stop(returned, task_count, max_tasks, continue_after_failure=False):
             or (returned is False and not continue_after_failure))
 
 
-def run_native_loop(app):
-    """Recognize native stop from either an idle wait or a task boundary."""
+def run_native_loop(app, config_class=None):
+    """Share the WebUI stop signal with native tasks, including rebuilt configs."""
+    stop_event = getattr(app, 'stop_event', None)
+    # Main checks config.task_switched() between sorties. Binding one instance
+    # would miss config reloads and put a non-copyable Event in campaign copies.
+    bind_tasks = stop_event is not None and hasattr(config_class, 'stop_event')
+    if bind_tasks:
+        previous = config_class.stop_event
+        config_class.stop_event = stop_event
     try:
         app.loop()
     except SystemExit as exc:
-        if exc.code not in (None, 0) or not app.stop_event.is_set():
+        if exc.code not in (None, 0) or stop_event is None or not stop_event.is_set():
             raise
         return True
+    finally:
+        if bind_tasks:
+            config_class.stop_event = previous
     # Native loop() normally breaks and returns after a running task yields.
     # Idle waits instead use SystemExit above. Neither changes ALAS decisions.
-    stop_event = getattr(app, 'stop_event', None)
     return stop_event is not None and stop_event.is_set()
 
 
@@ -274,10 +344,52 @@ def record_session_retirements(session, current_record):
             setattr(session, name, recorded_retirement(port, reader, current_record))
 
 
+def record_session_enhancements(session, current_record):
+    """Capture each selection before the next dock visit resets its receipts."""
+    choose = getattr(session, 'enhancement_choose', None)
+    receipts = getattr(session, 'enhancement_receipts', None)
+    if not callable(choose) or not callable(receipts):
+        return
+
+    def invoke(*values, **options):
+        record = current_record()
+        if record is None:
+            return choose(*values, **options)
+        try:
+            offset = len(receipts())
+        except Exception as exc:
+            record.setdefault('enhancement_recording_errors', []).append(str(exc))
+            return choose(*values, **options)
+        try:
+            return choose(*values, **options)
+        finally:
+            # One selection can skip several candidates before succeeding
+            # or failing. Keep the receipts already issued in either case.
+            try:
+                for receipt in receipts()[offset:]:
+                    record['enhancement_receipts'].append(encode_receipt_value(receipt))
+            except Exception as exc:
+                record.setdefault('enhancement_recording_errors', []).append(str(exc))
+
+    session.enhancement_choose = invoke
+
+
 def recorded_click(call, current_record, seen, *, session=None):
     """Observe the session click boundary, including frame-bound operations."""
     def click(*values, **options):
         try:
+            record = current_record()
+            button = values[0] if values else None
+            resource = button if isinstance(button, str) else getattr(button, 'name', None)
+            if resource == 'LOGIN_CHECK' and record is not None and 'login_observations' in record:
+                try:
+                    ui = session.open()._frame_or_live_observation_oracle().read_ui_state()
+                    names = [t.text.strip() for t in ui.texts if t.active_in_hierarchy
+                             and t.active_and_enabled and not t.truncated and t.text.strip()
+                             and t.path.endswith('LoginUI2(Clone)/adapt/current_server/server_name')]
+                    record['login_observations'].append({'generation': ui.generation, 'servers': names})
+                except Exception as exc:
+                    record['login_recording_error'] = str(exc)
             receipt = call(*values, **options)
         except Exception as exc:
             # ALAS' error handler can take another screenshot before run()
@@ -381,6 +493,8 @@ def parse_args(argv=None):
     parser.add_argument('--campaign-run-limit', type=int)
     parser.add_argument('--persistent-config',
                         help='Named config initialized once from the seed; retained for native resume')
+    parser.add_argument('--runtime-config', type=Path,
+                        help='Start/attach the retained WSL Project and clean up only our own start')
     parser.add_argument('--continue-after-failure', action='store_true',
                         help='Let ALAS apply its native failure delay and select the next task')
     recovery = parser.add_mutually_exclusive_group()
@@ -407,7 +521,15 @@ def parse_args(argv=None):
 
 
 def main():
+    with ExitStack() as owner:
+        return run_scheduler(owner)
+
+
+def run_scheduler(owner):
     parser, args = parse_args()
+    # A late invocation must not launch startup login before the watcher runs.
+    if args.stop_at is not None and args.stop_at.timestamp() <= time.time():
+        parser.error('stop-at has already elapsed')
     sys.path.insert(0, str(ROOT / 'python'))
     try:
         budgets = parse_action_budgets(args.budget)
@@ -415,23 +537,44 @@ def main():
         parser.error(str(exc))
     alas_root, output = args.alas_root.resolve(), args.output.resolve()
     stop_file = args.stop_file.resolve() if args.stop_file is not None else None
+    if stop_file is not None and (stop_file.exists() or stop_file == output):
+        parser.error('stop-file must be a fresh path separate from the receipt')
     if output.exists():
         parser.error(f'output already exists: {output}')
-    seed_path = alas_root / 'config' / (args.seed_config + '.json')
-    seed_raw = seed_path.read_bytes()
+    runtime_path = args.runtime_config.resolve() if args.runtime_config else None
+    if runtime_path and not (args.persistent_config and args.restart_before_loop and stop_file):
+        parser.error('managed launch requires --persistent-config, --restart-before-loop and --stop-file')
     try:
+        runtime = project_backend(runtime_path) if runtime_path else None
+        persistent = config_path(alas_root, args.persistent_config) if args.persistent_config else None
+        if runtime and not persistent.is_file():
+            parser.error(f'missing managed configuration: {persistent}; refusing to reset timers from seed')
+        source_path = (persistent if persistent and persistent.is_file()
+                       else config_path(alas_root, args.seed_config))
+        source_raw = source_path.read_bytes()
+        source = json.loads(source_raw)
+        owner.enter_context(scheduler_owner(alas_root, source['Alas']['Emulator']['Serial']))
         name, temporary, config, overrides, resumed = prepare_run_config(
-            alas_root, json.loads(seed_raw), args.campaign_run_limit, args.persistent_config)
+            alas_root, source, args.campaign_run_limit, args.persistent_config, runtime=runtime)
     except ValueError as exc:
         parser.error(str(exc))
+    if runtime:
+        # Only the managed bundle's grants apply, even in a shell previously
+        # used for broader qualification runs.
+        from alas_headless.adapter.legacy_environment import LEGACY_BOOLEAN_GRANTS, LEGACY_BUDGET_GRANTS
+        for key in (*LEGACY_BUDGET_GRANTS, *LEGACY_BOOLEAN_GRANTS):
+            os.environ.pop(key, None)
+        os.environ['ALAS_SEMANTIC_ADB_SERVER_PORT'] = str(runtime.adb_server_port)
     os.environ.update(ALAS_SEMANTIC_MODE='1', ALAS_SEMANTIC_DRIVER_REVISION=args.driver_revision,
-                      ALAS_SEMANTIC_ADB='adb',
+                      ALAS_SEMANTIC_ADB=runtime.adb if runtime else 'adb',
                       ALAS_SEMANTIC_DOCK_EQUIPMENT_POLICY=args.dock_equipment_policy, **budgets)
     sys.path[:0] = [str(ROOT / 'python'), str(alas_root)]
     os.chdir(alas_root)
     result = {'schema': 'alas-headless.original-scheduler-live/v1',
-              'scope': 'original ALAS.loop selection, execution and scheduling; copied strategy',
-              'seed_config': args.seed_config, 'seed_sha256': hashlib.sha256(seed_raw).hexdigest(),
+              'scope': 'original ALAS.loop selection, execution and scheduling',
+              'seed_config': args.seed_config,
+              'seed_sha256': None if resumed else hashlib.sha256(source_raw).hexdigest(),
+              'source_config': source_path.stem, 'source_sha256': hashlib.sha256(source_raw).hexdigest(),
               'serial': config['Alas']['Emulator']['Serial'], 'budgets': args.budget,
               'campaign_run_overrides': overrides, 'max_tasks': args.max_tasks,
               'continuous': args.continuous,
@@ -450,13 +593,24 @@ def main():
     session = None
     stop_watcher_finished = threading.Event()
     stop_watcher = None
+    host = ExitStack()
 
     def save():
         write_scheduler_receipt(output, scheduler_receipt_payload(result))
 
     try:
+        if runtime:
+            result['project'] = {}
+            save()
+            write_scheduler_receipt(runtime_path.parent / 'operator-current.json', {
+                'pid': os.getpid(), 'output': str(output), 'stop_file': str(stop_file),
+                'run_config': name, 'serial': runtime.serial,
+            })
+            host.enter_context(managed_project(runtime, result['project']))
+            save()
         from alas import AzurLaneAutoScript
         from alas import inflection
+        from module.config.config import AzurLaneConfig
         app = AzurLaneAutoScript(name)
         app.stop_event = threading.Event()
         if stop_file is not None or args.stop_at is not None:
@@ -475,13 +629,14 @@ def main():
         instrumented_sessions = []
         action_receipts_seen = []
 
-        def bind_runtime():
+        def bind_runtime(*, before_cold_start=False):
             nonlocal session, oracle
             session = app.device.semantic_adapter
             if not any(existing is session for existing in instrumented_sessions):
                 instrumented_sessions.append(session)
                 session.click = recorded_click(session.click, lambda: current, action_receipts_seen, session=session)
                 record_session_retirements(session, lambda: current)
+                record_session_enhancements(session, lambda: current)
                 port_repair = getattr(session, 'click_operation_siren_port_repair', None)
                 if callable(port_repair):
                     session.click_operation_siren_port_repair = recorded_click(
@@ -543,6 +698,10 @@ def main():
                         raise
 
                 session.combat_is_executing = combat_presence
+            if before_cold_start:
+                # Restart owns the first game launch. The session click hook
+                # is usable now, but there is no process or oracle to inspect.
+                return
             oracle = session.open().oracle
             if any(existing is oracle for existing in instrumented):
                 return
@@ -698,8 +857,11 @@ def main():
             # navigation separately from its selected scheduled tasks.
             scheduled = app.config.task.command
             current = {'selected_task': scheduled, 'command': command, 'actions': [],
+                       'enhancement_receipts': [],
                        'native_taps': [],
                        'return': None, 'started_at': time.time(), 'terminal': False}
+            if runtime and command == 'restart':
+                current['login_observations'] = []
             result['tasks'].append(current)
             task_started = time.monotonic()
             receipt_offsets = {}
@@ -709,27 +871,42 @@ def main():
             save()
             try:
                 try:
-                    bind_runtime()
-                    map_swipe_offset = len(getattr(oracle, '_operation_siren_map_swipe_attempts', []))
-                    current['runtime_bound'] = True
-                    if maybe_renew_native_task_grants(
+                    cold_start = bool(runtime and command == 'restart' and len(result['tasks']) == 1)
+                    bind_runtime(before_cold_start=cold_start)
+                    if not cold_start:
+                        map_swipe_offset = len(getattr(oracle, '_operation_siren_map_swipe_attempts', []))
+                        current['runtime_bound'] = True
+                    if not cold_start and maybe_renew_native_task_grants(
                             session, args.continuous, command, inflection.underscore(scheduled)):
                         current['native_task_grants_renewed'] = True
                     ledger = getattr(session, 'action_ledger', None)
                     if ledger is not None:
                         current['starting_action_grants'] = {
                             key: ledger.remaining(key) for key in ledger.initial_grants}
-                    for key in ('awaken_receipts', 'awaken_cost_observations',
-                                'enhancement_receipts', 'daily_execution_receipts',
-                                'storage_equipment_disassembly_receipts'):
-                        reader = getattr(session, key, None)
-                        if callable(reader):
-                            receipt_offsets[key] = len(reader())
+                    if not cold_start:
+                        for key in ('awaken_receipts', 'awaken_cost_observations',
+                                    'daily_execution_receipts',
+                                    'storage_equipment_disassembly_receipts'):
+                            reader = getattr(session, key, None)
+                            if callable(reader):
+                                receipt_offsets[key] = len(reader())
                 except Exception as exc:
                     # Observation recording must not prevent original restart
                     # from restoring a runtime that cannot yet be observed.
                     current['recording_error'] = str(exc)
                 current['return'] = original_run(command, *values, **options)
+                if runtime and command == 'restart' and current['return'] is True:
+                    try:
+                        bind_runtime()
+                        current['runtime_bound'] = True
+                        state = oracle.read_state()
+                        current['after_login'] = {
+                            'pid': state.snapshot['pid'], 'generation': state.generation,
+                            'foreground': session.runtime_handle.foreground_component(),
+                            'main_visible': oracle.main_page_visible(),
+                        }
+                    except Exception as exc:
+                        current['login_recording_error'] = str(exc)
                 return current['return']
             except BaseException as exc:
                 current['exception'] = {'type': type(exc).__name__, 'message': str(exc),
@@ -787,6 +964,12 @@ def main():
                 current = None
 
         app.run = run
+        if ((stop_file and stop_file.is_file()) or
+                (args.stop_at is not None and time.time() >= args.stop_at.timestamp())):
+            result['cooperative_stop_request'].setdefault(
+                'reason', 'stop-file' if stop_file and stop_file.is_file() else 'deadline')
+            result['stopped_before_loop'] = True
+            return 1
         request_startup_task(app, args.resume_task)
         request_startup_restart(app, args.restart_before_loop)
         if args.login_before_loop:
@@ -794,7 +977,7 @@ def main():
             resume_startup_login(app, True)
             result['startup_login_completed'] = True
         save()
-        result['native_stop_exit'] = run_native_loop(app)
+        result['native_stop_exit'] = run_native_loop(app, AzurLaneConfig)
         result['passed'] = bool(result['tasks']) and all(
             task['terminal'] and task['return'] is True for task in result['tasks'])
     except BaseException as exc:
@@ -805,13 +988,19 @@ def main():
         if stop_watcher is not None:
             stop_watcher.join(timeout=1)
         result['stop_file_requested'] = stop_file is not None and stop_file.is_file()
-        result['terminal'] = True
-        result['elapsed_seconds'] = round(time.monotonic() - started, 3)
         if session is not None:
             try:
                 session.close()
             except Exception as exc:
                 result['cleanup_error'] = str(exc)
+                result['passed'] = False
+        try:
+            host.close()
+        except Exception as exc:
+            result['project_cleanup_error'] = str(exc)
+            result['passed'] = False
+        result['terminal'] = True
+        result['elapsed_seconds'] = round(time.monotonic() - started, 3)
         result['final_config'] = json.loads(temporary.read_text(encoding='utf-8'))
         if not args.persistent_config:
             temporary.unlink()

@@ -178,9 +178,12 @@ function Test-ManagedContainerRunning {
     $named = & wsl.exe -d $Distro -- docker --host unix:///var/run/docker.sock --config $dockerConfig ps --filter 'label=io.github.alas-headless.runtime=redroid-wsl' --format '{{.Names}}'
     if ($LASTEXITCODE -ne 0) { throw 'Failed to inspect managed Redroid containers' }
     if (-not [string]::IsNullOrWhiteSpace(($named | Out-String))) { return $true }
+    # Windows PowerShell 5.1 turns stderr from inspect of a missing legacy
+    # name into a terminating error. Absence is normal on a Project host.
+    $running = & wsl.exe -d $Distro -- docker --host unix:///var/run/docker.sock --config $dockerConfig ps --format '{{.Names}}'
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to list running legacy Redroid containers' }
     foreach ($name in @('alas-redroid-wsl-localdev', 'alas-redroid-wsl-projectdev', 'alas-redroid-wsl-projectlocal', 'alas-redroid-wsl-api31')) {
-        $running = & wsl.exe -d $Distro -- docker --host unix:///var/run/docker.sock --config $dockerConfig container inspect --format '{{.State.Running}}' $name 2>$null
-        if ($LASTEXITCODE -eq 0 -and ($running | Out-String).Trim() -eq 'true') {
+        if ($running -contains $name) {
             return $true
         }
     }

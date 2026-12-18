@@ -279,6 +279,11 @@ class WslRedroidBackend(RedroidBackend):
         provisioned = dict(AdbAttachedBackend.provision(self, artifacts))
         if self._runtime_lock.document["android"]["abi"] != "x86_64":
             raise RuntimeIdentityMismatch("redroid-host-architecture-mismatch")
+        provisioned.update(self.existing_project())
+        return provisioned
+
+    def existing_project(self) -> Mapping[str, Any]:
+        """Resolve the retained Project for normal use without running qualification."""
         if not Path(self.config.manager_script).is_file():
             raise RuntimeBackendNotReady("wsl-project-manager-missing")
         identity = Path(self.config.project_artifact_directory) / "redroid-x86_64.oci-build.json"
@@ -289,8 +294,8 @@ class WslRedroidBackend(RedroidBackend):
         if not isinstance(candidate, dict) or candidate.get("manifest_digest") != self.config.image_manifest_digest:
             raise RuntimeIdentityMismatch("wsl-project-candidate-mismatch")
         self._validate_container_and_userdata()
-        provisioned["initially_running"] = self._task_running()
-        return provisioned
+        return {"initially_running": self._task_running(),
+                "image_manifest_digest": self.config.image_manifest_digest}
 
     def _manager(self, label: str, action: str) -> None:
         # Recheck immediately before either mutation: the manager controls the
