@@ -1,22 +1,47 @@
 """Qualification-only tracing must not interrupt native scheduling with dates."""
 import ast
-import sys
+import dataclasses
+from collections.abc import Mapping
 from pathlib import Path
 from datetime import datetime
 from unittest.mock import Mock
 from types import SimpleNamespace
-ROOT=Path(__file__).resolve().parents[1]
-B=ROOT/'artifacts/full-feature-live-20261025'
-sys.path.insert(0,str(B))
-from protected_handler_capture_r2 import public_value
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / 'tests/fixtures/tactical-delay-recorder-20261025.py'
+
+
+def functions(path):
+    tree = ast.parse(path.read_text(encoding='utf8'))
+    return {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+
+
+def test_snapshot_matches_retained_hooks_when_available():
+    # The private runners are ignored by Git. Compare their definitions locally
+    # without importing a live runner or putting its directory on sys.path.
+    retained = ROOT / 'artifacts/full-feature-live-20261025'
+    snapshot = functions(FIXTURE)
+    assert set(snapshot) == {'public_value', 'delay_evidence_value', 'observe_native_delay'}
+    for source, names in (
+        ('protected_handler_capture_r2.py', ['public_value']),
+        ('qualify_tactical_complete_native_r2.py', ['delay_evidence_value', 'observe_native_delay']),
+    ):
+        if (retained / source).is_file():
+            original = functions(retained / source)
+            for name in names:
+                assert ast.dump(snapshot[name]) == ast.dump(original[name])
 
 
 def hook(fail_save=False):
-    tree=ast.parse((B/'qualify_tactical_complete_native_r2.py').read_text(encoding='utf8'))
-    nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ['delay_evidence_value','observe_native_delay']]
+    nodes = list(functions(FIXTURE).values())
     original=Mock(return_value='native-result')
-    ns=dict(encode=public_value,datetime=datetime,r={'native_task_delay_calls':[],'recording_errors':[]},original_delay=original,app=SimpleNamespace(config=SimpleNamespace(Scheduler_NextRun=datetime(2026,10,27,21,7,35))),save=Mock(side_effect=RuntimeError('recording failed') if fail_save else None))
+    ns = dict(
+        dataclasses=dataclasses, Mapping=Mapping, datetime=datetime,
+        r={'native_task_delay_calls': [], 'recording_errors': []}, original_delay=original,
+        app=SimpleNamespace(config=SimpleNamespace(Scheduler_NextRun=datetime(2026, 10, 27, 21, 7, 35))),
+        save=Mock(side_effect=RuntimeError('recording failed') if fail_save else None),
+    )
     exec(compile(ast.Module(body=nodes,type_ignores=[]),'<local-tactical-tracer>','exec'),ns)
+    ns['encode'] = ns['public_value']
     return ns,original
 
 
