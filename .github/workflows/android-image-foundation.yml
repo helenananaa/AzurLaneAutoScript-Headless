@@ -78,6 +78,25 @@ jobs:
           if ($actualCommit -ne $upstreamCommit) {
             throw "Pinned ALAS checkout mismatch: expected $upstreamCommit, got $actualCommit"
           }
+      - name: Select a Windows compiler compatible with the installed C++ headers
+        shell: pwsh
+        run: |
+          # The native tests choose clang++ from PATH first. Standalone LLVM
+          # and the Visual Studio standard library can update independently.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $candidates = @(& $vswhere -products '*' -prerelease -find 'VC\Tools\Llvm\x64\bin\clang++.exe')
+          $candidates += @(Get-Command clang++.exe -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          $probe = Join-Path $env:RUNNER_TEMP 'observer-cxx17.cpp'
+          Set-Content -LiteralPath $probe -Value "#include <string_view>`nint main() { return std::string_view{}.size(); }"
+          foreach ($compiler in ($candidates | Select-Object -Unique)) {
+            & $compiler -std=c++17 $probe -o (Join-Path $env:RUNNER_TEMP 'observer-cxx17.exe')
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host "Using $compiler"
+              Split-Path -Parent $compiler | Add-Content -LiteralPath $env:GITHUB_PATH
+              return
+            }
+          }
+          throw 'No installed clang++ could build the C++17 observer probe.'
       - name: Run full repository tests
         env:
           PYTHONPATH: python

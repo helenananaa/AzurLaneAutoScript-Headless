@@ -11,6 +11,7 @@ import pytest
 from alas_headless import SemanticGateClosed
 from alas_headless.semantic_oracle import OracleFingerprint
 from alas_headless.adapter.frame import _FrameBoundSemanticOracle
+from tests.alas_test_source import patched_alas_root
 from tests.semantic_support.observer_fixtures import FakeBackend, make_button
 from tests.test_presence_driven_reward_refresh import session_for
 
@@ -70,7 +71,7 @@ def test_native_ap_return_positive_map_passes_through_existing_session_boundary(
 
 def test_original_ap_popup_wait_exits_on_original_first_screenshot():
     b,o,s,a=rig()
-    source=Path('E:/Runtime/ALAS/redroid-live-20261022/module/os_handler/action_point.py')
+    source = patched_alas_root() / 'module/os_handler/action_point.py'
     function=next(n for n in ast.walk(ast.parse(source.read_text(encoding='utf-8')))
                   if isinstance(n,ast.FunctionDef) and n.name=='action_point_set')
     namespace={'IN_MAP':'IN_MAP'}
