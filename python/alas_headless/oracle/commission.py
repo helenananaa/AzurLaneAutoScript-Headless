@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Dict, Optional, Sequence, Tuple, Union
 from .contracts import (
@@ -373,10 +374,16 @@ class CommissionOracle:
             (before.handle_bounds.left + before.handle_bounds.right) / 2.0,
             (before.handle_bounds.top + before.handle_bounds.bottom) / 2.0,
         )
-        end = Point(
-            start.x,
-            before.track_bounds.top + target_position * travel + handle_height / 2.0,
-        )
+        # A long handle can have only a few pixels of travel left. For an
+        # endpoint drag, let Unity clamp the handle at the end of its track.
+        # Intermediate pages still need the requested overlap.
+        if target_position == 0.0:
+            end_y = math.ceil(before.track_bounds.top)
+        elif target_position == 1.0:
+            end_y = math.ceil(before.track_bounds.bottom) - 1
+        else:
+            end_y = before.track_bounds.top + target_position * travel + handle_height / 2.0
+        end = Point(start.x, end_y)
         if not (
             0 <= start.x < self.fingerprint.width
             and 0 <= start.y < self.fingerprint.height

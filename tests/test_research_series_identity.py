@@ -179,8 +179,10 @@ def original_start_runner(monkeypatch, adapter, project, *, add_queue):
     def queue_add():
         adapter.click(NamedButton('RESEARCH_QUEUE_ADD'))
         adapter.click(NamedButton('POPUP_CONFIRM'))
+        return True
 
-    runner = State(projects=[project], research_queue_add=Mock(side_effect=queue_add))
+    runner = State(projects=[project], research_queue_add=Mock(side_effect=queue_add),
+                   device=State(screenshot=Mock()), research_detail_quit=Mock())
     start = method('module/research/research.py', 'RewardResearch', 'research_project_start')
     return runner, start(runner, project, add_queue=add_queue)
 
@@ -202,6 +204,7 @@ def test_real_native_s9_project_flows_through_original_start_and_queue(monkeypat
     assert started is True
     assert runner.research_project_started is project
     runner.research_queue_add.assert_called_once_with()
+    runner.research_detail_quit.assert_not_called()
     oracle.click_research_project.assert_called_once_with(
         2, expected_code='D-347-MI', expected_series=9)
     assert oracle.click_calls == ['research/project/2', 'research/detail/start',
@@ -264,6 +267,7 @@ def test_real_native_project_keeps_integer_series_at_actual_oracle_card_input(
     else:
         runner, started = original_start_runner(monkeypatch, adapter, project, add_queue=False)
         assert started is True and runner.research_project_started is project
+        runner.research_detail_quit.assert_called_once_with()
         assert backend.taps == [(360, 360)]
         assert adapter._research_context.selected_series == series
     oracle.click_research_project.assert_called_once_with(

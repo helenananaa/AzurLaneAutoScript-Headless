@@ -47,6 +47,11 @@ DEFAULT_TARGETS: Tuple[SemanticTarget, ...] = (
         "back_btn",
         "ActivityMainUI(Clone)/adapt/blur_panel/adapt/top/back_btn",
     ),
+    SemanticTarget(
+        "login/return-info/back",
+        "back",
+        "OverlayCamera/Overlay/UIMain/ManualsUI(Clone)/top/left/back",
+    ),
     SemanticTarget("main/battle", "battle", "frame/right/1/battle"),
     SemanticTarget("main/formation", "formation", "frame/right/1/formation"),
     SemanticTarget(
@@ -1149,6 +1154,12 @@ DEFAULT_TARGETS: Tuple[SemanticTarget, ...] = (
         "/TechnologyUI(Clone)/blur_panel/adapt/top/back",
     ),
     SemanticTarget(
+        "research/reset/enter",
+        "refresh_btn",
+        ("/TechnologyUI(Clone)/main/base_page/adapt/refresh_btn",
+         "/TechnologyUI(Clone)/main/base_page/refresh_btn"),
+    ),
+    SemanticTarget(
         "research/queue/enter",
         "btn_queue",
         "/TechnologyUI(Clone)/blur_panel/adapt/left/btn_queue",
@@ -1291,6 +1302,16 @@ DEFAULT_TARGETS: Tuple[SemanticTarget, ...] = (
     ),
     SemanticTarget(
         "research/stop/confirm",
+        "custom_button_1(Clone)",
+        "Msgbox(Clone)/window/button_container/custom_button_1(Clone)",
+    ),
+    SemanticTarget(
+        "research/reset/cancel",
+        "custom_button_2(Clone)",
+        "Msgbox(Clone)/window/button_container/custom_button_2(Clone)",
+    ),
+    SemanticTarget(
+        "research/reset/confirm",
         "custom_button_1(Clone)",
         "Msgbox(Clone)/window/button_container/custom_button_1(Clone)",
     ),

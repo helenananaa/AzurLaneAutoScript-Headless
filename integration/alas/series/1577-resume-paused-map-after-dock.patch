@@ -1,0 +1,36 @@
+diff --git a/module/map/map_operation.py b/module/map/map_operation.py
+--- a/module/map/map_operation.py
++++ b/module/map/map_operation.py
+@@ -117,6 +117,7 @@
+         map_click = 0
+         fleet_click = 0
+         checked_in_map = False
++        resume_after_dock = False
+         self.stage_entrance = button
+         self.map_clear_percentage_prev = -1
+         self.map_clear_percentage_timer.reset()
+@@ -181,7 +182,12 @@
+                         # exact labelled non-premium entry choices; dock
+                         # expansion remains unavailable.
+                         if self.handle_retirement():
+-                            if self.is_in_map():
++                            if semantic_adapter.campaign_sortie_committed() and self.map_is_auto_search:
++                                # Dock exit invalidates this frame. The map and its
++                                # OFF control can return on separate screenshots.
++                                semantic_adapter.prepare_campaign_run()
++                                resume_after_dock = True
++                            elif self.is_in_map():
+                                 self.handle_auto_search_map_option()
+                             else:
+                                 semantic_adapter.prepare_campaign_run()
+@@ -221,6 +227,10 @@
+                                 'defer to original continue/exit handling'
+                             )
+                         elif self.map_is_auto_search:
++                            if (resume_after_dock and self.is_in_map()
++                                    and self.handle_auto_search_map_option()):
++                                resume_after_dock = False
++                                continue
+                             if semantic_adapter.campaign_auto_search_running():
+                                 proof = (
+                                     semantic_adapter

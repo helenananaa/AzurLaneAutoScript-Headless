@@ -199,6 +199,7 @@ class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
         oracle = make_oracle(backend)
 
         accepted = (
+            "您当前处于Wi-Fi下载环境下\n本次更新需要下载24GB的文件，是否继续更新？",
             "本次更新共需要下载982个文件，是否继续更新？",
             "本次更新共需要下载982的文件，是否继续更新？",
             "本次更新需要下载982文件（其中已选文件12，"
@@ -212,6 +213,8 @@ class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
                 self.assertTrue(oracle.login_update_download_available())
 
         rejected = (
+            "您当前处于移动网络下载环境下\n本次更新需要下载24GB的文件，是否继续更新？",
+            "您当前处于Wi-Fi下载环境下\n是否购买资源？",
             "检测到版本更新，需要手动下载更新包，是否前往下载？",
             "是否下载Live2D资源，资源大小约为796.8MB",
             "下载完整资源 (796.8MB)",
@@ -220,6 +223,26 @@ class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
             with self.subTest(content=content):
                 backend.ui["texts"][0]["text"] = content
                 self.assertFalse(oracle.login_update_download_available())
+
+    def test_wifi_download_confirmation_preserves_typed_input_boundary(self):
+        dialog = "root/Overlay/UIMain/DialogPanel/dialog/"
+        backend = FakeBackend([
+            make_button("exit_button", dialog + "exit_button", raycast_top=None),
+            make_button("action_button", dialog + "action_button", raycast_top=True),
+        ])
+        backend.ui = make_ui([
+            make_text("您当前处于Wi-Fi下载环境下\n本次更新需要下载24GB的文件，是否继续更新？",
+                      dialog + "content/Text"),
+            make_text("正在检查更新...", "root/Overlay/UIMain/UpdatePanel/progressInfo"),
+        ])
+        oracle = make_oracle(backend)
+        self.assertFalse(oracle.login_update_in_progress())
+        self.assertEqual(oracle.click("login/update/download").path, dialog + "action_button")
+        self.assertEqual(backend.taps, [(640, 360)])
+        backend.ui["texts"][0]["text"] = "您当前处于Wi-Fi下载环境下\n是否购买资源？"
+        with self.assertRaises(SemanticGateClosed):
+            oracle.click("login/update/download")
+        self.assertEqual(backend.taps, [(640, 360)])
 
     def test_login_update_progress_uses_exact_typed_status(self):
         backend = FakeBackend([])

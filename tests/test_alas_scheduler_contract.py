@@ -10,10 +10,10 @@ from alas_headless.alas_scheduler_contract import (
 )
 from alas_headless.alas_scheduler_replay import verify_scheduler_contract
 from alas_headless.semantic_oracle import SemanticGateClosed
+from tests.alas_test_source import patched_alas_root
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 
 
 def scheduler(panel="Research"):
@@ -32,10 +32,8 @@ def scheduler(panel="Research"):
 
 
 class AlasSchedulerContractTests(unittest.TestCase):
-    def test_exact_live_tree_replay_when_available(self):
-        if not LIVE_ALAS.joinpath("module/config/config.py").is_file():
-            self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        result = verify_scheduler_contract(LIVE_ALAS)
+    def test_patched_tree_scheduler_replay(self):
+        result = verify_scheduler_contract(patched_alas_root())
         self.assertTrue(result["passed"])
         self.assertEqual(result["scheduler_panel_count"], 50)
         self.assertEqual(result["equivalence_class_count"], 15)

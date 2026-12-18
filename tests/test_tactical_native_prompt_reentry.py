@@ -9,6 +9,25 @@ from tests.test_adapter_session_runtime_handle import FakeRuntimeHandle, REVISIO
 from tests.test_alas_config_branch_compatibility import method
 
 
+@pytest.mark.parametrize('seconds,ready', [(0, False), (4, False), (5, False), (6, True), (None, True)])
+def test_slot_at_dock_entry_does_not_race_a_countdown(seconds, ready):
+    oracle = FakeOracle()
+    oracle.enabled = lambda target: False
+    oracle.tactical_slots = lambda: (
+        SimpleNamespace(remaining_seconds=28780),
+        SimpleNamespace(remaining_seconds=seconds, future_metadata=True),
+    )
+    oracle.tactical_empty_slots_ready = lambda: True
+    adapter = AlasSemanticAdapter(oracle, lambda: None, tactical_assign_budget=1)
+    adapter.begin_tactical()
+    assert adapter._appear_tactical('ADD_NEW_STUDENT', None) is ready
+    oracle.tactical_slots = lambda: (SimpleNamespace(remaining_seconds=28780),)
+    assert adapter._appear_tactical('ADD_NEW_STUDENT', None) is True
+    oracle.tactical_empty_slots_ready = lambda: False
+    assert adapter._appear_tactical('ADD_NEW_STUDENT', None) is False
+    assert adapter._action_ledger.remaining('tactical.assign') == 1
+
+
 @pytest.mark.parametrize('semantic,recovered,dock', [(False, False, False), (True, False, False), (True, True, False), (True, False, True)])
 def test_original_tactical_reenters_its_popup_before_navigation(semantic, recovered, dock):
     events = []

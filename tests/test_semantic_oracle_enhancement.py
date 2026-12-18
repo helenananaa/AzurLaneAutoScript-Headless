@@ -1,7 +1,9 @@
 """Enhancement regression cases for the oracle."""
 
 import copy
+from dataclasses import replace
 import unittest
+from unittest.mock import Mock
 from alas_headless.semantic_oracle import (
     EnhancementNoMaterialReceipt,
     SemanticGateClosed,
@@ -536,6 +538,47 @@ class EnhancementSemanticOracleTests(unittest.TestCase):
             item for item in receipt.attributes_after if item.name == "炮击"
         )
         self.assertEqual((cannon.current, cannon.addition), (197, 0))
+
+    def test_post_equipment_animation_only_observes_until_exact_gain(self):
+        for case in ('settles', 'stuck', 'changed-target', 'materials-returned'):
+            with self.subTest(case=case):
+                backend = FakeBackend([])
+                oracle = make_oracle(backend)
+                set_enhancement_page(backend, 20)
+                initial = oracle.enhancement_preview()
+                set_enhancement_page(backend, 21, materials=((0, 'Z21'),),
+                                     complete_card_images=True)
+                selected = oracle.enhancement_preview()
+                set_enhancement_page(backend, 26, enhanced=True)
+                settled = oracle.enhancement_preview()
+                interim = replace(selected, generation=25, materials=())
+                if case == 'changed-target':
+                    interim = replace(interim, target_name='different')
+                elif case == 'materials-returned':
+                    interim = replace(interim, materials=selected.materials)
+                frames = iter([initial, selected, SemanticGateClosed('equipment'), interim])
+                def read():
+                    value = next(frames, interim if case == 'stuck' else settled)
+                    if isinstance(value, Exception):
+                        raise value
+                    return value
+                oracle.enhancement_preview = read
+                oracle._click_enhancement_control = Mock(side_effect=[
+                    Mock(generation=20), Mock(generation=21)])
+                button = Mock(active_in_hierarchy=True, active_and_enabled=True,
+                              path='ResolveEquipmentUI(Clone)/main/cancel_btn')
+                oracle._retirement_records = lambda: (Mock(buttons=[button]), Mock(texts=[]))
+                oracle._finish_enhancement_equipment_preservation = Mock(
+                    return_value=(((0, 1),), (Mock(generation=24),)))
+                if case == 'settles':
+                    receipt = oracle.enhance_with_official_recommendation(timeout_seconds=.2)
+                    self.assertEqual(receipt.generation_after, 26)
+                    self.assertEqual(receipt.attributes_after, settled.attributes)
+                else:
+                    with self.assertRaises(SemanticGateClosed):
+                        oracle.enhance_with_official_recommendation(timeout_seconds=.1)
+                self.assertEqual(oracle._click_enhancement_control.call_count, 2)
+                oracle._finish_enhancement_equipment_preservation.assert_called_once()
 
     def test_official_enhancement_preserves_followup_equipment(self):
         backend = FakeBackend([])

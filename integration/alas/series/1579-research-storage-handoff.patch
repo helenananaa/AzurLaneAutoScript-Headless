@@ -1,0 +1,52 @@
+diff --git a/module/research/research.py b/module/research/research.py
+--- a/module/research/research.py
++++ b/module/research/research.py
+@@ -165,7 +165,7 @@
+ 
+         return False
+ 
+-    def research_project_start(self, project, add_queue=True, skip_first_screenshot=True):
++    def research_project_start(self, project, add_queue=True, skip_first_screenshot=True, *, resume_only=False):
+         """
+         Start a given project and add it into research queue.
+ 
+@@ -205,9 +205,14 @@
+             else:
+                 selected_code, selected_series = project.name, project.series
+             started = semantic_session.start_research_project_code(
+-                selected_code, position=index, series=selected_series)
++                selected_code, position=index, series=selected_series, resume_only=resume_only)
+             if started and add_queue:
+-                self.research_queue_add()
++                started = self.research_queue_add()
++            elif started:
++                # Match the native non-queue exit before visiting Storage
++                # or leaving a sixth project outside the queue.
++                self.device.screenshot()
++                self.research_detail_quit()
+             self.research_project_started = project if started else None
+             self._research_project_offset = (index - 2) % 5
+             return started
+@@ -297,14 +302,20 @@
+             logger.info(f'Going to start an E series research: {project} '
+                         f'and disassemble {project.equipment_amount} equipment')
+             # Start it
+-            self.research_project_start(project, add_queue=False)
++            started = self.research_project_start(project, add_queue=False)
++            semantic = getattr(self.device, 'semantic_adapter', None) is not None
++            if semantic:
++                # Only the final return to this project may count as success.
++                self.research_project_started = None
++                if not started:
++                    return started
+             # Disassemble
+             self.storage_disassemble_equipment(amount=project.equipment_amount)
+             # Get back
+             self.ui_ensure(page_research)
+             self.research_project_list_init()
+             # Add to queue
+-            result = self.research_project_start(project, add_queue=add_queue)
++            result = self.research_project_start(project, add_queue=add_queue, resume_only=semantic)
+             if result is None:
+                 logger.error('Research project is missing after disassemble equipment')
+             return result

@@ -4,6 +4,7 @@ from unittest.mock import Mock
 import pytest
 
 from alas_headless import SemanticGateClosed
+from alas_headless.adapter.errors import ExpiredFrameError
 from tests.test_combat_screenshot_observation import host
 from tests.semantic_support.observer_fixtures import (
     make_button,make_buttons,make_image,make_snapshot,make_ui,
@@ -44,3 +45,45 @@ def test_tab_click_rejects_newly_covered_target_after_old_positive_screenshot():
     with pytest.raises(SemanticGateClosed):
         session.click('COMMISSION_URGENT')
     assert not backend.taps
+
+
+@pytest.mark.parametrize('mode', ['urgent', 'daily'])
+def test_tab_expiring_at_final_preflight_leaves_retry_to_native_switch(mode):
+    backend, session, _ = host('combat', False)
+    tab(backend, mode=mode)
+    session.refresh_frame()
+    session.begin_commission()
+    live = session.open().oracle
+    preflight = live._input_preflight
+    clock = session._frame_clock
+    now = clock._monotonic_ns
+
+    def delayed_preflight():
+        clock._monotonic_ns = lambda: now() + 22_000_000_000
+        try:
+            preflight()
+        finally:
+            clock._monotonic_ns = now
+
+    live._input_preflight = delayed_preflight
+    name = 'COMMISSION_' + mode.upper()
+    assert session.click(name) is None
+    assert not backend.taps and live.input_dispatch_count == 0
+    assert clock.current_frame_id is None
+    live._input_preflight = preflight
+    tab(backend, mode=mode, generation=12, drift=True)
+    session.refresh_frame()
+    assert session.click(name).generation == 12
+    assert len(backend.taps) == 1
+
+
+def test_tab_expiry_after_dispatch_is_not_a_no_input_transition():
+    backend, session, _ = host('combat', False)
+    tab(backend)
+    session.refresh_frame()
+    session.begin_commission()
+    live = session.open().oracle
+    live._tap_backend = Mock(side_effect=ExpiredFrameError(11))
+    with pytest.raises(ExpiredFrameError):
+        session.click('COMMISSION_URGENT')
+    assert live.input_dispatch_count == 1

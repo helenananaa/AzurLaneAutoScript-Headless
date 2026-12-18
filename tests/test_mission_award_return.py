@@ -20,6 +20,25 @@ def returning(receipt_id='reward/award-info/close'):
     return adapter, oracle, receipt
 
 
+@pytest.mark.parametrize('case', ['ready', 'covered', 'ambiguous'])
+def test_weekly_award_close_uses_one_prepared_input_frame(case):
+    adapter, oracle, _ = returning()
+    adapter._mission_context.award_close_receipt = None
+    oracle.enabled_values['reward/award-info/close'] = case != 'ready'
+    fresh = Mock()
+    fresh.enabled.side_effect = lambda name: case == 'ambiguous' or (
+        case == 'ready' and name == 'reward/award-info/close')
+    with adapter.prepared_input_frame(lambda: fresh):
+        if case == 'ready':
+            assert adapter.click(NamedButton('GET_ITEMS_1')) is fresh.click.return_value
+            fresh.click.assert_called_once_with('reward/award-info/close')
+        else:
+            with pytest.raises(SemanticGateClosed):
+                adapter.click(NamedButton('GET_ITEMS_1'))
+            fresh.click.assert_not_called()
+    assert not oracle.click_calls
+
+
 @pytest.mark.parametrize('receipt_id,resource', [('reward/award-info/close','GET_ITEMS_1'),
                                                ('reward/new-ship/continue','GET_SHIP')])
 def test_own_close_waits_for_reviewed_destination_and_does_not_click_again(receipt_id,resource):

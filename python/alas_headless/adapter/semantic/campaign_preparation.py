@@ -124,6 +124,12 @@ class CampaignPreparationAdapterPorts:
                 # the accepted sortie's map. Keep that transaction intact;
                 # the native entry loop must observe/confirm its continuation.
                 # This neither completes a run nor admits another sortie.
+                if context.auto_search_role_state is not None and context.sortie_proof is None:
+                    # Enhancement can consume the original loading window.
+                    # Allow the HUD and first battle to mount after dock exit.
+                    context.passive_transition_until = max(
+                        context.passive_transition_until, time.monotonic() + 30.0
+                    )
                 return
             raise SemanticGateClosed("campaign next run requires proven completion")
         if (context.auto_search_completion is not None

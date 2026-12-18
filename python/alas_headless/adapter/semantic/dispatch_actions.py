@@ -855,7 +855,8 @@ class DispatchActionsPorts:
                     # manufacture another action receipt during this handoff.
                     return handoff[0]
             target = self._goto_main_target()
-            if target in ('archive/activity-list/home', 'settings/back', 'player/profile/back'):
+            if target in ('archive/activity-list/home', 'settings/back', 'player/profile/back',
+                          'login/return-info/back'):
                 # This is ALAS' unknown-page Home edge. Its next screenshot
                 # discovers Main and handles any newly mounted popup; an
                 # unrelated battle button need not be actionable to arrive.
@@ -2063,7 +2064,10 @@ class DispatchActionsPorts:
             context.stable_state = None
             return receipt
         if name in ("GET_ITEMS_1", "GET_ITEMS_2"):
-            target = self._award_close_target()
+            # Use the same fresh input frame for both aliases and the click.
+            # Live reads between them can cross a weekly award transition.
+            reader = self._fresh_input_oracle()
+            target = self._award_close_target(reader=reader)
             if target is None:
                 if self._mission_award_close_completed():
                     raise SemanticTargetMissing('mission reward popup already closed by this flow')
@@ -2072,7 +2076,7 @@ class DispatchActionsPorts:
                         and not self.oracle.exists("reward/award-info1/close")):
                     raise SemanticTargetMissing("mission reward popup has disappeared")
                 raise SemanticGateClosed("reviewed reward popup close is absent")
-            receipt = self.oracle.click(target)
+            receipt = reader.click(target)
             context.award_close_receipt = receipt
             return receipt
         if name == "GET_SHIP":

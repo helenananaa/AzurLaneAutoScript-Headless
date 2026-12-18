@@ -27,6 +27,7 @@ LOGIN_OBSERVATION_TARGETS: Mapping[str, str] = MappingProxyType(
         "LOGIN_CHECK": LOGIN_ENTRY_SEMANTIC_ID,
         "LOGIN_ANNOUNCE": "overlay/bulletin/close",
         "LOGIN_ANNOUNCE_2": "overlay/bulletin/close",
+        "LOGIN_RETURN_INFO": "login/return-info/back",
         "LOGIN_GAME_UPDATE": "login/update/download",
         "POPUP_CANCEL": "overlay/network-reconnect/cancel",
         "POPUP_CONFIRM_WHITE": "overlay/login-data-expired/confirm",
@@ -38,6 +39,7 @@ LOGIN_ACTION_TARGETS: Mapping[str, str] = MappingProxyType(
         "LOGIN_CHECK": LOGIN_ENTRY_SEMANTIC_ID,
         "LOGIN_ANNOUNCE": "overlay/bulletin/close",
         "LOGIN_ANNOUNCE_2": "overlay/bulletin/close",
+        "LOGIN_RETURN_INFO": "login/return-info/back",
         "LOGIN_GAME_UPDATE": "login/update/download",
         "POPUP_CANCEL": "overlay/network-reconnect/cancel",
         "POPUP_CONFIRM_WHITE": "overlay/login-data-expired/confirm",
@@ -48,6 +50,7 @@ LOGIN_RECORDED_TRANSITION_TARGETS = frozenset(
     {
         LOGIN_ENTRY_SEMANTIC_ID,
         "overlay/bulletin/close",
+        "login/return-info/back",
         "reward/award-info/close",
         "reward/award-info1/close",
         "overlay/login-data-expired/confirm",
@@ -57,6 +60,7 @@ LOGIN_RECORDED_TRANSITION_TARGETS = frozenset(
 
 LOGIN_KNOWN_FALLBACK_TARGETS = (
     "overlay/bulletin/close",
+    "login/return-info/back",
     "overlay/network-reconnect/confirm",
     "overlay/login-data-expired/confirm",
 )
@@ -80,7 +84,6 @@ LOGIN_UNSUPPORTED_PRESENCE_RESOURCES = frozenset(
         "AVATAR_EXPIRED",
         "BACK_ARROW",
         "EVENT_LIST_CHECK",
-        "LOGIN_RETURN_INFO",
         "LOGIN_RETURN_SIGN",
         "MAINTENANCE_ANNOUNCE",
         "BATTLE_PASS_NEW_SEASON",
@@ -264,11 +267,12 @@ class LoginFlow:
         self._package_gate()
         if resource in ("MAIN_GOTO_CAMPAIGN_WHITE", "MAIN_GOTO_FLEET"):
             # Main-page skins do not guarantee that either legacy navigation
-            # button is currently enabled. The exact root identity is the
-            # stable login-completion contract for both ALAS aliases.
+            # button is currently enabled. NewShipUI leaves the main root
+            # mounted even before its dialogue is ready for GET_SHIP.
             reader = self._reader()
             return (reader.main_page_visible()
-                    and not reader.enabled("overlay/bulletin/close"))
+                    and not reader.enabled("overlay/bulletin/close")
+                    and not reader.new_ship_reward_page_visible())
         if resource == "LOGIN_CHECK":
             return self._entry_observer()
         return self._reader().enabled(target)

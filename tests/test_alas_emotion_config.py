@@ -11,10 +11,10 @@ from alas_headless.alas_emotion_config_contract import (
 )
 from alas_headless.alas_emotion_config_replay import verify_emotion_config
 from alas_headless.semantic_oracle import SemanticGateClosed
+from tests.alas_test_source import patched_alas_root
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 
 
 def defaults():
@@ -34,10 +34,8 @@ def defaults():
 
 
 class AlasEmotionConfigTests(unittest.TestCase):
-    def test_exact_live_tree_replay_when_available(self):
-        if not LIVE_ALAS.joinpath("module/combat/emotion.py").is_file():
-            self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        result = verify_emotion_config(LIVE_ALAS)
+    def test_patched_tree_emotion_replay(self):
+        result = verify_emotion_config(patched_alas_root())
         self.assertTrue(result["passed"])
         self.assertEqual(result["field_count"], 11)
         self.assertEqual(result["panel_count"], 17)

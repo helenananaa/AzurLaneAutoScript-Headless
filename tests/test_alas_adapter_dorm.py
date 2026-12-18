@@ -264,9 +264,11 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
 
     def test_dorm_feed_refreshes_an_immutable_frame_for_each_card_boundary(self):
         oracle = FakeOracle()
+        live = FakeOracle()
+        live.click_dorm_food = Mock(side_effect=AssertionError("card must use its fresh inventory frame"))
         refresh = Mock()
         adapter = AlasSemanticAdapter(
-            oracle,
+            live,
             lambda: None,
             dorm_feed_budget=2,
             frame_observation_oracle=lambda: oracle,
@@ -278,6 +280,7 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
 
         self.assertEqual(len(receipts), 2)
         self.assertEqual(refresh.call_count, 4)
+        live.click_dorm_food.assert_not_called()
         self.assertEqual(
             oracle.click_calls,
             ["dorm/feed/item/50001", "dorm/feed/item/50001"],

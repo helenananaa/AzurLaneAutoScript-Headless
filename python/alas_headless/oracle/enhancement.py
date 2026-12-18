@@ -1526,11 +1526,25 @@ class EnhancementOracle:
                 # its normal preservation exit rather than misclassifying the
                 # completed enhancement as retryable.
                 equipment_result = finish_equipment()
-                completed = self.enhancement_preview()
-                if completed.materials:
-                    raise SemanticGateClosed(
-                        "enhancement material slots remained populated"
-                    )
+                # Empty slots can precede the last increment of a stat even
+                # after the equipment dialog is gone. Never reopen the order
+                # or repeat equipment input while the values settle.
+                settle_deadline = time.monotonic() + timeout_seconds
+                while True:
+                    completed = self.enhancement_preview()
+                    if completed.materials:
+                        raise SemanticGateClosed(
+                            "enhancement material slots remained populated"
+                        )
+                    if completed.target_name != selected.target_name or completed.rejection_text:
+                        raise SemanticGateClosed("enhancement result owner changed after equipment")
+                    if completed.generation > confirmation.generation and result_gain(completed) is not None:
+                        break
+                    if time.monotonic() >= settle_deadline:
+                        raise SemanticGateClosed(
+                            "enhancement attribute result does not match the preview; do not retry"
+                        )
+                    self._sleep(0.05)
                 break
             self._sleep(0.05)
         if completed is None:

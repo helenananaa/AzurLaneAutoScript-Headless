@@ -1264,6 +1264,36 @@
       "order": 253,
       "path": "integration/alas/series/1573-tactical-native-return-arrival.patch",
       "sha256": "39d6de218868a8b1411cf595ea8d08fe5da365cab0dd4092fad7228c24aff88f"
+    },
+    {
+      "order": 254,
+      "path": "integration/alas/series/1574-auto-search-opening-emotion.patch",
+      "sha256": "87c44edbec390f5f337a61dc11a1b1cac96d4cff0bc5e5bbbb9cddb7008556af"
+    },
+    {
+      "order": 255,
+      "path": "integration/alas/series/1575-commission-finish-during-dispatch.patch",
+      "sha256": "5573a6ac06401c312782d2876b88c35948d13aaac195a5bb8c5f37ee5c6c26d0"
+    },
+    {
+      "order": 256,
+      "path": "integration/alas/series/1576-commission-finished-occupancy.patch",
+      "sha256": "41c191da70a9b70bb931dc98ea503784c2ce9ce5778c3f547530b66d04cef14a"
+    },
+    {
+      "order": 257,
+      "path": "integration/alas/series/1577-resume-paused-map-after-dock.patch",
+      "sha256": "c1f64d4c12d67fc6fe9671f3a48eb8d5482981b04d1b457930657c08ba17f0ea"
+    },
+    {
+      "order": 258,
+      "path": "integration/alas/series/1578-auto-search-dock-result-handoff.patch",
+      "sha256": "fcab406613084df94247bf92e6a085c2caa2de78399d62e60f12648fbc238b17"
+    },
+    {
+      "order": 259,
+      "path": "integration/alas/series/1579-research-storage-handoff.patch",
+      "sha256": "bdf85fa0e58f7118da27ee46ed1c924a71eb2c4f677c9e734edbc24f4e8bcaa1"
     }
   ],
   "schema": "alas-headless.alas-patch-series/v1",

@@ -9,6 +9,7 @@ import pytest
 
 from alas_headless import SemanticGateClosed
 from tests.test_game_tips_loading_presence import host
+from tests.semantic_support.observer_fixtures import make_button
 
 
 ROOT = 'OverlayCamera/Overlay/UIMain/CustomIndexUI(Clone)/index_panel/layout/'
@@ -18,6 +19,30 @@ def equipment_filter(drift=False):
     backend, oracle, adapter = host(drift, 'storage-equipment-filter-20261027.json')
     adapter._fresh_input_oracle = lambda: oracle
     return backend, oracle, adapter
+
+
+@pytest.mark.parametrize('fixture,ready', [
+    ('storage-equipment-selection-20261027.json', 'DISASSEMBLE_CANCEL'),
+    ('storage-equipment-filter-20261027.json', 'EQUIPMENT_FILTER_CONFIRM'),
+])
+def test_native_filter_waits_for_loading_on_either_side_of_transition(fixture, ready):
+    backend, oracle, adapter = host(fixture=fixture)
+    buttons = backend.buttons
+    buttons['buttons'].append(make_button('mask', 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)/mask'))
+    buttons['button_count'] += 1
+    for name in ('EQUIPMENT_FILTER_CONFIRM', 'STORAGE_CHECK', 'GET_ITEMS_1',
+                 'GET_ITEMS_2', 'DISASSEMBLE_CANCEL'):
+        assert not adapter.appear(name)
+    with pytest.raises(SemanticGateClosed, match='covered'):
+        oracle.click_storage_equipment_control(ready)
+    buttons['buttons'].append(make_button('back', 'OverlayCamera/Overlay/UIMain/NewBulletinBoardUI(Clone)/bg/back'))
+    buttons['button_count'] += 1
+    with pytest.raises(SemanticGateClosed, match='covered'):
+        adapter.appear(ready)
+    del buttons['buttons'][-2:]
+    buttons['button_count'] -= 2
+    assert adapter.appear(ready)
+    assert not backend.taps
 
 
 @pytest.mark.parametrize('drift', [False, True])

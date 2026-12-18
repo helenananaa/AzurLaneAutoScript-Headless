@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from alas_headless import AlasSemanticAdapter, SemanticGateClosed
+from alas_headless import AlasSemanticAdapter, AlasSemanticSession, SemanticGateClosed
 from tests.semantic_support.adapter_fixtures import FakeOracle, NamedButton
 from tests.semantic_support.observer_fixtures import (
     make_button, make_buttons, make_snapshot, make_toggle, make_ui,
@@ -37,9 +37,15 @@ def own_auto_search(adapter):
     return context
 
 
-def test_native_campaign_run_recovers_typed_network_and_retains_result_menu(monkeypatch):
+@pytest.mark.parametrize('duties, previous, opening', [
+    (('mob', 'boss'), 2, 1),
+    (('boss', 'mob'), 1, 2),
+])
+def test_native_campaign_run_recovers_typed_network_and_retains_result_menu(
+        monkeypatch, duties, previous, opening):
     backend, oracle, adapter, session = reconnect_over_map('baseline')
-    own_auto_search(adapter)
+    context = own_auto_search(adapter)
+    context.auto_search_role_state = State(fleet1_role=duties[0], fleet2_role=duties[1])
     # This test must exercise native ALAS/typed parser recovery, never a
     # generic combat-table or pixel fallback for the reconnect/menu surface.
     del session._live_combat_visible
@@ -89,9 +95,9 @@ def test_native_campaign_run_recovers_typed_network_and_retains_result_menu(monk
     host = State(device=device, config=State(Campaign_Mode='normal',
         Submarine_Fleet=1, Submarine_Mode='boss_only', Fleet_Fleet1Mode='combat_auto',
         Fleet_Fleet2Mode='combat_auto'), ENTRANCE=State(area=None, button=(0, 0, 1, 1)),
-        emotion=State(check_reduce=Mock(), is_calculate=False, reduce=Mock()),
+        emotion=State(check_reduce=Mock(), is_calculate=True, reduce=Mock()),
         _map_battle=7, map_is_auto_search=True, MAP=object(), FUNCTION_NAME_BASE='battle_',
-        fleet_show_index=1, loop=loop, appear=lambda button, **kw: session.appear(button),
+        fleet_show_index=previous, loop=loop, appear=lambda button, **kw: session.appear(button),
         is_combat_loading=session.combat_is_loading, is_combat_executing=session.combat_is_executing,
         _popup_offset=(3, 30), enter_map=Mock(), lv_reset=Mock(),
         lv_get=Mock(side_effect=AssertionError('map levels read from a combat frame')),
@@ -126,12 +132,121 @@ def test_native_campaign_run_recovers_typed_network_and_retains_result_menu(monk
     run = native('CampaignBase', 'run', 'module/campaign/campaign_base.py')
 
     assert run(host) is True
+    host.emotion.reduce.assert_called_once_with(opening)
+    assert host.fleet_show_index == previous
+    assert adapter.campaign_auto_search_sortie_roles() is None
     assert len(backend.taps) == 1  # only the exact NetworkDown confirm
     assert adapter._campaign_context.auto_search_completion.result_generation == 30
     assert adapter._campaign_context.auto_search_completion.result_exit_receipt is None
     assert oracle.enabled('reward/campaign-total/exit')
     host.handle_submarine_call.assert_called_with('boss_only')
     session._live_combat_snapshot.assert_not_called()
+
+
+def test_opening_emotion_never_overrides_map_watcher_or_leaks_to_next_battle():
+    moving = native('AutoSearchCombat', 'auto_search_moving', 'module/combat/auto_search_combat.py')
+    host = Mock(battle_count=0, _map_battle=7, loop=lambda: iter([None]))
+    for name in ('handle_popup_confirm', 'handle_urgent_commission', 'handle_guild_popup_cancel',
+                 'handle_retirement', 'handle_auto_search_map_option', 'handle_combat_low_emotion',
+                 'handle_story_skip', 'handle_map_cat_attack', 'handle_vote_popup'):
+        getattr(host, name).return_value = False
+    host.is_combat_loading.return_value = True
+    host.is_auto_search_running.side_effect = [True, False]
+    host.auto_search_watch_fleet.return_value = True
+    for battle in (0, 1):
+        host.battle_count = battle
+        host._opening_emotion_slot = 2
+        moving(host)
+        assert host._opening_emotion_slot is None
+    host.auto_search_watch_fleet.assert_called_once_with(False)
+    host.device.semantic_adapter.campaign_auto_search_sortie_roles.assert_not_called()
+
+
+def test_official_battle_marker_requires_unique_visible_pause_in_owned_frame():
+    backend, oracle, adapter, session = reconnect_over_map('baseline')
+    own_auto_search(adapter)
+    session._frame_observation_oracle = None
+    button = make_button('PauseBtn', 'UICamera/Canvas/UIMain/CombatUIStandard(Clone)/PauseBtn')
+    backend.snapshot = make_snapshot(generation=20)
+    backend.ui = make_ui([], generation=20)
+    backend.buttons = make_buttons([button], generation=20)
+    assert session.campaign_auto_search_battle_marker() is None
+    button['instance_id'] = -193
+    backend.buttons = make_buttons([button], generation=20)
+    assert session.campaign_auto_search_battle_marker() == (1234, 20, -193)
+    backend.buttons = make_buttons([button, button], generation=20)
+    assert session.campaign_auto_search_battle_marker() is None
+    backend.buttons = make_buttons([button], generation=20)
+    adapter._frame_observation_oracle = None
+    assert session.campaign_auto_search_battle_marker() is None
+    adapter._frame_observation_oracle = lambda: oracle
+    original = oracle._blocking_rules
+    oracle._blocking_rules = lambda *args: ('modal',)
+    assert session.campaign_auto_search_battle_marker() is None
+    oracle._blocking_rules = original
+    adapter._campaign_context = None
+    assert session.campaign_auto_search_battle_marker() is None
+    assert backend.taps == []
+
+
+@pytest.mark.parametrize('marker, advances', [
+    ((1234, 32, -22), True),
+    ((1234, 32, -11), False),
+    ((1234, 30, -22), False),
+    ((4321, 32, -22), False),
+    (None, False),
+])
+def test_status_handoff_only_to_a_distinct_later_battle_in_same_process(marker, advances):
+    status = native('AutoSearchCombat', 'auto_search_combat_status', 'module/combat/auto_search_combat.py')
+    session = Mock(spec=AlasSemanticSession)
+    session.close_campaign_battle_fail_tip_if_present.return_value = False
+    session.campaign_dock_full_visible.return_value = False
+    session.campaign_auto_search_battle_marker.return_value = marker
+    host = Mock(device=State(semantic_adapter=session, stuck_record_clear=Mock(), click_record_clear=Mock()),
+                _semantic_status_battle=(1234, 30, -11), _auto_search_status_confirm=False,
+                loop=lambda: iter([None, None]))
+    host.is_auto_search_running.side_effect = [False, True]
+    host.is_in_auto_search_menu.return_value = host._handle_auto_search_menu_missing.return_value = False
+    host.handle_get_ship.return_value = True
+    status(host)
+    assert host.is_auto_search_running.call_count == (1 if advances else 2)
+    assert host.handle_get_ship.call_count == (0 if advances else 1)
+
+
+@pytest.mark.parametrize('phase', ['execute', 'status'])
+def test_dock_full_after_combat_yields_to_native_moving_without_map_input(phase):
+    session = Mock(spec=AlasSemanticSession)
+    session.close_campaign_battle_fail_tip_if_present.return_value = False
+    session.campaign_dock_full_visible.return_value = True
+    session.campaign_auto_search_battle_marker.return_value = (1234, 30, -11)
+    host = Mock(_auto_search_status_confirm=False, _semantic_status_battle=None, _opening_emotion_slot=None,
+                config=State(Submarine_Fleet=0, Fleet_Fleet1Mode='combat_auto'))
+    host.device.semantic_adapter = session
+    def one_frame():
+        yield
+        raise AssertionError('status waited for map behind dock-full prompt')
+    host.loop = one_frame
+    host.is_combat_executing.side_effect = [True, False]
+    for name in ('handle_combat_automation_confirm', 'handle_popup_confirm',
+                 'handle_urgent_commission', 'handle_guild_popup_cancel',
+                 'handle_story_skip', 'handle_vote_popup', 'handle_submarine_call',
+                 'handle_combat_auto', 'handle_combat_manual', 'handle_mission_popup_ack',
+                 'is_in_auto_search_menu', '_handle_auto_search_menu_missing',
+                 'handle_get_ship', 'is_auto_search_running', 'appear', 'auto_search_combat_end'):
+        getattr(host, name).return_value = False
+    assets = ('BATTLE_STATUS_S', 'BATTLE_STATUS_A', 'BATTLE_STATUS_B',
+              'EXP_INFO_S', 'EXP_INFO_A', 'EXP_INFO_B')
+    run = native('AutoSearchCombat', 'auto_search_combat_' + phase,
+                 'module/combat/auto_search_combat.py', **{key: NamedButton(key) for key in assets})
+    if phase == 'execute':
+        run(host, emotion_reduce=True, fleet_index=1)
+        host.device.screenshot_interval_set.assert_called_with()
+        host.emotion.reduce.assert_called_once_with(1)
+    else:
+        run(host)
+    session.campaign_dock_full_visible.assert_called_once_with()
+    host.handle_auto_search_map_option.assert_not_called()
+    host.handle_retirement.assert_not_called()
 
 
 def test_native_resource_watchers_use_typed_values_and_own_stop_flags(monkeypatch):

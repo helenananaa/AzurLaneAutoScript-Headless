@@ -19,6 +19,24 @@ from unittest.mock import Mock, patch
 
 
 class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCase):
+    def test_new_ship_owns_login_even_before_its_dialogue_is_ready(self):
+        adapter, oracle, _ = self.make_adapter()
+        adapter.begin_login()
+        oracle.main_page_visible_value = True
+        oracle.new_ship_reward_page_visible_value = True
+        for ready in (False, True):
+            oracle.new_ship_reward_visible_value = ready
+            self.assertFalse(adapter.appear(NamedButton('MAIN_GOTO_CAMPAIGN_WHITE')))
+            self.assertFalse(adapter.appear(NamedButton('MAIN_GOTO_FLEET')))
+            self.assertEqual(adapter.appear(NamedButton('GET_SHIP')), ready)
+        self.assertEqual(oracle.click_calls, [])
+        adapter.click(NamedButton('GET_SHIP'))
+        oracle.new_ship_reward_page_visible_value = False
+        oracle.new_ship_reward_visible_value = False
+        self.assertTrue(adapter.appear(NamedButton('MAIN_GOTO_CAMPAIGN_WHITE')))
+        self.assertTrue(adapter.appear(NamedButton('MAIN_GOTO_FLEET')))
+        self.assertEqual(oracle.click_calls, ['reward/new-ship/continue'])
+
     def test_login_inherited_new_ship_uses_exact_reward_boundary(self):
         adapter, oracle, _ = self.make_adapter()
         adapter.begin_login()

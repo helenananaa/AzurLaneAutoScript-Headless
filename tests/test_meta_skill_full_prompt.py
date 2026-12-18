@@ -33,6 +33,39 @@ def test_original_generic_handler_uses_exact_skill_full_choice(confirm):
     assert len(b.taps) == 1
 
 
+@pytest.mark.parametrize('change', ['origin', 'reordered', 'foreground-sidebar', 'raycast',
+                                    'loading', 'purchase', 'covered-choice'])
+def test_meta_prompt_over_retained_commission_sidebar(change):
+    b = backend()
+    path = 'UICamera/Canvas/UIOrigin/CommissionInfoUI4Mellow(Clone)/frame/main/content/event/frame/go_btn'
+    sidebar = make_button('go_btn', path, raycast_top=False)
+    controls = b.buttons['buttons']
+    controls.append(sidebar)
+    b.ui['texts'][0]['text'] = CONTENT.replace('江风·META', '<color=#92FC63FF>约克城·META</color>')
+    if change == 'reordered':
+        controls.reverse()
+        sidebar['optional_field'] = 1
+    elif change == 'foreground-sidebar':
+        controls.append(make_button('go_btn', path.replace('UIOrigin', 'UIMain'), raycast_top=False))
+    elif change == 'raycast':
+        sidebar['raycast_top'] = True
+    elif change == 'loading':
+        controls.append(make_button('block', 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)/block'))
+    elif change == 'purchase':
+        b.ui['texts'][0]['text'] = '购买需要花费300钻石，是否确定？'
+    elif change == 'covered-choice':
+        controls[1]['raycast_top'] = False
+    b.buttons['button_count'] = len(controls)
+    oracle = make_oracle(b)
+    if change in ('origin', 'reordered'):
+        assert oracle.click_meta_skill_full_prompt(False).semantic_id == 'meta/skill-full/cancel'
+        assert len(b.taps) == 1
+    else:
+        with pytest.raises(SemanticGateClosed):
+            oracle.click_meta_skill_full_prompt(False)
+        assert not b.taps
+
+
 @pytest.mark.parametrize('change', ['purchase', 'other_skill', 'labels', 'duplicate', 'truncated', 'raycast', 'loading', 'foreground'])
 def test_unknown_or_obscured_skill_full_prompt_never_grants_input(change):
     b = backend(); o = make_oracle(b)

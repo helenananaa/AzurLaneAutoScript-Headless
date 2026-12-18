@@ -885,7 +885,7 @@ class CoreOracle:
     def main_page_visible(self) -> bool:
         state = self.read_state()
         if any(button.active_in_hierarchy and button.active_and_enabled
-               for target in ('settings/back', 'player/profile/back')
+               for target in ('settings/back', 'player/profile/back', 'login/return-info/back')
                for button in self._matches(state, target)):
             # Inherited owning pages can retain Main controls underneath.
             return False

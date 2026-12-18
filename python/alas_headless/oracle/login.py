@@ -350,7 +350,8 @@ class LoginOracle:
             + r"的文件)"
         )
         update_prompt = (
-            background
+            r"(?:您当前处于Wi-Fi下载环境下)?"
+            + background
             + r"本次更新(?:共)?需要下载"
             + payload
             + r"，是否继续更新？"

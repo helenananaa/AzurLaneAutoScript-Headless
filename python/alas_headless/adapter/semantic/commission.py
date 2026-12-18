@@ -15,10 +15,15 @@ from ...semantic_oracle import (
     SemanticGateClosed,
     SemanticTargetMissing,
 )
-from .contracts import _CommissionFlowContext, AlasSemanticCommissionStartUnproven
+from .contracts import (
+    _CommissionFlowContext,
+    AlasSemanticCommissionRewardUnproven,
+    AlasSemanticCommissionStartUnproven,
+)
 from .dispatch_result import UNHANDLED
 from .resources import COMMISSION_CLICK_RESOURCES, COMMISSION_TAB_TARGETS
 from ...oracle.errors import SemanticSnapshotStale
+from ..errors import ExpiredFrameError
 from ...oracle.input_outcome import input_result_scope
 
 
@@ -188,6 +193,22 @@ class CommissionAdapterPorts:
                 "commission reward proof requires a positive observed finished count"
             )
         if not context.reward_close_receipts:
+            # The sidebar may switch from Finish to Go without ALAS seeing
+            # a reward dialog. Arrival proves navigation only, never receipt.
+            handoff = getattr(self, '_commission_navigation_handoff', None)
+            claim = context.reward_claim_receipt
+            if (handoff is not None and handoff[0].semantic_id == 'reward/commission/go'
+                    and claim.semantic_id == 'reward/commission/finish'
+                    and claim.generation < handoff[0].generation
+                    and self.oracle.input_dispatch_count == handoff[1]
+                    and time.monotonic() <= handoff[2]):
+                with input_result_scope():
+                    self._package_gate()
+                    source = self._require_frame_observation_oracle()
+                    state = source.read_state()
+                    if state.generation > handoff[0].generation and source.commission_rows():
+                        raise AlasSemanticCommissionRewardUnproven(
+                            claim, handoff[0].generation, state.generation)
             raise SemanticGateClosed(
                 "commission reward popup chain has no reviewed close input"
             )
@@ -403,7 +424,17 @@ class CommissionAdapterPorts:
         ):
             tab_target = COMMISSION_TAB_TARGETS.get(name)
             if tab_target is not None:
-                receipt = self._fresh_input_oracle().click_image(tab_target)
+                dispatched = self._live_oracle.input_dispatch_count
+                try:
+                    receipt = self._fresh_input_oracle().click_image(tab_target)
+                except ExpiredFrameError:
+                    # A slow foreground/PID check can exhaust the input lease.
+                    # Only a proven non-dispatch can yield to Switch.set's
+                    # next native screenshot. Never retry a tap here.
+                    if (type(dispatched) is not int
+                            or self._live_oracle.input_dispatch_count != dispatched):
+                        raise
+                    return None
                 self._commission_context.passive_transition_until = time.monotonic() + 12.0
                 return receipt
             if name in ("COMMISSION_ADVICE", "COMMISSION_START"):

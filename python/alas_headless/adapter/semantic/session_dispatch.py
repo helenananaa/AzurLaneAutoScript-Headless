@@ -78,6 +78,8 @@ class SessionDispatchPorts:
                 # boundary before the page sweep instead of polling live state
                 # separately for every candidate. Valid frames remain frozen.
                 self.refresh_frame()
+        if name in ('MISSION_POPUP_GO', 'MISSION_POPUP_ACK') and adapter.mission_reward_active():
+            return adapter._require_frame_observation_oracle().mission_received_notice() is not None
         if (getattr(self, '_storage_equipment_destroy_pending', None) is not None
                 and name in ('DISASSEMBLE_CANCEL', 'DISASSEMBLE_CONFIRM', 'DISASSEMBLE_POPUP_CONFIRM')):
             settled = self._storage_equipment_observe_destruction(adapter._frame_or_live_observation_oracle())
@@ -637,6 +639,12 @@ class SessionDispatchPorts:
                 return self.open().click_campaign_submarine_grid(button)
             return self.open().click_campaign_combat_grid(button)
         name = AlasSemanticAdapter._button_name(button)
+        if name in ('MISSION_POPUP_GO', 'MISSION_POPUP_ACK') and self.open().mission_reward_active():
+            if name != 'MISSION_POPUP_ACK':
+                raise AlasSemanticUnmapped('mission reward only supports acknowledgement')
+            adapter = self.open()
+            adapter._package_gate()
+            return adapter._live_oracle.acknowledge_mission_received(adapter._fresh_input_oracle())
         if (name in ('DISASSEMBLE_CONFIRM', 'GET_ITEMS_1', 'GET_ITEMS_2')
                 and getattr(self, '_storage_equipment_award_request', None) is not None):
             adapter = self.open(); adapter._package_gate()
@@ -1071,7 +1079,13 @@ class SessionDispatchPorts:
                      'RETIRE_APPEAR_1', 'RETIRE_APPEAR_2', 'RETIRE_APPEAR_3')
                 and self.adapter is not None and self.adapter._campaign_context is not None):
             self.refresh_frame()
-            return self.open().click(button)
+            adapter = self.open()
+            # A previously accepted choice can finish opening the dock
+            # between ALAS' presence check and this input frame.
+            if (require_present and name in ('RETIRE_APPEAR_1', 'RETIRE_APPEAR_3')
+                    and not adapter.campaign_dock_full_visible()):
+                return None
+            return adapter.click(button)
         if (
             name in ALAS_COMBAT_RESOURCE_ACTION_TARGETS
             and self.adapter is not None

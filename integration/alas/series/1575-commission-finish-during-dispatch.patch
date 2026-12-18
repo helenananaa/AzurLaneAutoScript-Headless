@@ -1,0 +1,16 @@
+diff --git a/module/commission/commission.py b/module/commission/commission.py
+--- a/module/commission/commission.py
++++ b/module/commission/commission.py
+@@ -398,6 +398,12 @@
+                         f'{proof.after_status_sprite}',
+                     )
+                     semantic_adapter.close_started_commission_detail()
++                    # A second commission may finish while we dispatch.
++                    # Finish replaces Go on the sidebar. Yield the due task
++                    # so ALAS can receive rewards and rescan in a new run.
++                    self.device.screenshot()
++                    if semantic_adapter.commission_reward_pending():
++                        self.config.task_stop('Commission finished during dispatch')
+                     self.ui_ensure(page_commission)
+                     break
+                 if semantic_adapter.commission_selection_active():

@@ -2,9 +2,32 @@
 
 from alas_headless import AlasSemanticAdapter, AlasSemanticSession, SemanticGateClosed
 from tests.semantic_support.oracle_cases import CampaignDockFullTestsSupport
-from tests.semantic_support.observer_fixtures import make_oracle
+from tests.semantic_support.observer_fixtures import make_buttons, make_oracle
 from types import SimpleNamespace
 import pytest
+
+
+@pytest.mark.parametrize('remains', [False, True])
+def test_dock_choice_rechecks_the_modal_after_the_input_refresh(remains):
+    backend = CampaignDockFullTestsSupport._backend()
+    oracle = make_oracle(backend)
+    adapter = AlasSemanticAdapter(oracle, package_gate=lambda: None)
+    adapter.begin_campaign_pre_sortie('10-2')
+    session = AlasSemanticSession.__new__(AlasSemanticSession)
+    session.adapter = adapter
+    session.open = lambda: adapter
+    def refresh():
+        if not remains:
+            backend.buttons = make_buttons([])
+    session.refresh_frame = refresh
+    button = SimpleNamespace(name='RETIRE_APPEAR_3')
+    assert session.appear(button)
+    receipt = session.click_if_present(button)
+    assert len(backend.taps) == int(remains)
+    if remains:
+        assert receipt.semantic_id == 'campaign/dock-full/enhance'
+    else:
+        assert receipt is None
 
 
 def test_full_dock_overrides_combat_queries_and_routes_only_nonpremium_inputs():

@@ -561,7 +561,20 @@ bool IsEquipmentRarityFilterControl(std::string_view name, std::string_view path
          path == root + "container/indexsort_rarity/bg/" + std::string(name);
 }
 
+bool IsLoginReturnInfoBack(std::string_view name, std::string_view path) {
+  return name == "back" && path ==
+      "OverlayCamera/Overlay/UIMain/ManualsUI(Clone)/top/left/back";
+}
+
+bool IsResearchRefreshButton(std::string_view name, std::string_view path) {
+  return name == "refresh_btn" &&
+         (path == "UICamera/Canvas/UIMain/TechnologyUI(Clone)/main/base_page/adapt/refresh_btn" ||
+          path == "UICamera/Canvas/UIMain/TechnologyUI(Clone)/main/base_page/refresh_btn");
+}
+
 bool ShouldEvaluateTopRaycast(std::string_view name, std::string_view path) {
+  if (IsResearchRefreshButton(name, path)) return true;
+  if (IsLoginReturnInfoBack(name, path)) return true;
   if (IsStorageEquipmentCellControl(name, path) || IsStorageEquipmentSummaryControl(name, path)) return true;
   if (IsEquipmentRarityFilterControl(name, path)) return true;
   if ((name == "dispos" && path ==
@@ -705,6 +718,13 @@ bool ShouldEvaluateTopRaycast(std::string_view name, std::string_view path) {
   }
   if (name == "GetAllButton" &&
       EndsWith(path, "TaskScene(Clone)/blur_panel/adapt/top/GetAllButton")) {
+    return true;
+  }
+  // The 9.8 client asks for its split-pack preference before normal login.
+  // Export the hit test for this exact setup control; input policy stays with
+  // the controller and does not inherit from the generic Confirm name.
+  if (name == "Confirm" && path ==
+      "OverlayCamera/Overlay/UIMain/SplitPackPrefsPanel(Clone)/Panel/Confirm") {
     return true;
   }
   if (name == "Confirm" &&
@@ -2219,6 +2239,8 @@ const UiProbeResult &ProbeUnityUi(const Il2CppDynamicProbe &probe,
         (record.flags & 0x100u) != 0 && (record.flags & 0x400u) != 0) {
       if ((objectName == "extend" &&
            EndsWith(path, "NewMainMellowTheme(Clone)/frame/left/extend")) ||
+          IsLoginReturnInfoBack(objectName, path) ||
+          IsResearchRefreshButton(objectName, path) ||
           IsCampaignPreparationSwitch(objectName, path) ||
           IsStorageEquipmentFilterControl(objectName, path) ||
           IsStorageEquipmentCellControl(objectName, path) ||

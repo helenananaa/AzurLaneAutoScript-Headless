@@ -372,9 +372,10 @@ class SessionTasksPorts:
 
     def start_research_project_code(
         self, code: str, *, position: Optional[int] = None,
-        series: Optional[Union[int, str]] = None,
+        series: Optional[Union[int, str]] = None, resume_only: bool = False,
     ) -> bool:
-        return self.open().start_research_project_code(code, position=position, series=series)
+        return self.open().start_research_project_code(
+            code, position=position, series=series, resume_only=resume_only)
 
     def validate_research_filter(self, filter_: object, value: str) -> None:
         self.open().validate_research_filter(filter_, value)
@@ -873,6 +874,9 @@ class SessionTasksPorts:
 
     def campaign_auto_search_owned(self) -> bool:
         return self.open().campaign_auto_search_owned()
+
+    def campaign_auto_search_sortie_roles(self) -> Optional[CampaignAutoSearchRoleState]:
+        return self.open().campaign_auto_search_sortie_roles()
 
     def campaign_auto_search_map_running(self) -> bool:
         return self.open().campaign_auto_search_map_running()

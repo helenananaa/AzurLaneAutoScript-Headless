@@ -90,6 +90,17 @@ class AlasSemanticDormFeedResultUnproven(SemanticGateClosed):
         super().__init__(f'{message} (native request={requested_count}, inventory debit={consumed}, food={food})')
 
 
+class AlasSemanticCommissionRewardUnproven(SemanticGateClosed):
+    """The list was reached after a claim, without a proven reward popup."""
+
+    def __init__(self, receipt, navigation_generation, generation):
+        self.receipt = receipt
+        self.navigation_generation = navigation_generation
+        self.generation = generation
+        super().__init__('commission reward popup chain has no reviewed close input; '
+                         'returned to the list without repeating the claim')
+
+
 class AlasSemanticCommissionStartUnproven(SemanticGateClosed):
     """One start input stopped on a fresh, exact pending commission detail."""
 
@@ -264,6 +275,9 @@ class _CommissionFlowContext:
 
 @dataclass
 class _ResearchFlowContext:
+    reset_entry_receipt: Optional[ActionReceipt] = None
+    reset_confirm_receipt: Optional[ActionReceipt] = None
+    reset_stability_pending: bool = False
     selected_slot: Optional[int] = None
     selected_code: Optional[str] = None
     selected_series: Optional[int] = None

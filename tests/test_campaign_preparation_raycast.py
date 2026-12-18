@@ -17,6 +17,26 @@ def test_native_repair_raycast_keeps_other_strategy_panels_out():
     helpers = 'bool EndsWith' + source.split('bool EndsWith', 1)[1].split('bool ShouldEvaluateToggleTopRaycast', 1)[0]
     program = '#include <string_view>\n#include <string>\n#include <array>\n#include <algorithm>\n#include <cassert>\n' + helpers + '''
 int main() {
+    const std::string research = "UICamera/Canvas/UIMain/TechnologyUI(Clone)/main/base_page/";
+    for (const std::string layout : {"", "adapt/"}) {
+        const auto refresh = research + layout + "refresh_btn";
+        assert(ShouldEvaluateTopRaycast("refresh_btn", refresh));
+        assert(!ShouldEvaluateTopRaycast("refresh_btn", refresh + "/Text"));
+        assert(!ShouldEvaluateTopRaycast("refresh_btn", "OtherUI/" + refresh));
+        assert(!ShouldEvaluateTopRaycast("settings_btn", refresh));
+    }
+    assert(IsLoginReturnInfoBack("back", "OverlayCamera/Overlay/UIMain/ManualsUI(Clone)/top/left/back"));
+    assert(!IsLoginReturnInfoBack("back", "OtherUI/ManualsUI(Clone)/top/left/back"));
+    assert(!IsLoginReturnInfoBack("confirm", "OverlayCamera/Overlay/UIMain/ManualsUI(Clone)/top/left/back"));
+    assert(ShouldEvaluateTopRaycast("back", "OverlayCamera/Overlay/UIMain/ManualsUI(Clone)/top/left/back"));
+    assert(!ShouldEvaluateTopRaycast("back", "OtherUI/ManualsUI(Clone)/top/left/back"));
+    assert(!ShouldEvaluateTopRaycast("back", "OverlayCamera/Overlay/UIMain/ManualsUI(Clone)/top/left/back/child"));
+    assert(ShouldEvaluateTopRaycast("Confirm", "OverlayCamera/Overlay/UIMain/SplitPackPrefsPanel(Clone)/Panel/Confirm"));
+    assert(ShouldEvaluateTopRaycast("Confirm", "OverlayCamera/Overlay/UIMain/PaintingPrefsPanel(Clone)/Panel/Confirm"));
+    assert(ShouldEvaluateTopRaycast("Confirm", "OverlayCamera/Overlay/UIMain/OtherPrefsPanel(Clone)/Panel/Confirm"));
+    assert(!ShouldEvaluateTopRaycast("Exit", "OverlayCamera/Overlay/UIMain/SplitPackPrefsPanel(Clone)/Panel/Exit"));
+    assert(!ShouldEvaluateTopRaycast("Confirm", "OtherUI/SplitPackPrefsPanel(Clone)/Panel/Confirm"));
+    assert(!ShouldEvaluateTopRaycast("Confirm", "OverlayCamera/Overlay/UIMain/SplitPackPrefsPanel(Clone)/Panel/Confirm/child"));
     assert(ShouldEvaluateTopRaycast("storage", "OverlayCamera/Overlay/UIMain/NewMainMellowTheme(Clone)/frame/bottom/frame/storage"));
     assert(!ShouldEvaluateTopRaycast("storage", "OverlayCamera/Overlay/UIMain/NewMainMellowTheme(Clone)/frame/top/storage"));
     assert(!ShouldEvaluateTopRaycast("storage", "OverlayCamera/Overlay/UIMain/NewMainMellowTheme(Clone)/frame/bottom/frame/storage/child"));

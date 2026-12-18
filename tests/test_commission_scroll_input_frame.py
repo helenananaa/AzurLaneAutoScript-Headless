@@ -5,7 +5,35 @@ import pytest
 from alas_headless.adapter import StaleFrameError
 from alas_headless.oracle.errors import SemanticTargetMissing
 from tests.test_combat_screenshot_observation import host
-from tests.semantic_support.observer_fixtures import set_commission_scroll_view
+from tests.semantic_support.observer_fixtures import FakeBackend, make_oracle, set_commission_scroll_view
+
+
+@pytest.mark.parametrize('direction, end_y', [('next', 673), ('top', 81)])
+def test_long_handle_uses_track_end_even_when_remaining_travel_is_short(direction, end_y):
+    backend = FakeBackend([])
+
+    def publish(top, generation):
+        set_commission_scroll_view(backend, index=generation, name='Daily', handle_top=top,
+                                   generation=generation)
+        track, handle = backend.ui['images'][-2:]
+        track['adb_bounds'].update(top=81, bottom=673.133)
+        handle['adb_bounds'].update(bottom=top + 509.334)
+
+    publish(134.886, 10)
+    backend.on_swipe = lambda: publish(163.799 if direction == 'next' else 81, 11)
+    oracle = make_oracle(backend)
+    proof = oracle.commission_scroll_next() if direction == 'next' else oracle.commission_scroll_to_top()
+    assert proof.after_generation == 11
+    assert backend.swipes == [(1257, 390, 1257, end_y, 1500)]
+
+
+def test_intermediate_page_keeps_calculated_overlap():
+    backend = FakeBackend([])
+    set_commission_scroll_view(backend, index=0, name='First', handle_top=75, generation=10)
+    backend.on_swipe = lambda: set_commission_scroll_view(
+        backend, index=1, name='Second', handle_top=151.8, generation=11)
+    assert make_oracle(backend).commission_scroll_next() is not None
+    assert backend.swipes == [(1257, 315, 1257, 392, 1500)]
 
 
 @pytest.mark.parametrize('direction', ['next', 'top'])

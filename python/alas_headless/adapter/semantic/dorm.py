@@ -352,9 +352,15 @@ class DormAdapterPorts:
                         break
             if item.count <= 0 or before.food + item.value > before.capacity:
                 raise SemanticGateClosed("dorm feed item is unavailable or would overflow")
+            # _fresh_dorm_feed_state just acquired this card's input frame.
+            # Reuse it for geometry and blockers instead of combining the
+            # validated inventory with a later live panel or animation.
+            reader = (self._require_frame_observation_oracle()
+                      if self._input_frame_refresher is not None and self._frame_observation_oracle is not None
+                      else self.oracle)
             receipt = self._dispatch_mutation(
                 "dorm.feed",
-                lambda: self.oracle.click_dorm_food(item.item_id),
+                lambda: reader.click_dorm_food(item.item_id),
             )
             clicked_at = time.monotonic()
             if batch_started_at is None:

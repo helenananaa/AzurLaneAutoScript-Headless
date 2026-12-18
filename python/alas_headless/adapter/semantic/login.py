@@ -131,6 +131,8 @@ class LoginAdapterPorts:
         return UNHANDLED
 
     def _click_login(self, name):
+        if name == "LOGIN_RETURN_INFO" and not self._login_flow.active:
+            return UNHANDLED
         if name == 'POPUP_CANCEL' and not self._login_flow.active:
             # This shared control also cancels reviewed task prompts. The
             # global NetworkDown owner is handled before this dispatcher;

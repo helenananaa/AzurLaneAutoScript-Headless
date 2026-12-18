@@ -9,6 +9,7 @@ import traceback
 from .errors import UnknownObservationError, UnsupportedPixelRead
 from .semantic.contracts import (AlasSemanticActionDeferred, AlasSemanticUnmapped,
                                 AlasSemanticDormFeedResultUnproven,
+                                AlasSemanticCommissionRewardUnproven,
                                 AlasSemanticCommissionStartUnproven,
                                 AlasSemanticGuildDispatchUnproven)
 from ..oracle.errors import (SemanticCommissionRowIncomplete, SemanticSnapshotStale, SemanticRaidUnavailable,
@@ -34,7 +35,9 @@ class TaskCapabilityUnavailable(RuntimeError):
         self.cause = cause
         reason = ('semantic action deferred' if isinstance(cause, AlasSemanticActionDeferred)
                   else 'semantic navigation pending' if isinstance(cause, SemanticNavigationPending)
-                  else 'semantic resource result unproven' if isinstance(cause, (AlasSemanticDormFeedResultUnproven, AlasSemanticGuildDispatchUnproven))
+                  else 'semantic resource result unproven' if isinstance(cause, (
+                      AlasSemanticDormFeedResultUnproven, AlasSemanticGuildDispatchUnproven,
+                      AlasSemanticCommissionRewardUnproven))
                   else 'semantic input deferred' if isinstance(cause, (SemanticInputBlocked, SemanticTargetNotActionable))
                   else 'semantic observation not ready' if isinstance(cause, (SemanticCommissionRowIncomplete, SemanticSnapshotStale))
                   else 'game prerequisite pending' if isinstance(cause, SemanticStrongholdEntryLocked)
@@ -86,13 +89,12 @@ def semantic_task_scope(session, task):
         # invalid observation never produces this narrow result classification.
         outcome, failure = 'result-unproven', exc
         raise TaskCapabilityUnavailable(task, exc) from exc
-    except AlasSemanticCommissionStartUnproven as exc:
+    except (AlasSemanticCommissionStartUnproven, AlasSemanticCommissionRewardUnproven) as exc:
         if task.lower() != 'commission':
             outcome, failure = 'raised', exc
             raise
-        # Only the complete exact pending detail can produce this result.
-        # Original ALAS owns the failure interval and the next task; no retry
-        # of this accepted start or success proof is manufactured here.
+        # Only a verified pending detail or a fresh list after a claim can
+        # produce this result. Keep the spent grant and ALAS' failure interval.
         outcome, failure = 'result-unproven', exc
         raise TaskCapabilityUnavailable(task, exc) from exc
     except SemanticRaidUnavailable as exc:
@@ -171,6 +173,11 @@ def semantic_task_scope(session, task):
             None if failure is None else
             {"type": type(failure).__name__, "message": str(failure)}
         )
+        if isinstance(failure, AlasSemanticCommissionRewardUnproven):
+            session.last_task_error.update(
+                claim_generation=failure.receipt.generation,
+                navigation_generation=failure.navigation_generation,
+                generation=failure.generation)
         if isinstance(failure, SemanticSnapshotStale):
             session.last_task_error.update(
                 age_ms=failure.age_ms,

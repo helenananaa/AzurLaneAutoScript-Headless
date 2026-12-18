@@ -231,7 +231,14 @@ class DispatchObservationPorts:
                 return (name == 'STORAGE_CHECK' or
                         (name == 'MATERIAL_CHECK' and storage_oracle.storage_material_visible()))
         if not self._login_flow.active and name in ('DISASSEMBLE', 'DISASSEMBLE_CANCEL', 'EQUIPMENT_FILTER_CONFIRM', 'EQUIPMENT_FILTER_CANCEL'):
-            observed=self._frame_or_live_observation_oracle().storage_equipment_mode()
+            oracle = self._frame_or_live_observation_oracle()
+            # The loading curtain can cover either side of the filter
+            # transition. ALAS takes the next screenshot. Input still needs
+            # the complete, unobstructed mode and an actionable control.
+            blockers = oracle._blocking_rules(oracle.read_state(), 'storage/equipment/mode')
+            if blockers and all(rule.blocker_id == 'loading' for rule in blockers):
+                return False
+            observed = oracle.storage_equipment_mode()
             if observed is not None:
                 return ((name=='DISASSEMBLE' and observed[1]=='equipment') or
                         (name=='DISASSEMBLE_CANCEL' and observed[1]=='selection') or
@@ -301,7 +308,7 @@ class DispatchObservationPorts:
         if name in UI_PAGE_CHECK_RESOURCES:
             oracle = self._frame_or_live_observation_oracle()
             if any(oracle.observation_target_present(target)
-                   for target in ('settings/back', 'player/profile/back')):
+                   for target in ('settings/back', 'player/profile/back', 'login/return-info/back')):
                 # The inherited page has its own reviewed return.
                 # Native unknown-page recovery must precede covered page aliases.
                 return False

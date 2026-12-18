@@ -5,14 +5,13 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
+from tests.alas_test_source import patched_alas_root
 
 
 def recovery_block():
-    root = Path(__file__).resolve().parents[1]
-    source = Path(os.environ.get('ALAS_MIDMAP_REPLAY_ROOT',
-        root / 'artifacts/campaign-road-debug-20260913')) / 'module/campaign/run.py'
-    if not source.exists():
-        pytest.skip('materialized patched ALAS tree unavailable')
+    override = os.environ.get('ALAS_MIDMAP_REPLAY_ROOT')
+    root = Path(override) if override else patched_alas_root()
+    source = root / 'module/campaign/run.py'
     tree = ast.parse(source.read_text(encoding='utf-8'))
     node = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
                 and isinstance(n.test, ast.BoolOp)
@@ -25,7 +24,8 @@ def test_startup_recovery_only_drives_original_handler_when_needed(full, selecti
     visible = full or selection
     events = []
     results = iter((False, True))
-    def handler():
+    def handler(*, resume_auto_search):
+        assert resume_auto_search is False
         events.append('original-retirement')
         return next(results)
     campaign = SimpleNamespace(loop=lambda **kw: range(3),
@@ -45,8 +45,12 @@ def test_legacy_startup_does_not_enter_semantic_recovery():
 
 
 def test_unfinished_recovery_does_not_continue_into_sortie():
+    def unfinished(*, resume_auto_search):
+        assert resume_auto_search is False
+        return False
+
     campaign = SimpleNamespace(loop=lambda **kw: range(2),
-        _semantic_campaign_retirement_recovery=lambda: False)
+        _semantic_campaign_retirement_recovery=unfinished)
     with pytest.raises(RuntimeError, match='did not complete'):
         exec(recovery_block(), {'self': SimpleNamespace(campaign=campaign),
             'semantic_adapter': SimpleNamespace(campaign_dock_full_visible=lambda: True),

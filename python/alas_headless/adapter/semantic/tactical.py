@@ -19,6 +19,9 @@ from .resources import TACTICAL_VIRTUAL_RESOURCES
 from ...oracle.errors import SemanticInputBlocked, SemanticTargetNotActionable
 
 
+_DOCK_CONFIRM_TIMEOUT = 5.0
+
+
 class TacticalAdapterPorts:
     """Tactical ports on the shared adapter context."""
 
@@ -108,7 +111,7 @@ class TacticalAdapterPorts:
         receipt = self._fresh_input_oracle().click_tactical_ship(selected.ship_id)
         self.oracle.wait_for(
             "tactical/dock/confirm",
-            timeout_seconds=5.0,
+            timeout_seconds=_DOCK_CONFIRM_TIMEOUT,
             minimum_generation=receipt.generation,
         )
         self._refresh_tactical_input_frame()
@@ -306,10 +309,16 @@ class TacticalAdapterPorts:
                             "tactical/course/confirm"
                         ) or self._tactical_course_target_enabled("tactical/course/cancel"):
                             return False
-                        return (
-                            len(self.oracle.tactical_slots()) < 4
-                            and self.oracle.tactical_empty_slots_ready()
-                        )
+                        slots = self.oracle.tactical_slots()
+                        # A course finishing during Dock selection can mount
+                        # a continue-learning popup over the selected ship.
+                        # Leave that edge to ALAS' existing finish timer and
+                        # popup handler. Do not enter Dock or hold a slot.
+                        if any(slot.remaining_seconds is not None
+                               and slot.remaining_seconds <= _DOCK_CONFIRM_TIMEOUT
+                               for slot in slots):
+                            return False
+                        return len(slots) < 4 and self.oracle.tactical_empty_slots_ready()
                     except SemanticGateClosed:
                         return False
                 if name == "DOCK_CHECK":

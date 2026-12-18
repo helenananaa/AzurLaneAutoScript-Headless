@@ -27,7 +27,7 @@ def test_malformed_integer_never_creates_authority(value):
 
 
 def test_actual_session_ledger_consumes_three_once_then_rejects_without_operation():
-    with patch.dict('os.environ', dict(BASE_ENVIRONMENT, **{KEY:'3'}), clear=True):
+    with patch('os.environ', dict(BASE_ENVIRONMENT, **{KEY:'3'})):
         session = AlasSemanticSession.from_environment('not-opened')
     operation = Mock()
     try:

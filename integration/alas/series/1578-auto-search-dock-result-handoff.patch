@@ -1,0 +1,28 @@
+diff --git a/module/combat/auto_search_combat.py b/module/combat/auto_search_combat.py
+--- a/module/combat/auto_search_combat.py
++++ b/module/combat/auto_search_combat.py
+@@ -327,7 +327,8 @@
+                 continue
+             if self.appear(BATTLE_STATUS_S) or self.appear(BATTLE_STATUS_A) or self.appear(BATTLE_STATUS_B) \
+                     or self.appear(EXP_INFO_S) or self.appear(EXP_INFO_A) or self.appear(EXP_INFO_B) \
+-                    or self.is_auto_search_running():
++                    or self.is_auto_search_running() \
++                    or (session is not None and session.campaign_dock_full_visible()):
+                 self._semantic_status_battle = executing
+                 self.device.screenshot_interval_set()
+                 break
+@@ -360,6 +361,14 @@
+                 break
+             if self.is_in_auto_search_menu() or self._handle_auto_search_menu_missing():
+                 raise CampaignEnd
++
++            # Dock-full can cover the map before its first running frame.
++            # Leave recovery to auto_search_moving and the native retirement
++            # handler. This is neither a campaign result nor a new sortie.
++            if (semantic_adapter is not None and not self._auto_search_status_confirm
++                    and semantic_adapter.campaign_dock_full_visible()):
++                logger.info('Dock full after combat, return to auto search moving')
++                break
+ 
+             # The official client can advance from results to a new battle
+             # between two map polls. Return to the native moving/loading loop

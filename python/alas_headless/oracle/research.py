@@ -41,9 +41,12 @@ class ResearchOracle:
         )
 
     def research_reset_available(self) -> bool:
-        """Recognize the observed exhausted refresh state, without guessing readiness."""
-        state = self.read_state()
-        if not self.enabled("research/page/back"):
+        """The daily text also appears on a clickable entry. It grants no confirmation."""
+        return self._research_reset_entry_ready(self.read_state())
+
+    def _research_reset_entry_ready(self, state: OracleState) -> bool:
+        if (not self._unique(state, "research/page/back").actionable
+                or self._blocking_rules(state, "research/page/back")):
             raise SemanticGateClosed("research reset page is absent or obscured")
         ui = self.read_ui_state()
         if not state.generation <= ui.generation <= state.generation + 2:
@@ -57,9 +60,27 @@ class ResearchOracle:
         if (len(labels) != 1 or len(icons) != 1 or icons[0].sprite != "refresh"
                 or labels[0].path != icons[0].path + "/Text"):
             raise SemanticGateClosed("research reset state is absent or ambiguous")
-        if labels[0].text.strip() == "每日0点后可刷新":
+        if labels[0].text.strip() != "每日0点后可刷新":
+            raise SemanticGateClosed("research reset ready state and input are not yet reviewed")
+        matches = self._matches(state, "research/reset/enter")
+        if len(matches) > 1 or ui.image_truncated:
+            raise SemanticGateClosed("research reset button is incomplete or ambiguous")
+        return bool(matches and matches[0].path == icons[0].path and icons[0].raycast_target
+                    and matches[0].actionable and matches[0].raycast_top is True
+                    and not self._blocking_rules(state, "research/reset/enter"))
+
+    def _research_reset_prompt_matches(self, state: OracleState) -> bool:
+        # The standard message box is shared with purchases and project costs.
+        entries = self._matches(state, "research/reset/enter")
+        if len(entries) != 1 or not entries[0].active_in_hierarchy:
             return False
-        raise SemanticGateClosed("research reset ready state and input are not yet reviewed")
+        choices = [b for b in state.buttons if b.active_in_hierarchy and b.active_and_enabled
+                   and "/Msgbox(Clone)/window/button_container/" in b.path]
+        if len(choices) != 2 or not all(b.actionable for b in choices):
+            return False
+        parts = self._msgbox_prompt_parts(state)
+        return bool(parts and parts[0] in ("确定刷新科研项目吗?", "确定刷新科研项目吗？")
+                    and parts[1:] == ("取消", "确定"))
 
     def _research_progress_prompt_matches(self, state: OracleState) -> bool:
         parts = self._msgbox_prompt_parts(state)

@@ -54,10 +54,18 @@ class MetaOracle:
         target = self._unique(state, target_id)
         # The shared Msgbox rule is historically named tactical-continue.
         # This exact text/choice sandwich proves that very modal as our owner;
-        # every independent overlay remains a blocker.
+        # After commission rewards the client moves the sidebar to UIOrigin
+        # behind the modal. A live or raycastable sidebar still blocks input.
+        sidebar = [b for b in state.buttons if b.active_in_hierarchy
+                   and '/CommissionInfoUI4Mellow(Clone)' in b.path]
+        behind_prompt = bool(sidebar and target.raycast_top is True and all(
+            b.path.startswith('UICamera/Canvas/UIOrigin/CommissionInfoUI4Mellow(Clone)')
+            and b.raycast_top is not True for b in sidebar))
         blockers = tuple(rule for rule in self._blocking_rules(state, target_id)
                          if not (rule.blocker_id == 'tactical-continue'
-                                 and rule.path_fragment == '/Msgbox(Clone)/'))
+                                 and rule.path_fragment == '/Msgbox(Clone)/')
+                         and not (behind_prompt and rule.blocker_id == 'reward-page'
+                                  and rule.path_fragment == '/CommissionInfoUI4Mellow(Clone)/'))
         if (not target.actionable or target.point is None or target.bounds is None
                 or not target.bounds.contains(target.point) or blockers):
             raise SemanticGateClosed('META skill-full choice is not actionable')

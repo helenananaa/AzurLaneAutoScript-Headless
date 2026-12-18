@@ -179,14 +179,16 @@ class ObservationAdapterPorts:
             return True
         return False
 
-    def _award_close_target(self) -> Optional[str]:
+    def _award_close_target(self, *, reader=None) -> Optional[str]:
+        if reader is None:
+            reader = self.oracle
         targets = tuple(
             semantic_id
             for semantic_id in (
                 "reward/award-info/close",
                 "reward/award-info1/close",
             )
-            if self.oracle.enabled(semantic_id)
+            if reader.enabled(semantic_id)
         )
         if len(targets) > 1:
             raise SemanticGateClosed("reward popup close target is ambiguous")
@@ -257,6 +259,9 @@ class ObservationAdapterPorts:
             if reader():
                 targets.append(target)
         for identity, target in (
+            # The return summary can appear after login has already handed
+            # the bulletin to ALAS' unknown-page navigation.
+            ("login/return-info/back", "login/return-info/back"),
             ("settings/back", "settings/back"),
             ("player/profile/back", "player/profile/back"),
             ("archive/activity-list/home", "archive/activity-list/home"),

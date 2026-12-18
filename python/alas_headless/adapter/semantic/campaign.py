@@ -21,6 +21,7 @@ from ...alas_submarine_config_contract import (
 )
 from ...semantic_oracle import (
     ActionReceipt,
+    CampaignAutoSearchRoleState,
     CampaignMapAchievementState,
     CampaignPageState,
     SemanticGateClosed,
@@ -409,6 +410,15 @@ class CampaignAdapterPorts(CampaignHealthAdapterPorts):
         return bool(context is not None and context.sortie_receipt is not None
                     and context.sortie_proof is not None
                     and context.auto_search_role_state is not None)
+
+    def campaign_auto_search_sortie_roles(self) -> Optional[CampaignAutoSearchRoleState]:
+        """Return the verified duties for this active sortie, not a live map index."""
+        if not self.campaign_auto_search_owned():
+            return None
+        context = self._require_campaign_context()
+        if context.mode != 'normal' or context.auto_search_completion is not None:
+            return None
+        return context.auto_search_role_state
 
     def campaign_auto_search_map_running(self) -> bool:
         """Supply ALAS' map-running probe; a CombatUI is not a moving map."""

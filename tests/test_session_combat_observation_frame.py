@@ -85,7 +85,7 @@ def test_original_execute_waits_for_the_result_screenshot_despite_live_phase_dri
             passes.append(frozen)
             yield None
 
-    host = SimpleNamespace(loop=loop, device=Mock(), emotion=Mock(),
+    host = SimpleNamespace(loop=loop, device=Mock(semantic_adapter=session), emotion=Mock(),
         config=SimpleNamespace(Submarine_Fleet=0, Fleet_Fleet1Mode='combat_auto'),
         is_combat_executing=session.combat_is_executing,
         appear=session.appear, is_in_auto_search_menu=lambda: False,

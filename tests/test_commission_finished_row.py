@@ -9,6 +9,7 @@ from alas_headless.semantic_oracle import SemanticOracle
 from tests.test_opsi_repair_input_frame import host
 from tests.test_commission_incomplete_row_isolation import native_commission_class
 from types import SimpleNamespace
+from unittest.mock import Mock
 from tests.test_alas_config_branch_compatibility import method
 
 
@@ -54,6 +55,43 @@ def test_finished_neighbor_does_not_block_an_independent_pending_row():
     receipt = oracle.click_commission_row(pending.signature)
     assert receipt.semantic_id == 'commission/row/1'
     assert len(backend.taps) == 1
+
+
+@pytest.mark.parametrize('side', ['daily', 'urgent'])
+@pytest.mark.parametrize('sidebar_ready', [True, False])
+def test_completed_row_before_dispatch_requires_a_new_reward_pass(side, sidebar_ready):
+    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+
+    class TaskEnd(Exception):
+        pass
+
+    backend, oracle = observed()
+    row = next(r for r in oracle.commission_rows() if r.status == CommissionStatus.FINISHED)
+    finished = native_commission_class().from_semantic(row, SimpleNamespace(), side)
+    owner = Mock(daily=[SimpleNamespace(status='running')] * 3, urgent=[],
+                 daily_choose=[Mock()], urgent_choose=[])
+    getattr(owner, side).append(finished)
+    owner.device.semantic_adapter.commission_reward_pending.return_value = sidebar_ready
+    owner.config.task_stop.side_effect = TaskEnd
+    start = method('module/commission/commission.py', 'RewardCommission', 'commission_start',
+                   page_reward='reward')
+    with pytest.raises(TaskEnd if sidebar_ready else AlasSemanticActionDeferred):
+        start(owner)
+    owner.ui_ensure.assert_called_once_with('reward')
+    owner._commission_find_and_start.assert_not_called()
+    owner.device.semantic_adapter.commission_start_allowed.assert_not_called()
+    assert not backend.taps
+
+
+def test_no_completed_row_keeps_original_dispatch():
+    selected = Mock()
+    owner = Mock(daily=[SimpleNamespace(status='running')] * 3, urgent=[],
+                 daily_choose=[selected], urgent_choose=[])
+    start = method('module/commission/commission.py', 'RewardCommission', 'commission_start')
+    start(owner)
+    owner._commission_find_and_start.assert_called_once_with(selected, is_urgent=False)
+    owner.ui_ensure.assert_not_called()
+    owner.config.task_stop.assert_not_called()
 
 
 @pytest.mark.parametrize('case', ['unknown', 'duplicate-status', 'truncated-status',

@@ -30,6 +30,7 @@ def native_owner(ready_at, unproven=False):
         commission_selection_active=lambda: True,
         appear=lambda button: clock[0] < ready_at if button is advice else clock[0] >= ready_at,
         close_started_commission_detail=Mock(),
+        commission_reward_pending=Mock(return_value=False),
         commission_start_proof=lambda: SimpleNamespace(name='reviewed commission',
             before_duration_seconds=7200, after_duration_seconds=7199, after_status_sprite='tag_ongoing'))
     def confirmed():
@@ -67,6 +68,41 @@ def test_native_timer_avoids_rapid_recommend_repeats_without_delaying_ready_star
     assert owner.interval_timer['COMMISSION_START'].limit == 7
     adapter.close_started_commission_detail.assert_called_once()
     owner.ui_ensure.assert_called_once_with('commission')
+
+
+@pytest.mark.parametrize('drift', [False, True])
+def test_another_completion_after_start_yields_to_native_queue_without_claim_or_replay(drift):
+    from tests.test_commission_reward_input_frame import host
+
+    backend, session, _ = host(drift=drift)
+    owner, adapter, inputs, run = native_owner(102)
+    class TaskEnd(Exception):
+        pass
+
+    owner.config = SimpleNamespace(task_stop=Mock(side_effect=TaskEnd))
+    adapter.commission_reward_pending = session.commission_reward_pending
+    refresh = Mock(wraps=owner.device.screenshot)
+    owner.device.screenshot = refresh
+    adapter.close_started_commission_detail.side_effect = refresh.reset_mock
+    with pytest.raises(TaskEnd):
+        run()
+    refresh.assert_called_once_with()
+    owner.config.task_stop.assert_called_once()
+    owner.ui_ensure.assert_not_called()
+    assert [name for name, _ in inputs].count('COMMISSION_START') == 1
+    assert session.action_ledger.remaining('commission.reward') == 2
+    assert not backend.taps
+
+
+def test_unproven_finish_after_start_cannot_be_reported_as_task_end():
+    owner, adapter, inputs, run = native_owner(102)
+    owner.config = SimpleNamespace(task_stop=Mock())
+    adapter.commission_reward_pending.side_effect = SemanticGateClosed('blocked finish')
+    with pytest.raises(SemanticGateClosed, match='blocked finish'):
+        run()
+    owner.ui_ensure.assert_not_called()
+    owner.config.task_stop.assert_not_called()
+    assert [name for name, _ in inputs].count('COMMISSION_START') == 1
 
 
 def test_unproven_native_start_is_not_repeated_or_reported_success():

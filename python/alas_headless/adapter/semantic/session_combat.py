@@ -196,7 +196,7 @@ class SessionCombatPorts:
                 return None
             raise
 
-    def _official_auto_search_combat_state(self, adapter: AlasSemanticAdapter):
+    def _official_auto_search_combat_state(self, adapter: AlasSemanticAdapter, *, oracle=None):
         """Classify one ALAS frame, leaving polling and recovery to ALAS.
 
         Official auto-search keeps its sortie owner across maps, rewards and
@@ -205,7 +205,8 @@ class SessionCombatPorts:
         """
         if not getattr(adapter, "campaign_auto_search_owned", lambda: False)():
             return None
-        oracle = adapter._frame_or_live_observation_oracle()
+        if oracle is None:
+            oracle = adapter._frame_or_live_observation_oracle()
         state = oracle.read_state()
         if oracle.observation_surface_present(ObservationSurface.BATTLE_RESULT):
             return False, False
@@ -229,6 +230,28 @@ class SessionCombatPorts:
             # Their original handlers own the next observation and decision.
             return False, False
         return surface.root_path.endswith("/ChapterPreCombatUI(Clone)"), False
+
+    def campaign_auto_search_battle_marker(self) -> Optional[Tuple[int, int, int]]:
+        """Identify one unobscured official battle in the current ALAS frame."""
+        adapter = self.open()
+        if not adapter.campaign_auto_search_owned():
+            return None
+        try:
+            oracle = adapter._require_frame_observation_oracle()
+        except StaleFrameError:
+            return None
+        state = oracle.read_state()
+        pauses = [b for b in state.buttons
+                  if b.path == 'UICamera/Canvas/UIMain/CombatUIStandard(Clone)/PauseBtn'
+                  and b.active_in_hierarchy and b.active_and_enabled and b.interactable]
+        if len(pauses) != 1:
+            return None
+        identity = pauses[0].raw.get('instance_id')
+        if type(identity) is not int or not identity:
+            return None
+        if self._official_auto_search_combat_state(adapter, oracle=oracle) != (True, True):
+            return None
+        return state.snapshot['pid'], state.generation, identity
 
     def combat_is_loading(self) -> bool:
         adapter = self.open()

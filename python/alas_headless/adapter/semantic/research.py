@@ -19,7 +19,7 @@ from .contracts import _ResearchFlowContext, _research_detail_costs
 from .dispatch_result import UNHANDLED
 from .resources import RESEARCH_CLICK_RESOURCES, RESEARCH_VIRTUAL_RESOURCES
 from ...oracle.input_outcome import input_result_scope
-from ...oracle.errors import SemanticResearchStatusUnavailable
+from ...oracle.errors import SemanticNavigationPending, SemanticResearchStatusUnavailable
 
 
 class ResearchAdapterPorts:
@@ -225,6 +225,12 @@ class ResearchAdapterPorts:
             identity["expected_series"] = resolved_series
         receipt = input_oracle.click_research_project(project.slot, **identity)
         context = self._research_context
+        # Selecting a card proves the previous navigation reached the list.
+        # Queue exit and leaving Research for Storage share a Back control.
+        # Neither that exit nor the preceding menu entries can acknowledge
+        # a new navigation leg after this selection.
+        context.navigation_receipts.clear()
+        context.reset_stability_pending = False
         context.selected_slot = project.slot
         context.selected_code = project.code
         context.selected_series = resolved_series
@@ -243,7 +249,7 @@ class ResearchAdapterPorts:
 
     def start_research_project_code(
         self, code: str, *, position: Optional[int] = None,
-        series: Optional[Union[int, str]] = None,
+        series: Optional[Union[int, str]] = None, resume_only: bool = False,
     ) -> bool:
         """Start the upstream-selected current research card atomically.
 
@@ -255,11 +261,20 @@ class ResearchAdapterPorts:
         """
 
         self._package_gate()
-        if self._research_context is None:
+        context = self._research_context
+        if context is None:
             raise SemanticGateClosed("research start used outside ALAS research flow")
+        # Reselecting after Storage clears the card's receipts. Keep the
+        # unqueued start local until the fresh card and detail both agree.
+        prior_identity = context.selected_code, context.selected_series
+        prior_start = context.start_receipt, context.start_confirm_receipt
+        can_resume_start = (
+            resume_only and context.selected_series is not None
+            and context.start_confirm_receipt is not None
+            and context.queue_add_receipt is None and context.stop_receipt is None
+        )
         self.click_research_project_code(code, position=position, series=series)
         self.research_detail_stable()
-        context = self._research_context
         # Stability does not make a later pair of live endpoint reads atomic.
         # Reuse the existing immutable input-frame acquisition for this final
         # identity/cost decision; keep the oracle's coherence checks unchanged.
@@ -272,8 +287,14 @@ class ResearchAdapterPorts:
         # ordinary queue-add branch. It is not a new start and must not open a
         # resource confirmation here.
         if detail.is_running:
+            if (can_resume_start and prior_identity == (context.selected_code, context.selected_series)
+                    and context.selected_status in (
+                        ResearchProjectStatus.RUNNING, ResearchProjectStatus.WAITING)):
+                context.start_receipt, context.start_confirm_receipt = prior_start
             return True
-        if not detail.can_start:
+        # A return from Storage must find the original running project.
+        # A startable card with the same code is not a second authorization.
+        if resume_only or not detail.can_start:
             self.oracle.click("research/detail/root")
             return False
         self._require_action_grant("research.start")
@@ -669,11 +690,17 @@ class ResearchAdapterPorts:
                 else project.status.value for project in self.research_projects()]
 
     def research_detail_stable(self) -> None:
-        """Require two identical typed detail snapshots after card selection."""
+        """Resolve ALAS' shared stability checker against the last accepted input."""
 
         self._package_gate()
         if self._research_context is None:
             raise SemanticGateClosed("research detail stability used outside ALAS research flow")
+        # research_reset() calls the same native checker as selecting a
+        # project, but the refresh confirmation returns to the five cards.
+        if self._research_context.reset_stability_pending:
+            self.research_page_stable()
+            self._research_context.reset_stability_pending = False
+            return
         deadline = time.monotonic() + 6.0
         previous: Optional[Tuple[object, ...]] = None
         last_error: Optional[SemanticGateClosed] = None
@@ -767,23 +794,54 @@ class ResearchAdapterPorts:
             raise SemanticGateClosed("multiple finished research projects are ambiguous")
         return finished[0] if finished else None
 
-    def _research_queue_recovery_is_unowned(self):
+    def _inherited_research_cancel_target(self, oracle):
+        # The original Research.run recovery port predates refresh support.
+        # Neither kind of inherited dialog carries confirmation authority.
         context = self._research_context
-        return (context is not None and context.selected_code is None
-                and all(receipt is None for receipt in (
-                    context.start_receipt, context.start_confirm_receipt,
+        if context is None or context.selected_code is not None or any(
+                receipt is not None for receipt in (
+                    context.reset_entry_receipt, context.start_receipt, context.start_confirm_receipt,
                     context.queue_add_receipt, context.queue_confirm_receipt,
-                    context.stop_receipt, context.stop_confirm_receipt)))
+                    context.stop_receipt, context.stop_confirm_receipt)):
+            return None
+        for target in ("research/queue/cancel", "research/reset/cancel"):
+            if oracle.enabled(target):
+                return target
+        return None
+
+    def _confirm_research_queue_entry(self, receipt):
+        try:
+            self.oracle.research_queue_state()
+        except SemanticGateClosed as exc:
+            if str(exc) != "research queue has no typed identity anchor":
+                raise
+            # The queue and card list share Back. Only the original, still
+            # actionable card page can yield to ALAS' task-local retry.
+            reader = self._fresh_input_oracle()
+            state = reader.read_state()
+            if (state.generation <= receipt.generation
+                    or not reader.research_page_visible()
+                    or not reader.enabled(receipt.semantic_id)):
+                raise
+            raise SemanticNavigationPending(
+                receipt.semantic_id,
+                dict(semantic_id=receipt.semantic_id, generation=receipt.generation,
+                     path=receipt.path),
+                state.generation,
+                "research queue did not open; the card page is still active",
+            ) from exc
+        return receipt
 
     def _appear_research(self, name):
         if name == "RESEARCH_INHERITED_QUEUE_CANCEL" and self._research_context is None:
             return False
         if name in RESEARCH_VIRTUAL_RESOURCES and self._research_context is not None:
             if name == "RESEARCH_INHERITED_QUEUE_CANCEL":
-                return (self._research_queue_recovery_is_unowned()
-                        and self.oracle.enabled("research/queue/cancel"))
+                return self._inherited_research_cancel_target(self.oracle) is not None
             if name == "RESET_AVAILABLE":
-                return self.oracle.research_reset_available()
+                return (self._research_context.reset_entry_receipt is None
+                        and self._frame_or_live_observation_oracle().research_reset_available()
+                        and self._action_ledger.allowed("research.start"))
             if name == "QUEUE_CHECK":
                 try:
                     # The retained post-exit capacity is not page identity.
@@ -812,6 +870,9 @@ class ResearchAdapterPorts:
                 )
             if name in ("POPUP_CANCEL", "POPUP_CONFIRM"):
                 context = self._research_context
+                if context.reset_entry_receipt is not None and context.reset_confirm_receipt is None:
+                    target = "research/reset/cancel" if name == "POPUP_CANCEL" else "research/reset/confirm"
+                    return self._frame_or_live_observation_oracle().enabled(target)
                 if context.stop_receipt is not None:
                     return bool(context.stop_confirm_receipt is None and self.oracle.enabled(
                         "research/stop/cancel" if name == "POPUP_CANCEL" else "research/stop/confirm"))
@@ -877,10 +938,20 @@ class ResearchAdapterPorts:
     def _click_research(self, name):
         if self._research_context is not None and name in RESEARCH_CLICK_RESOURCES:
             context = self._research_context
+            if name == "RESET_AVAILABLE":
+                if context.reset_entry_receipt is not None:
+                    return context.reset_entry_receipt
+                self._require_action_grant("research.start")
+                oracle = self._fresh_input_oracle()
+                oracle.research_projects()
+                context.reset_entry_receipt = oracle.click("research/reset/enter")
+                return context.reset_entry_receipt
             if name == "RESEARCH_INHERITED_QUEUE_CANCEL":
-                if not self._research_queue_recovery_is_unowned():
-                    raise SemanticGateClosed("research queue recovery requires an inherited unsubmitted prompt")
-                return self._fresh_input_oracle().click("research/queue/cancel")
+                oracle = self._fresh_input_oracle()
+                target = self._inherited_research_cancel_target(oracle)
+                if target is None:
+                    raise SemanticGateClosed("research recovery requires an inherited unsubmitted prompt")
+                return oracle.click(target)
             if name in ('POPUP_CONFIRM', 'POPUP_CANCEL'):
                 prompt_kind = self.oracle.observation_prompt_kind()
                 if ((prompt_kind == 'opsi-exit'
@@ -899,8 +970,7 @@ class ResearchAdapterPorts:
                     cached is not None
                     and time.monotonic() <= context.passive_transition_until
                 ):
-                    self.oracle.research_queue_state()
-                    return cached
+                    return self._confirm_research_queue_entry(cached)
                 deadline = time.monotonic() + 6.0
                 while True:
                     if self._input_frame_refresher is not None:
@@ -924,8 +994,7 @@ class ResearchAdapterPorts:
                 # ALAS may poll again before the queue panel has mounted.
                 # Wait for its exact typed identity here so a second click
                 # cannot close the panel or repeat an input without progress.
-                self.oracle.research_queue_state()
-                return receipt
+                return self._confirm_research_queue_entry(receipt)
             if name == "RESEARCH_DETAIL_QUIT":
                 return self.oracle.click("research/detail/root")
             if name == "RESEARCH_START":
@@ -959,6 +1028,18 @@ class ResearchAdapterPorts:
                     context.pending_resource_required = None
                 return receipt
             if name == "POPUP_CONFIRM":
+                if context.reset_entry_receipt is not None and context.reset_confirm_receipt is None:
+                    oracle = self._fresh_input_oracle()
+                    if oracle.read_state().generation <= context.reset_entry_receipt.generation:
+                        raise SemanticGateClosed("research reset prompt did not advance after entry")
+                    receipt = self._dispatch_mutation(
+                        "research.start", lambda: oracle.click("research/reset/confirm"))
+                    context.reset_confirm_receipt = receipt
+                    context.reset_stability_pending = True
+                    context.last_projects = None
+                    self._live_oracle.wait_for("research/queue/enter", timeout_seconds=8,
+                                               minimum_generation=receipt.generation)
+                    return receipt
                 if context.stop_receipt is not None:
                     if context.stop_confirm_receipt is not None:
                         return context.stop_confirm_receipt

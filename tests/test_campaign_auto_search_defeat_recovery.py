@@ -79,7 +79,7 @@ def test_native_auto_search_reuses_existing_statistics_handlers_only_after_close
  def statistics():
   if frame[0]=="statistics":actions.append("statistics");return True
   return False
- h=Host(device=SimpleNamespace(semantic_adapter=None if mode=="legacy" else SimpleNamespace(close_campaign_battle_fail_tip_if_present=port),stuck_record_clear=Mock(),click_record_clear=Mock()),loop=loop,
+ h=Host(device=SimpleNamespace(semantic_adapter=None if mode=="legacy" else SimpleNamespace(close_campaign_battle_fail_tip_if_present=port,campaign_dock_full_visible=lambda:False),stuck_record_clear=Mock(),click_record_clear=Mock()),loop=loop,
   _auto_search_status_confirm=False,is_auto_search_running=lambda:frame[0]=="map",is_in_auto_search_menu=lambda:False,_handle_auto_search_menu_missing=lambda:False,handle_exp_info=statistics)
  ns={"logger":Mock(),"CampaignEnd":RuntimeError}
  exec(compile(ast.fix_missing_locations(ast.Module(body=[method],type_ignores=[])),"<native auto-search status>","exec"),ns)

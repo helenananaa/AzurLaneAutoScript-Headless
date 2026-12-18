@@ -347,13 +347,15 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
             ),
             "ALAS_SEMANTIC_COMMISSION_REWARD_BUDGET": "1",
         }
-        with patch.dict("os.environ", environment, clear=True):
+        # Clearing the real Windows environment loses empty Git config values
+        # on restore, breaking subsequent native source replays.
+        with patch("os.environ", environment):
             session = AlasSemanticSession.from_environment("emulator-test")
 
         self.assertEqual(session.commission_reward_budget, 1)
 
         environment["ALAS_SEMANTIC_COMMISSION_REWARD_BUDGET"] = "01"
-        with patch.dict("os.environ", environment, clear=True):
+        with patch("os.environ", environment):
             with self.assertRaises(SemanticGateClosed):
                 AlasSemanticSession.from_environment("emulator-test")
 
@@ -365,11 +367,11 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
             ),
             "ALAS_SEMANTIC_COMMISSION_START_BUDGET": "1",
         }
-        with patch.dict("os.environ", environment, clear=True):
+        with patch("os.environ", environment):
             session = AlasSemanticSession.from_environment("emulator-test")
         self.assertEqual(session.commission_start_budget, 1)
 
         environment["ALAS_SEMANTIC_COMMISSION_START_BUDGET"] = "01"
-        with patch.dict("os.environ", environment, clear=True):
+        with patch("os.environ", environment):
             with self.assertRaises(SemanticGateClosed):
                 AlasSemanticSession.from_environment("emulator-test")

@@ -77,38 +77,51 @@ def test_unknown_dock_input_does_not_record_recovery_authority():
         adapter.prepare_campaign_run()
 
 
-def test_original_entry_loop_observes_map_after_returning_dock_frame():
+@pytest.mark.parametrize('paused', [False, True])
+def test_original_entry_loop_observes_map_after_returning_dock_frame(paused):
     from tests.test_alas_config_branch_compatibility import method
     adapter, oracle = pending_continue()
     context = adapter._campaign_context
     recovery=oracle.click_receipt('campaign/dock-full/organize',
                                   generation=context.sortie_receipt.generation + 1)
+    context.passive_transition_until = 0  # The original wait elapsed during enhancement.
     oracle.click_campaign_dock_full_choice=Mock(return_value=recovery)
     oracle.campaign_page_is_normal=Mock(side_effect=AssertionError('returning dock frame'))
     boundary=SimpleNamespace(
         campaign_pre_sortie_active=lambda:True,
-        campaign_dock_full_visible=Mock(side_effect=[True,False]),
+        campaign_dock_full_visible=Mock(side_effect=[True, False, False, False, False]),
         campaign_retirement_visible=lambda:False,
         prepare_campaign_run=Mock(side_effect=adapter.prepare_campaign_run),
         campaign_sortie_committed=adapter.campaign_sortie_committed,
         confirm_war_archives_entry_if_present=lambda:None,
-        campaign_auto_search_running=lambda:True,
+        campaign_auto_search_running=Mock(side_effect=[False, False, True] if paused else [True]),
         confirm_campaign_auto_search_started=Mock(return_value=SimpleNamespace(
             stage_code='12-4',prepared_fleets=(1,2,0),sortie_generation=10,
             map_generation=20,map_root_path='LevelGrid')))
+    frame = 0
+    def refresh():
+        nonlocal frame
+        frame += 1
     def retire():
         adapter.click_campaign_dock_full_choice('organize')
         return True
+    def resume():
+        # The HUD mounts after the dock disappears. OFF mounts one frame later.
+        assert paused and frame in (3, 4)
+        return frame == 4
     host=SimpleNamespace(
-        device=SimpleNamespace(semantic_adapter=boundary,screenshot=Mock()),
+        device=SimpleNamespace(semantic_adapter=boundary,screenshot=refresh),
         config=SimpleNamespace(campaign_name='12-4',DropRecord_CombatRecord='do_not'),
         stat=SimpleNamespace(new=lambda **kwargs:nullcontext()),
-        map_clear_percentage_timer=Mock(),is_in_map=lambda:False,
+        map_clear_percentage_timer=Mock(),is_in_map=lambda:paused and frame >= 3,
+        handle_auto_search_map_option=Mock(side_effect=resume),
         handle_popup_confirm=lambda *args:False,handle_retirement=retire,
         handle_2x_book_popup=lambda:False,is_in_auto_search_menu=lambda:False,
         map_is_auto_search=True)
     enter=method('module/map/map_operation.py','MapOperation','enter_map',Timer=Mock())
-    enter(host,NamedButton('12-4'))
+    enter(host,NamedButton('12-4'),skip_first_screenshot=False)
+    assert host.handle_auto_search_map_option.call_count == (2 if paused else 0)
+    assert context.passive_transition_until > 0
     boundary.prepare_campaign_run.assert_called_once_with()
     boundary.confirm_campaign_auto_search_started.assert_called_once_with()
     assert adapter._campaign_context is context

@@ -265,7 +265,9 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
             ),
             "ALAS_SEMANTIC_ALLOW_TACTICAL_REWARDS": "1",
         }
-        with patch.dict("os.environ", environment, clear=True):
+        # Clearing and restoring the process environment on Windows drops
+        # empty Git config values needed by later native-source tests.
+        with patch("os.environ", environment):
             session = AlasSemanticSession.from_environment("emulator-test")
 
         self.assertTrue(session.allow_tactical_rewards)

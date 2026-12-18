@@ -56,9 +56,15 @@ class TacticalOracle:
         for _ in range(16):
             self._sleep(.25)
             after = self.read_state()
-            if (after.generation > receipt.generation
-                    and not any(b.active_in_hierarchy and '/Msgbox(Clone)/' in b.path
-                                for b in after.buttons)):
+            if after.generation <= receipt.generation:
+                continue
+            if not any(b.active_in_hierarchy and '/Msgbox(Clone)/' in b.path
+                       for b in after.buttons):
+                return receipt
+            # Several students can finish together. Unity can replace the
+            # one-button notice directly with the next continue prompt.
+            # Leave that decision and its input to the native Tactical loop.
+            if self._actionable_tactical_continue_prompt(after) is not None:
                 return receipt
         raise SemanticGateClosed('tactical completion prompt did not close after input')
 
@@ -856,7 +862,9 @@ class TacticalOracle:
         return self._tactical_continue_prompt_text(state) is not None
 
     def tactical_continue_prompt_text(self) -> Optional[str]:
-        state = self.read_state()
+        return self._actionable_tactical_continue_prompt(self.read_state())
+
+    def _actionable_tactical_continue_prompt(self, state: OracleState) -> Optional[str]:
         matches = self._matches(state, "tactical/continue/cancel")
         if len(matches) > 1:
             raise SemanticGateClosed("tactical prompt cancel target is ambiguous")

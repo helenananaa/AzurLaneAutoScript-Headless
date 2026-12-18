@@ -59,6 +59,38 @@ def test_unclosed_popup_does_not_repeat_input():
         make_oracle(b).click_tactical_completion_ack()
     assert len(b.taps) == 1
 
+
+@pytest.mark.parametrize('case', ['continue', 'stale', 'purchase', 'covered', 'wrong-label'])
+def test_max_level_ack_can_yield_to_next_students_continue_prompt(case):
+    b = backend()
+    def replace_prompt():
+        generation = 10 if case == 'stale' else 11
+        b.snapshot['generation'] = generation
+        b.buttons = make_buttons([
+            make_button('custom_button_1(Clone)', ROOT+'button_container/custom_button_1(Clone)'),
+            make_button('custom_button_2(Clone)', ROOT+'button_container/custom_button_2(Clone)',
+                        raycast_top=case != 'covered'),
+        ], generation=generation)
+        message = '「A」学习完成，「B」技能获得150点经验是否继续学习该角色技能？'
+        b.ui = make_ui([
+            make_text('是否购买教材？' if case == 'purchase' else message, ROOT+'msg_panel/content'),
+            make_text('确 定', ROOT+'button_container/custom_button_1(Clone)/pic'),
+            make_text('购买' if case == 'wrong-label' else '取 消',
+                      ROOT+'button_container/custom_button_2(Clone)/pic'),
+            make_text('6', STUDENTS),
+        ], generation=generation)
+    b.on_tap = replace_prompt
+    oracle = make_oracle(b)
+    oracle._sleep = lambda _: None
+    if case == 'continue':
+        assert oracle.click_tactical_completion_ack().semantic_id == 'tactical/completion/ack'
+        assert oracle.tactical_continue_prompt_text() is not None
+    else:
+        with pytest.raises(SemanticGateClosed):
+            oracle.click_tactical_completion_ack()
+    assert len(b.taps) == 1
+
+
 def test_reward_permission_and_task_context_are_required():
     b = backend(); o = make_oracle(b)
     a = AlasSemanticAdapter(o, package_gate=lambda: None); a.begin_tactical()

@@ -422,6 +422,15 @@ class TargetsOracle:
 
     def _matches(self, state: OracleState, semantic_id: str) -> Tuple[ButtonState, ...]:
         target = self._mapping(semantic_id)
+        # ManualsUI hosts multiple pages with the same back control. Only the
+        # mounted return summary belongs to ALAS' login-return-info intent.
+        if semantic_id == "login/return-info/back" and not any(
+            button.active_in_hierarchy and button.active_and_enabled
+            and button.path.startswith(
+                "OverlayCamera/Overlay/UIMain/ManualsUI(Clone)/pages/RefluxSummaryUI(Clone)/")
+            for button in state.buttons
+        ):
+            return ()
         suffixes = (
             target.path_suffix
             if isinstance(target.path_suffix, tuple)
@@ -694,6 +703,8 @@ class TargetsOracle:
             return bool(matches and self._research_start_prompt_costs(state) is not None)
         if semantic_id in ("research/progress/confirm", "research/progress/cancel"):
             return bool(matches and self._research_progress_prompt_matches(state))
+        if semantic_id in ("research/reset/cancel", "research/reset/confirm"):
+            return bool(matches and self._research_reset_prompt_matches(state))
         if semantic_id in ("research/queue/cancel", "research/queue/confirm"):
             return bool(matches and self._research_queue_prompt_matches(state))
         if semantic_id in ("research/stop/cancel", "research/stop/confirm"):
@@ -1054,6 +1065,9 @@ class TargetsOracle:
             semantic_id in ("research/start/cancel", "research/start/confirm")
             and self._research_start_prompt_costs(state) is None
         ):
+            return False
+        if (semantic_id in ("research/reset/cancel", "research/reset/confirm")
+                and not self._research_reset_prompt_matches(state)):
             return False
         if semantic_id in (
             "research/queue/cancel",

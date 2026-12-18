@@ -1,0 +1,22 @@
+diff --git a/module/commission/commission.py b/module/commission/commission.py
+--- a/module/commission/commission.py
++++ b/module/commission/commission.py
+@@ -565,6 +565,18 @@
+             out: page_commission
+         """
+         self._commission_scan_all()
++
++        # An unclaimed completion still occupies a fleet. If it appeared
++        # during the scan, do not start from the now outdated selection.
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and any(
++                comm.status == 'finished' for rows in (self.daily, self.urgent) for comm in rows):
++            self.ui_ensure(page_reward)
++            if not semantic_adapter.commission_reward_pending():
++                from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                raise AlasSemanticActionDeferred(
++                    'commission.start: completed row has no confirmed reward on the sidebar')
++            self.config.task_stop('Commission finished during list scan')
+ 
+         logger.hr('Commission run', level=1)
+         if self.daily_choose:

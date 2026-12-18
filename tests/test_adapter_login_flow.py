@@ -70,6 +70,9 @@ class LoginOracle:
     def new_ship_reward_visible(self):
         return False
 
+    def new_ship_reward_page_visible(self):
+        return False
+
     def event_campaign_page_visible(self):
         return False
 
@@ -414,7 +417,6 @@ class LoginFlowFacadeParityTests(unittest.TestCase):
             "AVATAR_EXPIRED",
             "BACK_ARROW",
             "EVENT_LIST_CHECK",
-            "LOGIN_RETURN_INFO",
             "LOGIN_RETURN_SIGN",
             "MAINTENANCE_ANNOUNCE",
             "BATTLE_PASS_NEW_SEASON",
@@ -624,6 +626,7 @@ class LoginFlowFacadeParityTests(unittest.TestCase):
                 "LOGIN_CHECK",
                 "LOGIN_ANNOUNCE",
                 "LOGIN_ANNOUNCE_2",
+                "LOGIN_RETURN_INFO",
                 "LOGIN_GAME_UPDATE",
                 "POPUP_CANCEL",
                 "POPUP_CONFIRM_WHITE",

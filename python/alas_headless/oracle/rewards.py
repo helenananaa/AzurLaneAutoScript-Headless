@@ -13,6 +13,56 @@ from .errors import SemanticGateClosed, SemanticInputBlocked, SemanticTargetNotA
 class RewardsOracle:
     """Rewards operations sharing the oracle frame and input boundary."""
 
+    def mission_received_notice(self):
+        """The two-button new mission notice over a pending task reward."""
+        state = self.read_state()
+        active = [b for b in state.buttons if b.active_in_hierarchy and b.active_and_enabled]
+        if not any('/Msgbox(Clone)/' in b.path for b in active):
+            return None
+        parts = self._msgbox_prompt_parts(state)
+        if (parts is None or parts[1:] != ('知道了', '立即前往')
+                or not re.fullmatch(r'接到新任务：[^\r\n]+', parts[0])):
+            return None
+        award = [b for b in active if '/AwardInfoUI(Clone)/' in b.path]
+        tasks = [b for b in active if '/TaskScene(Clone)/' in b.path]
+        if (not tasks or not all(b.path.startswith('UICamera/Canvas/UIMain/TaskScene(Clone)/')
+                                 for b in tasks)
+                or not all(b.path.startswith('UICamera/Canvas/UIOrigin/AwardInfoUI(Clone)/')
+                           for b in award)
+                or len([b for b in award if b.path.endswith('/items/close')]) != 1
+                or any(b.raycast_top is True for b in tasks + award)):
+            raise SemanticGateClosed('mission notice reward underlay is not proven')
+        ack = self._unique(state, 'os/exit/cancel')
+        go = self._unique(state, 'os/exit/confirm')
+        allowed = {('task-page', '/TaskScene(Clone)/'), ('award-info', '/AwardInfoUI(Clone)/'),
+                   ('tactical-continue', '/Msgbox(Clone)/')}
+        if (any((rule.blocker_id, rule.path_fragment) not in allowed
+                for rule in self._blocking_rules(state, 'task/received/ack'))
+                or any(not b.actionable or b.raycast_top is not True or b.point is None
+                       or b.bounds is None or not b.bounds.contains(b.point) for b in (ack, go))):
+            raise SemanticGateClosed('mission notice choices are blocked')
+        return state, ack
+
+    def acknowledge_mission_received(self, source) -> ActionReceipt:
+        notice = source.mission_received_notice()
+        if notice is None:
+            raise SemanticGateClosed('new mission notice disappeared before acknowledgement')
+        state, target = notice
+        if self._foreground_component() != self.fingerprint.component:
+            raise SemanticGateClosed('foreground changed before new mission acknowledgement')
+        self._tap(round(target.point.x), round(target.point.y))
+
+        def returned():
+            after = self.read_state()
+            if (after.generation <= state.generation
+                    or any(b.active_in_hierarchy and '/Msgbox(Clone)/' in b.path for b in after.buttons)
+                    or not self.enabled('reward/award-info/close')):
+                raise SemanticGateClosed('mission notice did not return to its reward; do not repeat')
+            return after
+
+        self._retry_transition_read(returned, attempts=20, interval_seconds=0.15)
+        return ActionReceipt('task/received/ack', state.generation, target.point, target.bounds, target.path)
+
     def reward_sidebar_entry_ready(self, state: OracleState) -> bool:
         """Prove an accepted entry's destination from one validated live state."""
         roots = self._matches(state, 'reward/page/back')

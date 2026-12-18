@@ -131,6 +131,15 @@ class AutoSearchCombat:
                 break
             if self.is_in_auto_search_menu() or self._handle_auto_search_menu_missing():
                 raise CampaignEnd
+            if semantic_adapter is not None and (not self._auto_search_status_confirm) and semantic_adapter.campaign_dock_full_visible():
+                logger.info('Dock full after combat, return to auto search moving')
+                break
+            previous = getattr(self, '_semantic_status_battle', None)
+            if previous is not None and semantic_adapter is not None and (not self._auto_search_status_confirm):
+                current = semantic_adapter.campaign_auto_search_battle_marker()
+                if current is not None and current[0] == previous[0] and (current[1] > previous[1]) and (current[2] != previous[2]):
+                    logger.info('New official battle after result without a map frame')
+                    break
             if self.handle_get_ship():
                 continue
             if self.handle_auto_search_map_option():
@@ -196,6 +205,10 @@ class AutoSearchCombat:
                 logger.attr('BattleUI', pause)
                 break
         logger.info('Auto Search combat execute')
+        session = getattr(self.device, 'semantic_adapter', None)
+        marker = getattr(session, 'campaign_auto_search_battle_marker', None)
+        self._semantic_status_battle = None
+        executing = marker() if marker is not None else None
         self.submarine_call_reset()
         submarine_mode = 'do_not_use'
         if self.config.Submarine_Fleet:
@@ -205,7 +218,10 @@ class AutoSearchCombat:
         self.device.stuck_record_clear()
         self.device.click_record_clear()
         if emotion_reduce:
-            self.emotion.reduce(fleet_index)
+            opening = getattr(self, '_opening_emotion_slot', None)
+            if opening is not None:
+                logger.info(f'Opening emotion from verified auto-search duties: fleet {opening}')
+            self.emotion.reduce(opening if opening is not None else fleet_index)
         auto = self.config.Fleet_Fleet1Mode if fleet_index == 1 else self.config.Fleet_Fleet2Mode
         for _ in self.loop():
             if self.handle_submarine_call(submarine_mode):
@@ -236,7 +252,8 @@ class AutoSearchCombat:
                 continue
             if self.handle_get_ship():
                 continue
-            if self.appear(BATTLE_STATUS_S) or self.appear(BATTLE_STATUS_A) or self.appear(BATTLE_STATUS_B) or self.appear(EXP_INFO_S) or self.appear(EXP_INFO_A) or self.appear(EXP_INFO_B) or self.is_auto_search_running():
+            if self.appear(BATTLE_STATUS_S) or self.appear(BATTLE_STATUS_A) or self.appear(BATTLE_STATUS_B) or self.appear(EXP_INFO_S) or self.appear(EXP_INFO_A) or self.appear(EXP_INFO_B) or self.is_auto_search_running() or (session is not None and session.campaign_dock_full_visible()):
+                self._semantic_status_battle = executing
                 self.device.screenshot_interval_set()
                 break
             if self.auto_search_combat_end():

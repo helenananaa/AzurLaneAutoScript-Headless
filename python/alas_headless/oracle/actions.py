@@ -86,6 +86,11 @@ class ActionsOracle:
             if delegated_new_ship_reward
             else self.read_state()
         )
+        if semantic_id == "research/reset/enter" and not self._research_reset_entry_ready(state):
+            raise SemanticGateClosed("research reset entry is not actionable")
+        if (semantic_id in ("research/reset/cancel", "research/reset/confirm")
+                and not self._research_reset_prompt_matches(state)):
+            raise SemanticGateClosed("research reset prompt identity is not proven")
         if (semantic_id == "campaign/urgent-notice/confirm"
                 and not self._campaign_urgent_notice_matches(state)):
             raise SemanticGateClosed("campaign urgent notice identity is not proven")
@@ -101,6 +106,11 @@ class ActionsOracle:
             and (self._login_update_download_prompt_matches(state, login_update_ui)
                  or delegated_login_retry)
         )
+        # DialogPanel reuses this Button for unrelated notices and purchases.
+        # A prompt can change after ALAS' appearance check; do not dispatch an
+        # old update intent until a fresh reviewed download/retry prompt returns.
+        if semantic_id == "login/update/download" and not delegated_login_update:
+            raise SemanticGateClosed("login update prompt identity is not proven")
         delegated_login_restart = (
             semantic_id
             in ("login/update/restart-dialog", "login/update/restart-msgbox")

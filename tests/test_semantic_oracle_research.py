@@ -17,6 +17,38 @@ from unittest import mock
 
 
 class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
+    def test_refresh_needs_the_paired_topmost_button_on_the_input_frame(self):
+        page = "UICamera/Canvas/UIMain/TechnologyUI(Clone)"
+        for layout in ("", "adapt/"):
+            path = page + "/main/base_page/" + layout + "refresh_btn"
+            image = make_image(path, "refresh")
+            image["raycast_target"] = True
+            backend = FakeBackend([make_button("back", page + "/blur_panel/adapt/top/back"),
+                                   make_button("refresh_btn", path)])
+            backend.ui = make_ui([make_text("每日0点后可刷新", path + "/Text")], images=[image])
+            oracle = make_oracle(backend)
+            self.assertTrue(oracle.research_reset_available())
+            for top in (None, False):
+                backend.buttons["buttons"][1]["raycast_top"] = top
+                self.assertFalse(oracle.research_reset_available())
+                with self.assertRaises(SemanticGateClosed):
+                    oracle.click("research/reset/enter")
+            backend.buttons["buttons"][1]["raycast_top"] = True
+            # The exhausted button still wins the raycast and retains the
+            # same daily label, but Unity disables interaction.
+            backend.buttons["buttons"][1]["interactable"] = False
+            self.assertFalse(oracle.research_reset_available())
+            with self.assertRaises(SemanticGateClosed):
+                oracle.click("research/reset/enter")
+            backend.buttons["buttons"][1]["interactable"] = True
+            backend.ui["texts"][0]["text"] = "付费刷新"
+            with self.assertRaises(SemanticGateClosed):
+                oracle.click("research/reset/enter")
+            self.assertEqual(backend.taps, [])
+            backend.ui["texts"][0]["text"] = "每日0点后可刷新"
+            self.assertEqual(oracle.click("research/reset/enter").path, path)
+            self.assertEqual(len(backend.taps), 1)
+
     def test_research_reset_adapt_wrapper_keeps_exact_paired_identity(self):
         page = "UICamera/Canvas/UIMain/TechnologyUI(Clone)"
         root = page + "/main/base_page/"

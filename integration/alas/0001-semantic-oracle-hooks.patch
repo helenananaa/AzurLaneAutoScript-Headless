@@ -21293,3 +21293,231 @@ diff --git a/module/tactical/tactical_class.py b/module/tactical/tactical_class.
                          empty_confirm.reset()
                          received = True
                          continue
+diff --git a/module/combat/auto_search_combat.py b/module/combat/auto_search_combat.py
+--- a/module/combat/auto_search_combat.py
++++ b/module/combat/auto_search_combat.py
+@@ -213,6 +213,19 @@
+             if self.is_in_auto_search_menu() or self._handle_auto_search_menu_missing():
+                 raise CampaignEnd
+ 
++        # A new official sortie may start directly in CombatUI. The last
++        # displayed fleet then still belongs to the previous boss battle.
++        self._opening_emotion_slot = None
++        session = getattr(self.device, 'semantic_adapter', None)
++        if (session is not None and not checked_fleet
++                and getattr(self, 'battle_count', None) == 0 and self._map_battle > 1):
++            roles = session.campaign_auto_search_sortie_roles()
++            if roles is not None:
++                self._opening_emotion_slot = {
++                    ('mob', 'boss'): 1, ('boss', 'mob'): 2,
++                    ('all', 'standby'): 1, ('standby', 'all'): 2,
++                }.get((roles.fleet1_role, roles.fleet2_role))
++
+     def auto_search_combat_end(self):
+         """
+         A custom combat end that used in coalition
+@@ -258,6 +271,10 @@
+                 break
+ 
+         logger.info('Auto Search combat execute')
++        session = getattr(self.device, 'semantic_adapter', None)
++        marker = getattr(session, 'campaign_auto_search_battle_marker', None)
++        self._semantic_status_battle = None
++        executing = marker() if marker is not None else None
+         self.submarine_call_reset()
+         submarine_mode = 'do_not_use'
+         if self.config.Submarine_Fleet:
+@@ -267,7 +284,12 @@
+         self.device.stuck_record_clear()
+         self.device.click_record_clear()
+         if emotion_reduce:
+-            self.emotion.reduce(fleet_index)
++            # Duties predict emotion cost only. Never use them as a map
++            # observation or to change combat controls.
++            opening = getattr(self, '_opening_emotion_slot', None)
++            if opening is not None:
++                logger.info(f'Opening emotion from verified auto-search duties: fleet {opening}')
++            self.emotion.reduce(opening if opening is not None else fleet_index)
+         auto = self.config.Fleet_Fleet1Mode if fleet_index == 1 else self.config.Fleet_Fleet2Mode
+ 
+         for _ in self.loop():
+@@ -306,6 +328,7 @@
+             if self.appear(BATTLE_STATUS_S) or self.appear(BATTLE_STATUS_A) or self.appear(BATTLE_STATUS_B) \
+                     or self.appear(EXP_INFO_S) or self.appear(EXP_INFO_A) or self.appear(EXP_INFO_B) \
+                     or self.is_auto_search_running():
++                self._semantic_status_battle = executing
+                 self.device.screenshot_interval_set()
+                 break
+             if self.auto_search_combat_end():
+@@ -338,6 +361,17 @@
+             if self.is_in_auto_search_menu() or self._handle_auto_search_menu_missing():
+                 raise CampaignEnd
+ 
++            # The official client can advance from results to a new battle
++            # between two map polls. Return to the native moving/loading loop
++            # only for a different combat object after this battle ended.
++            previous = getattr(self, '_semantic_status_battle', None)
++            if previous is not None and semantic_adapter is not None and not self._auto_search_status_confirm:
++                current = semantic_adapter.campaign_auto_search_battle_marker()
++                if (current is not None and current[0] == previous[0]
++                        and current[1] > previous[1] and current[2] != previous[2]):
++                    logger.info('New official battle after result without a map frame')
++                    break
++
+             # Combat status
+             if self.handle_get_ship():
+                 continue
+diff --git a/module/commission/commission.py b/module/commission/commission.py
+--- a/module/commission/commission.py
++++ b/module/commission/commission.py
+@@ -398,6 +398,12 @@
+                         f'{proof.after_status_sprite}',
+                     )
+                     semantic_adapter.close_started_commission_detail()
++                    # A second commission may finish while we dispatch.
++                    # Finish replaces Go on the sidebar. Yield the due task
++                    # so ALAS can receive rewards and rescan in a new run.
++                    self.device.screenshot()
++                    if semantic_adapter.commission_reward_pending():
++                        self.config.task_stop('Commission finished during dispatch')
+                     self.ui_ensure(page_commission)
+                     break
+                 if semantic_adapter.commission_selection_active():
+diff --git a/module/commission/commission.py b/module/commission/commission.py
+--- a/module/commission/commission.py
++++ b/module/commission/commission.py
+@@ -565,6 +565,18 @@
+             out: page_commission
+         """
+         self._commission_scan_all()
++
++        # An unclaimed completion still occupies a fleet. If it appeared
++        # during the scan, do not start from the now outdated selection.
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and any(
++                comm.status == 'finished' for rows in (self.daily, self.urgent) for comm in rows):
++            self.ui_ensure(page_reward)
++            if not semantic_adapter.commission_reward_pending():
++                from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                raise AlasSemanticActionDeferred(
++                    'commission.start: completed row has no confirmed reward on the sidebar')
++            self.config.task_stop('Commission finished during list scan')
+ 
+         logger.hr('Commission run', level=1)
+         if self.daily_choose:
+diff --git a/module/map/map_operation.py b/module/map/map_operation.py
+--- a/module/map/map_operation.py
++++ b/module/map/map_operation.py
+@@ -117,6 +117,7 @@
+         map_click = 0
+         fleet_click = 0
+         checked_in_map = False
++        resume_after_dock = False
+         self.stage_entrance = button
+         self.map_clear_percentage_prev = -1
+         self.map_clear_percentage_timer.reset()
+@@ -181,7 +182,12 @@
+                         # exact labelled non-premium entry choices; dock
+                         # expansion remains unavailable.
+                         if self.handle_retirement():
+-                            if self.is_in_map():
++                            if semantic_adapter.campaign_sortie_committed() and self.map_is_auto_search:
++                                # Dock exit invalidates this frame. The map and its
++                                # OFF control can return on separate screenshots.
++                                semantic_adapter.prepare_campaign_run()
++                                resume_after_dock = True
++                            elif self.is_in_map():
+                                 self.handle_auto_search_map_option()
+                             else:
+                                 semantic_adapter.prepare_campaign_run()
+@@ -221,6 +227,10 @@
+                                 'defer to original continue/exit handling'
+                             )
+                         elif self.map_is_auto_search:
++                            if (resume_after_dock and self.is_in_map()
++                                    and self.handle_auto_search_map_option()):
++                                resume_after_dock = False
++                                continue
+                             if semantic_adapter.campaign_auto_search_running():
+                                 proof = (
+                                     semantic_adapter
+diff --git a/module/combat/auto_search_combat.py b/module/combat/auto_search_combat.py
+--- a/module/combat/auto_search_combat.py
++++ b/module/combat/auto_search_combat.py
+@@ -327,7 +327,8 @@
+                 continue
+             if self.appear(BATTLE_STATUS_S) or self.appear(BATTLE_STATUS_A) or self.appear(BATTLE_STATUS_B) \
+                     or self.appear(EXP_INFO_S) or self.appear(EXP_INFO_A) or self.appear(EXP_INFO_B) \
+-                    or self.is_auto_search_running():
++                    or self.is_auto_search_running() \
++                    or (session is not None and session.campaign_dock_full_visible()):
+                 self._semantic_status_battle = executing
+                 self.device.screenshot_interval_set()
+                 break
+@@ -360,6 +361,14 @@
+                 break
+             if self.is_in_auto_search_menu() or self._handle_auto_search_menu_missing():
+                 raise CampaignEnd
++
++            # Dock-full can cover the map before its first running frame.
++            # Leave recovery to auto_search_moving and the native retirement
++            # handler. This is neither a campaign result nor a new sortie.
++            if (semantic_adapter is not None and not self._auto_search_status_confirm
++                    and semantic_adapter.campaign_dock_full_visible()):
++                logger.info('Dock full after combat, return to auto search moving')
++                break
+ 
+             # The official client can advance from results to a new battle
+             # between two map polls. Return to the native moving/loading loop
+diff --git a/module/research/research.py b/module/research/research.py
+--- a/module/research/research.py
++++ b/module/research/research.py
+@@ -165,7 +165,7 @@
+ 
+         return False
+ 
+-    def research_project_start(self, project, add_queue=True, skip_first_screenshot=True):
++    def research_project_start(self, project, add_queue=True, skip_first_screenshot=True, *, resume_only=False):
+         """
+         Start a given project and add it into research queue.
+ 
+@@ -205,9 +205,14 @@
+             else:
+                 selected_code, selected_series = project.name, project.series
+             started = semantic_session.start_research_project_code(
+-                selected_code, position=index, series=selected_series)
++                selected_code, position=index, series=selected_series, resume_only=resume_only)
+             if started and add_queue:
+-                self.research_queue_add()
++                started = self.research_queue_add()
++            elif started:
++                # Match the native non-queue exit before visiting Storage
++                # or leaving a sixth project outside the queue.
++                self.device.screenshot()
++                self.research_detail_quit()
+             self.research_project_started = project if started else None
+             self._research_project_offset = (index - 2) % 5
+             return started
+@@ -297,14 +302,20 @@
+             logger.info(f'Going to start an E series research: {project} '
+                         f'and disassemble {project.equipment_amount} equipment')
+             # Start it
+-            self.research_project_start(project, add_queue=False)
++            started = self.research_project_start(project, add_queue=False)
++            semantic = getattr(self.device, 'semantic_adapter', None) is not None
++            if semantic:
++                # Only the final return to this project may count as success.
++                self.research_project_started = None
++                if not started:
++                    return started
+             # Disassemble
+             self.storage_disassemble_equipment(amount=project.equipment_amount)
+             # Get back
+             self.ui_ensure(page_research)
+             self.research_project_list_init()
+             # Add to queue
+-            result = self.research_project_start(project, add_queue=add_queue)
++            result = self.research_project_start(project, add_queue=add_queue, resume_only=semantic)
+             if result is None:
+                 logger.error('Research project is missing after disassemble equipment')
+             return result
