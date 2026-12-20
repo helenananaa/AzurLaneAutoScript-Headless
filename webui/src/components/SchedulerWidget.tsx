@@ -4,6 +4,25 @@ import type { Controls } from './useSchedulerControls'
 import type { Mode, Overview } from '../api/types'
 import { statusLabel } from '../api/session'
 
+const modeNames = { resident: '常驻', elastic: '弹性', queued: '轮换' }
+
+function Capacity({ queue }: { queue: NonNullable<Overview['queue']> }) {
+  const time = queue.wake_at && new Date(queue.wake_at * 1000).toLocaleString('zh-CN', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  })
+  const hint = queue.position ? '排队第 ' + queue.position + ' 位'
+    : time ? time + ' 唤醒'
+    : queue.successor ? '交接给 ' + queue.successor
+    : queue.phase === 'idle' ? '等待原生任务'
+    : '优先级 ' + queue.priority
+  return (
+    <div className="node-capacity" aria-label="节点容量">
+      <div><strong>{queue.node}</strong><span>槽位 {queue.used}/{queue.slots}</span></div>
+      <div><span>{modeNames[queue.mode]}</span><span>{hint}</span></div>
+    </div>
+  )
+}
+
 export function SchedulerWidget({
   controls,
   data,
@@ -38,6 +57,7 @@ export function SchedulerWidget({
           <span>已排期</span>
         </div>
       </div>
+      {data.queue && <Capacity queue={data.queue} />}
       <button
         type="button"
         className={'button scheduler-toggle ' + (isRunning ? 'danger' : 'primary')}
@@ -54,6 +74,8 @@ export function SchedulerWidget({
         )}
         {busy
           ? '正在提交…'
+          : data.queue
+            ? state === 'stopping' ? '等待交接' : isRunning ? '暂停托管' : '加入队列'
           : state === 'starting'
             ? '正在启动'
             : state === 'stopping'

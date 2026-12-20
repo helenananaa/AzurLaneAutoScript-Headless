@@ -102,6 +102,7 @@ class ConnectedInstance:
                 can_start=self.control_enabled and data["can_start"],
                 can_stop=self.control_enabled and data["can_stop"],
                 warning=data["warning"],
+                queue=data.get("queue"),
             )
         except ConsoleError as exc:
             self._entries = []

@@ -6,8 +6,8 @@ import webbrowser
 from pathlib import Path
 from threading import Event, Thread, Timer
 
-from ..console.cli import add_sources, instances_from_args
-from ..console.hub import ConsoleHub
+from ..console.agent import add_node_sources, host
+from ..console.cli import add_sources
 
 
 def _changed(path: Path):
@@ -29,12 +29,13 @@ def _watch_exit(server, path: Path, done: Event):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="ALAS Headless WebUI · 仅监听本机，默认只读")
-    add_sources(parser)
-    parser.add_argument("--port", type=int, help="本机端口，默认只读 25549、演示 25550、控制 25551")
+    add_node_sources(add_sources(parser))
+    parser.add_argument("--port", type=int, help="本机端口，默认只读 25549、演示 25550、控制 25551、队列演示 25552")
     parser.add_argument("--open", action="store_true", help="启动后在浏览器中打开")
     parser.add_argument("--web-stop-file", type=Path, help="文件时间变化时仅关闭本 WebUI 进程")
     args = parser.parse_args(argv)
-    port = args.port if args.port is not None else 25550 if args.demo else 25551 if args.control else 25549
+    default_port = 25552 if args.queue_demo else 25550 if args.demo else 25551 if args.control else 25549
+    port = args.port if args.port is not None else default_port
     if not 1024 <= port <= 65535:
         parser.error("端口范围为 1024 到 65535")
     try:
@@ -45,31 +46,18 @@ def main(argv=None):
         parser.error("请先安装 requirements-webui.txt")
     if not (DIST / "index.html").is_file():
         parser.error("未找到前端产物，请运行 npm ci --prefix webui 和 npm run build --prefix webui")
-    hub = ConsoleHub(instances_from_args(parser, args), demo=args.demo)
     url = f"http://127.0.0.1:{port}/"
-    app = create_app(hub, port)
-    server = uvicorn.Server(
-        uvicorn.Config(
-            app,
-            host="127.0.0.1",
-            port=port,
-            access_log=False,
-            proxy_headers=False,
-            ws="websockets-sansio",
-            ws_max_size=16384,
-            timeout_graceful_shutdown=3,
-        )
-    )
     with socket.socket() as sock:
         try:
             sock.bind(("127.0.0.1", port))
         except OSError:
-            if args.open and hub.mode != "control":
+            if args.open and not (args.control or args.node or args.queue_demo):
                 from ..console.client import Client
                 from ..console.files import ConsoleError
 
                 try:
-                    current = Client(port).request("bootstrap")
+                    with host(parser, args) as hub:
+                        current = Client(port).request("bootstrap")
                     if (
                         current.get("mode") == hub.mode
                         and current.get("version") == 1
@@ -80,16 +68,37 @@ def main(argv=None):
                 except ConsoleError:
                     pass
             parser.error(f"本机端口 {port} 不可用，请检查已有服务或使用 --port")
-        print(f"ALAS Headless  ·  {hub.mode}  ·  {url}  ·  Ctrl+C 退出 Web 服务", flush=True)
-        if args.open:
-            Timer(0.65, webbrowser.open, args=[url]).start()
-        done = Event()
-        if args.web_stop_file:
-            Thread(target=_watch_exit, args=(server, args.web_stop_file, done), daemon=True).start()
-        try:
-            server.run(sockets=[sock])
-        finally:
-            done.set()
+        with host(parser, args) as hub:
+            app = create_app(hub, port)
+            server = uvicorn.Server(
+                uvicorn.Config(
+                    app,
+                    host="127.0.0.1",
+                    port=port,
+                    access_log=False,
+                    proxy_headers=False,
+                    ws="websockets-sansio",
+                    ws_max_size=16384,
+                    timeout_graceful_shutdown=3,
+                )
+            )
+            print(
+                f"ALAS Headless  ·  {hub.mode}  ·  {url}  ·  Ctrl+C 退出 Web 服务",
+                flush=True,
+            )
+            if args.open:
+                Timer(0.65, webbrowser.open, args=[url]).start()
+            done = Event()
+            if args.web_stop_file:
+                Thread(
+                    target=_watch_exit,
+                    args=(server, args.web_stop_file, done),
+                    daemon=True,
+                ).start()
+            try:
+                server.run(sockets=[sock])
+            finally:
+                done.set()
     return 0
 
 

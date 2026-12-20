@@ -4,6 +4,7 @@ const port = process.env.ALAS_TEST_PORT
 if (!port || !process.env.ALAS_RESULTS) throw Error('Run python webui/e2e/run.py to start an isolated demo')
 export default defineConfig({
   testDir: 'e2e',
+  testMatch: process.env.ALAS_TEST_QUEUE === '1' ? 'queue.spec.ts' : 'console.spec.ts',
   workers: 1,
   outputDir: process.env.ALAS_RESULTS,
   reporter: 'list',

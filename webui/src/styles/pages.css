@@ -420,6 +420,12 @@ dd {
     grid-column: 1/-1;
     margin: 0;
   }
+  .scheduler-widget .node-capacity {
+    grid-column: 1/-1;
+    grid-row: 3;
+    margin: 0;
+    min-width: 0;
+  }
   .scheduler-widget-heading {
     grid-column: 1/-1;
     margin-bottom: 0;

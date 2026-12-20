@@ -25,6 +25,9 @@ from .widgets.sidebar import Sidebar
 from .widgets.task_table import TaskTable
 
 STATES = {
+    "queued": ("◷ 排队中", "cyan"),
+    "sleeping": ("○ 休眠中", "blue"),
+    "paused": ("○ 已暂停", "yellow"),
     "running": ("● 运行中", "bold green"),
     "starting": ("◐ 启动中", "yellow"),
     "idle": ("○ 未运行", "cyan"),
@@ -318,7 +321,7 @@ class HeadlessTUI(App):
         if self.view and self.view.can_start:
             self._confirm(
                 "start",
-                "启动日用并重启游戏？",
+                "加入队列并允许到期唤醒？" if self.view.queue else "启动日用并重启游戏？",
                 "请确认目标账号、区服和设备空闲，且未运行其他验证。\n\n" + budgets(self.view),
             )
 
@@ -326,7 +329,7 @@ class HeadlessTUI(App):
         if self.view and self.view.can_stop:
             self._confirm(
                 "stop",
-                "请求协作停止？",
+                "暂停托管并取消自动唤醒？" if self.view.queue else "请求协作停止？",
                 self.view.bundle.name
                 + "\n"
                 + self.view.report.detail

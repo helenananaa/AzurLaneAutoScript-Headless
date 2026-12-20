@@ -1,6 +1,8 @@
 # ALAS Headless Web 控制台
 
-默认只读。浏览器和 [TUI](operator-tui.zh-CN.md) 都使用本机 [console](../python/alas_headless/console/) 服务，不单独控制容器、ADB 或游戏。已安装 ALAS 继续决定任务顺序、资源消耗、重试、结果和退出。关闭网页、终端或 Web 服务不会发送停止调度请求。
+默认只读。浏览器和 [TUI](operator-tui.zh-CN.md) 都使用本机 [console](../python/alas_headless/console/) 服务，不单独控制容器、ADB 或游戏。已安装 ALAS 继续决定任务顺序、资源消耗、重试、结果和退出。在独立运行包模式下，关闭网页、终端或 Web 服务不会发送停止调度请求。
+
+[多账号队列](operator-agent.zh-CN.md)提供独立的 `--queue-demo` 和 `--node` 入口。关闭浏览器不影响节点。使用 `--node` 托管节点时，关闭服务会请求安全交接。
 
 ## 快速试用
 

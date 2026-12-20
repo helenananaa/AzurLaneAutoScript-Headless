@@ -22,6 +22,7 @@ or unreviewed state fails closed instead of silently falling back to pixels.
 [Runtime support](docs/runtime-support-matrix.md) ·
 [Terminal console (Chinese)](docs/operator-tui.zh-CN.md) ·
 [Local WebUI (Chinese)](docs/operator-webui.zh-CN.md) ·
+[Local account queue (Chinese)](docs/operator-agent.zh-CN.md) ·
 [Architecture](docs/architecture.md) ·
 [Latest validation](docs/status.md) ·
 [ALAS integration](integration/alas/README.md)

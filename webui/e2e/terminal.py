@@ -18,6 +18,21 @@ async def main():
                 break
             await pilot.pause(0.05)
         assert app.view.can_stop and app.view.report.state == "running"
+        if os.environ.get("ALAS_TEST_QUEUE") == "1":
+            await pilot.press("2")
+            for _ in range(50):
+                if app.view and app.view.label == "B" and app.view.can_start:
+                    break
+                await pilot.pause(0.05)
+            assert app.view.label == "B" and app.view.report.state == "paused"
+            await pilot.press("s", "y")
+            for _ in range(50):
+                if app.view and app.view.report.state == "queued":
+                    break
+                await pilot.pause(0.05)
+            assert app.view.report.state == "queued" and app.view.queue["used"] == 1
+            await pilot.press("q")
+            return
         await pilot.press("x", "y")
         for _ in range(50):
             if app.view and app.view.report.state == "stopped":

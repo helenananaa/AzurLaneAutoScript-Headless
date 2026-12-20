@@ -18,6 +18,9 @@ from textual.widgets.option_list import Option
 
 # 状态 → (符号, 颜色)，使用通用符号，避免旧终端无法渲染 emoji。
 STATUS_STYLE = {
+    "queued": ("◷", "cyan"),
+    "sleeping": ("○", "blue"),
+    "paused": ("○", "yellow"),
     "running": ("●", "bold green"),
     "error": ("●", "bold red"),
     "idle": ("○", "dim white"),

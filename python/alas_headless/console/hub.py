@@ -87,6 +87,7 @@ class Channel:
             or self._view.can_start != view.can_start
             or self._view.can_stop != view.can_stop
             or self._view.can_edit != view.can_edit
+            or self._view.queue != view.queue
         ):
             self._revision = secrets.token_urlsafe(18)
         self._view = view
@@ -190,6 +191,14 @@ class ConsoleHub:
     def __init__(self, instances, *, demo: bool = False):
         self.mode = "demo" if demo else "control" if any(i.control_enabled for i in instances) else "readonly"
         self.channels = [Channel(instance, index) for index, instance in enumerate(instances)]
+        self.agents = ()
+
+    @classmethod
+    def from_agents(cls, agents, *, demo=False):
+        agents = tuple(agents)
+        hub = cls([instance for agent in agents for instance in agent.instances], demo=demo)
+        hub.agents = agents
+        return hub
 
     def at(self, index: int):
         check(0 <= index < len(self.channels), "实例不存在")
@@ -200,5 +209,6 @@ class ConsoleHub:
         return {
             "mode": self.mode,
             "instances": [channel.summary() for channel in self.channels],
+            **({"nodes": [agent.status() for agent in self.agents]} if self.agents else {}),
             "view": view,
         }

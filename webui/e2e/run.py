@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 import uvicorn
@@ -21,10 +22,30 @@ from alas_headless.webui.server import create_app
 
 
 def main():
-    with socket.socket() as sock, tempfile.TemporaryDirectory(prefix="web-") as temp:
+    with (
+        socket.socket() as sock,
+        tempfile.TemporaryDirectory(prefix="web-") as temp,
+        ExitStack() as stack,
+    ):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-        hub = ConsoleHub([DemoInstance("日用", running=True), DemoInstance("验证", running=False)], demo=True)
+        queued = "--queue" in sys.argv
+        if queued:
+            from alas_headless.agent.demo import example
+            from alas_headless.agent.runtime import background
+            from alas_headless.console.agent import AgentEndpoint
+
+            # Hold the simulated clock fixed so a slow browser can't race the next turn.
+            node = stack.enter_context(background(example(Path(temp) / "state"), demo=True))
+            hub = ConsoleHub.from_agents([AgentEndpoint(node, demo=True)], demo=True)
+        else:
+            hub = ConsoleHub(
+                [
+                    DemoInstance("日用", running=True),
+                    DemoInstance("验证", running=False),
+                ],
+                demo=True,
+            )
         server = uvicorn.Server(
             uvicorn.Config(
                 create_app(hub, port),
@@ -48,12 +69,18 @@ def main():
                 os.environ,
                 ALAS_TEST_PORT=str(port),
                 ALAS_TEST_PYTHON=sys.executable,
-                ALAS_RESULTS=temp,
+                ALAS_RESULTS=str(Path(temp) / "results"),
+                ALAS_TEST_QUEUE="1" if queued else "0",
                 PYTHONPATH=str(ROOT / "python"),
                 PYTHONIOENCODING="utf-8",
             )
             return subprocess.run(
-                ["node", "node_modules/@playwright/test/cli.js", "test", *sys.argv[1:]],
+                [
+                    "node",
+                    "node_modules/@playwright/test/cli.js",
+                    "test",
+                    *(arg for arg in sys.argv[1:] if arg != "--queue"),
+                ],
                 check=False,
                 cwd=WEB,
                 env=env,

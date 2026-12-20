@@ -4,6 +4,9 @@ import type { Logs, Packet, Status } from './types'
 import { mergeLogEntries } from '../components/log-panel/buffer'
 
 export const statusLabel: Record<Status, string> = {
+  queued: '排队中',
+  sleeping: '休眠中',
+  paused: '已暂停',
   running: '运行中',
   starting: '启动中',
   stopping: '停止中',

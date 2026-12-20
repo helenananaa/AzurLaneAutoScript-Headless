@@ -1,7 +1,7 @@
 /* Adapted wess09/AzurPilot frontend/src/components/InstanceTabs.tsx · c8ddc0c6f · GPL-3.0-only · modified 2026-12-20 */
 import { useRef, useLayoutEffect, type ComponentType } from 'react'
 import { NavLink, useLocation, matchPath, useParams } from 'react-router-dom'
-import { LoaderCircle, AlertTriangle } from 'lucide-react'
+import { LoaderCircle, AlertTriangle, Clock3, Moon, Pause } from 'lucide-react'
 import type { Status, Instance } from '../api/types'
 import { statusLabel } from '../api/session'
 type StatusIconProps = { className?: string; size?: number; 'aria-hidden'?: boolean | 'true' | 'false' }
@@ -43,6 +43,9 @@ function StatusDot({ className, size = 14, ...props }: StatusIconProps) {
 
 /** 图标随状态换：运行用静态三角形，更新用圆弧加载，出错与停下的静态。 */
 const STATUS_ICON: Record<Status, StatusIconType> = {
+  queued: Clock3,
+  sleeping: Moon,
+  paused: Pause,
   running: StatusRunning,
   starting: LoaderCircle,
   stopping: LoaderCircle,

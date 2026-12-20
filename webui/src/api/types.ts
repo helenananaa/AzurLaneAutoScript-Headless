@@ -1,5 +1,8 @@
 export type Mode = 'readonly' | 'control' | 'demo'
 export type Status =
+  | 'queued'
+  | 'sleeping'
+  | 'paused'
   | 'idle'
   | 'starting'
   | 'running'
@@ -35,6 +38,19 @@ export type Catalog = {
   titles: Record<string, string>
 }
 export type Overview = {
+  queue?: {
+    node: string
+    game: string
+    slots: number
+    used: number
+    mode: 'resident' | 'elastic' | 'queued'
+    phase: string
+    position: number | null
+    priority: number
+    wake_at: number | null
+    next_run: number | null
+    successor: string
+  }
   id: number
   name: string
   backend: string | null

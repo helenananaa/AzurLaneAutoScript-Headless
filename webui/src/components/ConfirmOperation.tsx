@@ -8,7 +8,9 @@ export function ConfirmOperation({ controls, mode }: { controls: Controls; mode:
   const { busy, intent, stale, confirm, setIntent } = controls
   if (!intent) return null
   const { action, target, changes } = intent
-  const label = { start: '启动日用', stop: '请求停止', save: '保存配置' }[action]
+  const label = target.queue
+    ? { start: '加入队列', stop: '暂停托管', save: '保存配置' }[action]
+    : { start: '启动日用', stop: '请求停止', save: '保存配置' }[action]
   const close = () => setIntent(undefined)
   return (
     <Dialog
@@ -35,6 +37,10 @@ export function ConfirmOperation({ controls, mode }: { controls: Controls; mode:
         {target.backend} / {target.config} · 日用截止 {target.stop_local || '未设置'}
       </p>
       {mode === 'demo' && <p className="notice">演示操作只影响内存中的模拟实例。</p>}
+      {target.queue && action === 'start' && (
+        <p>加入 {target.queue.node} 的队列。槽位可用时启动，休眠后会按原生计划自动唤醒。</p>
+      )}
+      {target.queue && action === 'stop' && <p>暂停后退出队列，取消本次自动唤醒。</p>}
       {action === 'start' && (
         <>
           <p>启动会重启游戏。请确认账号、区服、任务和资源额度正确，设备空闲且没有其他验证进程。</p>

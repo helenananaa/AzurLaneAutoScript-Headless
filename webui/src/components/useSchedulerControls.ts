@@ -52,7 +52,7 @@ export function useSchedulerControls(data: Overview, session: string) {
       setIntent(undefined)
     }
   }
-  const isRunning = data.report.state === 'running' || data.report.state === 'stopping'
+  const isRunning = data.can_stop || data.report.state === 'running' || data.report.state === 'stopping'
   const running = data?.tasks.filter((task) => task.state === 'running').length ?? 0
   const pending = data?.tasks.filter((task) => task.state === 'pending').length ?? 0
   const waiting = data.tasks.filter((task) => task.state === 'waiting').length
