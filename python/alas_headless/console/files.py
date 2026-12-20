@@ -77,6 +77,19 @@ class Bundle:
     revision: str
     stage: str = ""
     package: str = ""
+    opsi_limits: str = ""
+
+    @property
+    def limits(self) -> dict[str, int]:
+        """Never publish the list of purchase instructions or arbitrary manifest fields."""
+        raw = json.loads(self.opsi_limits) if self.opsi_limits else None
+        if not isinstance(raw, dict):
+            return {}
+        keys = ("min_farming_ap", "hazard_battle_starts", "beacon_battles", "meowfficer_cycles")
+        visible = {key: raw[key] for key in keys if type(raw.get(key)) is int}
+        if isinstance(raw.get("daily_purchases"), list):
+            visible["daily_purchases"] = len(raw["daily_purchases"])
+        return visible
 
     @property
     def session_path(self):
@@ -143,4 +156,7 @@ class Bundle:
             manifest_hash + runtime_hash + config_hash,
             stage,
             runtime["package"],
+            json.dumps(manifest["scheduler_opsi_limits"], sort_keys=True)
+            if manifest.get("scheduler_opsi_limits") is not None
+            else "",
         ), data

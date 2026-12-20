@@ -66,6 +66,13 @@ def budgets(view: Snapshot):
             "持续模式 · 每个原生任务的动作额度",
         ]
     )
+    if bundle.limits:
+        lines.insert(-1, "大世界专项限制")
+        for key, value in bundle.limits.items():
+            lines.insert(-1, f"{value:>4}   {key}")
+        if bundle.limits.get("daily_purchases"):
+            lines.insert(-1, "包含独立购买授权，请从原日用入口核对。")
+        lines.insert(-1, "")
     for grant in bundle.budgets:
         key, _, value = grant.removeprefix("ALAS_SEMANTIC_").partition("=")
         lines.append(f"{value:>4}   {key.removesuffix('_BUDGET')}")
@@ -298,7 +305,7 @@ class HeadlessTUI(App):
     async def _open_config(self, index, view, task):
         try:
             doc = await asyncio.to_thread(self.instances[index].document, view)
-            check(doc.schema.args, "任务元数据不可用，请检查 ALAS 安装")
+            check(doc.panels(), "任务元数据不可用，请检查 ALAS 安装")
             if self.index == index and len(self.screen_stack) == 1 and not self.is_busy:
                 self.push_screen(
                     ConfigModal(doc, task),

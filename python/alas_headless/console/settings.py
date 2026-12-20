@@ -228,6 +228,9 @@ class Document:
     def groups(self, task):
         return self.schema.get_task_config_schema(task, self.data, writable=self.writable)
 
+    def panels(self):
+        return self.schema.get_all_configurable_tasks()
+
     def apply(self, changes: list[dict]):
         """Validate the complete patch before changing any value in the fresh in-memory copy."""
         check(self.writable and changes, "配置只读或变更为空")

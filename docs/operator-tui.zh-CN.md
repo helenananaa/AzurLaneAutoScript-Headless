@@ -22,6 +22,8 @@ uv run --python 3.11 --with-requirements requirements-tui.txt python scripts/pyt
 
 ## 查看真实运行包
 
+如 [Web 控制台](operator-webui.zh-CN.md) 已经启动，可直接用 `python scripts/python/run_alas_tui.py --connect 25549` 连接同一个只读服务。演示端口为 25550。连接控制服务需要同时指定 `--connect 25551 --control` 才能提交操作。原有独立模式仍可使用。
+
 把示例目录替换为包含 `manifest.json` 的本机可信目录。运行包需要 `scheduler_managed=true`，并指向已有的 ALAS 安装、持久配置和运行时配置。控制台不初始化种子、不升级 ALAS，也不读取账号保险库。
 
 ```powershell

@@ -117,7 +117,7 @@ class ConfigModal(ModalScreen[list]):
         super().__init__()
         self.document = document
         self.instance = document.bundle.name
-        self.configurable_tasks = document.schema.get_all_configurable_tasks()
+        self.configurable_tasks = document.panels()
 
         # 确定初始选中的任务
         task_codes = [t[0] for t in self.configurable_tasks]

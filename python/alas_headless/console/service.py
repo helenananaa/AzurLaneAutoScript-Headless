@@ -1,4 +1,4 @@
-"""Shared, per-bundle interface for the terminal and future local clients."""
+"""Shared, per-bundle interface for the terminal and WebUI."""
 
 from __future__ import annotations
 
@@ -46,6 +46,7 @@ class Snapshot:
             "backend": self.bundle.backend if self.bundle else None,
             "config": self.bundle.name if self.bundle else None,
             "stop_local": self.bundle.stop_local if self.bundle else None,
+            "limits": self.bundle.limits if self.bundle else {},
             "report": asdict(self.report),
             "tasks": self.tasks,
             "can_edit": self.can_edit,

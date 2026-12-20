@@ -101,6 +101,12 @@ def _existing_opsi(bundle: Bundle, data: dict, extra: set[str]):
 
 def validate_daily(bundle: Bundle, data: dict):
     """Restrict interactive launch to the managed daily profile, not validation runs."""
+    if bundle.opsi_limits:
+        limits = json.loads(bundle.opsi_limits)
+        check(
+            isinstance(limits, dict) and limits.get("daily_purchases") == [],
+            "存在独立购买额度或未知授权，请在原日用入口核对；控制台不发起本次运行",
+        )
     runtime, _ = read_json(bundle.runtime_path, "运行时配置")
     check(
         runtime.get("container_engine") == "wsl-docker"
@@ -216,6 +222,14 @@ def launch_plan(bundle: Bundle, repo: Path, output: Path) -> dict:
     check(result.returncode == 0, "原生启动计划生成失败，请先检查 ALAS.cmd plan")
     plan = json.loads(result.stdout.decode("utf-8-sig"))
     args = plan["arguments"]
+    if bundle.opsi_limits:
+        check(
+            args.count("--opsi-limits") == 1
+            and json.loads(args[args.index("--opsi-limits") + 1]) == json.loads(bundle.opsi_limits),
+            "启动器未保留大世界限额，请核对版本",
+        )
+    else:
+        check("--opsi-limits" not in args, "启动计划新增了未确认的大世界限额")
     check(
         plan["managed"] is True
         and plan["executes_game"] is False

@@ -19,6 +19,7 @@ Unity UI 状态，提供给锁定版本的 ALAS。这样不仅改变了自动化
 [字段支持明细](docs/alas-config-support-matrix.md) ·
 [运行环境支持](docs/runtime-support-matrix.md) ·
 [终端控制台](docs/operator-tui.zh-CN.md) ·
+[Web 控制台](docs/operator-webui.zh-CN.md) ·
 [系统架构](docs/architecture.md) ·
 [最新验证状态](docs/status.md) ·
 [ALAS 集成说明](integration/alas/README.md)

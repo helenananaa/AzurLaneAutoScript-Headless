@@ -59,25 +59,44 @@ class DemoInstance:
                 name: {"Scheduler": {"Enable": {"type": "checkbox"}, "NextRun": {"type": "datetime"}}}
                 for name in TITLES
             },
-            menu={},
+            menu={
+                "Farm": {"tasks": ["Main"]},
+                "Reward": {"tasks": ["Commission", "Research", "Dorm", "Reward"]},
+                "DailyMission": {"tasks": ["Hard", "Exercise"]},
+                "Opsi": {"tasks": ["OpsiDaily"]},
+            },
             translations={
                 "Task": {name: {"name": title} for name, title in TITLES.items()},
-                "Scheduler": {"Enable": {"name": "启用该功能"}, "NextRun": {"name": "下次到期"}},
-                "Hard": {"HardStage": {"name": "困难关卡"}},
+                "Scheduler": {
+                    "_info": {"name": "任务设置"},
+                    "Enable": {"name": "启用该功能"},
+                    "NextRun": {"name": "下次到期"},
+                },
+                "Hard": {"_info": {"name": "困难图"}, "HardStage": {"name": "困难关卡"}},
             },
             evidence={(task, "Scheduler.Enable"): ("supported", "partial") for task in TITLES},
         )
         self.schema.args["Hard"]["Hard"] = {"HardStage": {"type": "input"}}
+        self.data["Exercise"]["Exercise"] = {"ExerciseStrategy": "sun0"}
+        self.schema.args["Exercise"]["Exercise"] = {
+            "ExerciseStrategy": {"type": "select", "option": ["sun0", "sat0"]}
+        }
+        self.schema.translations["Exercise"] = {
+            "_info": {"name": "演习"},
+            "ExerciseStrategy": {"name": "演习策略", "sun0": "周日零点", "sat0": "周六零点"},
+        }
+        self.schema.evidence["Exercise", "Exercise.ExerciseStrategy"] = ("supported", "partial")
 
     def snapshot(self):
+        hard = self.data["Hard"]["Scheduler"]["Enable"]
         report = (
             Report(
                 "running",
-                "模拟战斗 · 困难 12-4",
-                "hard",
-                "Hard",
+                "模拟战斗 · 困难 12-4" if hard else "模拟检查 · 委托",
+                "hard" if hard else "commission",
+                "Hard" if hard else "Commission",
                 2,
-                history=("委托 · 已返回", "困难图 · 未结束"),
+                history=("委托 · 已返回", "困难图 · 未结束") if hard else ("科研 · 已返回", "委托 · 未结束"),
             )
             if self.running
             else Report("stopped", "模拟调度已退出")
@@ -99,12 +118,31 @@ class DemoInstance:
         self.unread = False
         messages = []
         if self.running and not self.log_count:
-            messages.extend(["模拟调度启动", "委托 · 检查完成，无需派发", "困难图 · 进入 12-4"])
-        messages.append(self.label + " · " + view.report.detail)
+            messages.extend(
+                [
+                    ("INFO", "模拟调度启动"),
+                    ("DEBUG", "[Profile] 读取日用设置"),
+                    ("INFO", "[Scheduler] 已加载 7 项任务"),
+                    ("INFO", "───────────────── 委托 ─────────────────"),
+                    ("INFO", "[Commission] 检查委托列表"),
+                    ("INFO", "委托 · 检查完成，无需派发"),
+                    ("DEBUG", "[Scheduler] 委托检查已返回"),
+                    ("INFO", "───────────────── 困难图 ─────────────────"),
+                    ("INFO", "[Hard] 困难图 · 进入 12-4"),
+                    ("INFO", "[Fleet] 第一舰队"),
+                    ("DEBUG", "[Stage] 自动寻敌已开启"),
+                    ("INFO", "[Combat] 开始第 1 场战斗"),
+                ]
+            )
+        messages.append(("INFO", self.label + " · " + view.report.detail))
         entries = []
-        for message in messages:
+        now = datetime.now()
+        for index, (level, message) in enumerate(messages):
             self.log_count += 1
-            entries.append({"id": self.log_count, "level": "INFO", "text": message})
+            stamp = now - timedelta(seconds=(len(messages) - index - 1) * 4)
+            entries.append(
+                {"id": self.log_count, "level": level, "text": f"{stamp:%m-%d %H:%M:%S}  {message}"}
+            )
         return entries
 
     def document(self, view):
@@ -118,9 +156,11 @@ class DemoInstance:
         return "演示更改已应用"
 
     def start(self, view):
+        self.bundle = replace(self.bundle, revision=self.bundle.revision + ".")
         self.running = self.unread = True
         return "模拟启动"
 
     def stop(self, view):
+        self.bundle = replace(self.bundle, revision=self.bundle.revision + ".")
         self.running, self.unread = False, True
         return "模拟停止"

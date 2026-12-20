@@ -1,0 +1,42 @@
+/* Adapted wess09/AzurPilot frontend/src/styles/nav-modern.css · c8ddc0c6f · GPL-3.0-only · modified 2026-12-20 */
+/* 侧栏子菜单展开（interpolate-size）+ task-group-button 展开态 + task-picker 下拉（原 modern.css 553-576） */
+
+/* 侧栏任务菜单：分组展开后具体任务往下列（现代树状格式） */
+.task-group-button:hover .task-group-arrow {
+  transform: none;
+}
+.task-group-button.expanded .task-group-arrow {
+  color: var(--accent);
+  transform: rotate(180deg);
+}
+/* 内层承载外边距，外层高度从 0 过渡到自身高度，展开折叠才有动画 */
+:root {
+  interpolate-size: allow-keywords;
+}
+.task-submenu-list {
+  height: 0;
+  overflow: hidden;
+  transition: height 0.24s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.task-submenu-list.expanded {
+  height: auto;
+}
+.task-submenu-inner {
+  margin: 2px 0 6px 12px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.task-submenu-list:not(.expanded) .task-submenu-inner {
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-submenu-list {
+    transition: none;
+  }
+  .rail-task-item {
+    animation: none !important;
+  }
+}
