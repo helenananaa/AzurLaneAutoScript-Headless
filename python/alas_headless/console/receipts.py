@@ -62,7 +62,15 @@ class Session:
             process = psutil.Process(self.pid)
             args = process.cmdline()
             script = Path(args[1]) if len(args) > 1 else None
-            if not script or script.name != "run_alas_configured_scheduler_live.py":
+            if not script:
+                return False
+            if script.name == "run_alas_agent_live.py":
+                bridge = Path(__file__).resolve().parents[3] / "scripts/python/run_alas_agent_live.py"
+                if script.resolve() != bridge or args[2:3] != ["--agent-runner"]:
+                    return False
+                if Path(args[3]).name != "run_alas_configured_scheduler_live.py":
+                    return False
+            elif script.name != "run_alas_configured_scheduler_live.py":
                 return False
             if runner is not None and script.resolve() != runner.resolve():
                 return False

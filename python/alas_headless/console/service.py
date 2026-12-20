@@ -39,6 +39,7 @@ class Snapshot:
     can_start: bool = False
     can_stop: bool = False
     warning: str = ""
+    queue: dict | None = None
 
     def public(self):
         return {
@@ -53,6 +54,7 @@ class Snapshot:
             "can_start": self.can_start,
             "can_stop": self.can_stop,
             "warning": self.warning,
+            **({"queue": self.queue} if self.queue is not None else {}),
         }
 
     def check_same(self, previous: Snapshot):
@@ -63,7 +65,9 @@ class Snapshot:
 
 
 def diagnostic(exc: Exception) -> str:
-    if isinstance(exc, ConsoleError):
+    from ..agent.model import AgentError
+
+    if isinstance(exc, (ConsoleError, AgentError)):
         return str(exc)
     if isinstance(exc, SubprocessError):
         return "启动器超时或运行失败，请检查托管入口"
@@ -155,10 +159,10 @@ class ManagedInstance:
         check(getattr(view, action) and getattr(current, action), current.warning or "当前状态不允许此操作")
         return current
 
-    def save(self, view: Snapshot, changes: list[dict]):
+    def save(self, view: Snapshot, changes: list[dict], *, queued=False):
         with self._lock:
             self._fresh(view, "can_edit")
-            with control.native_owner(view.bundle):
+            with control.native_owner(view.bundle, queued=queued):
                 doc = self.document(self._fresh(view, "can_edit"))
                 doc.apply(changes)
                 # An unrelated pre-existing task must not prevent a safe preference edit.

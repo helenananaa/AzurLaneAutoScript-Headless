@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -56,14 +56,17 @@ def check_other_runners(bundle: Bundle):
 
 
 @contextmanager
-def native_owner(bundle: Bundle):
+def native_owner(bundle: Bundle, *, queued=False):
     """Use the runner's scheduler_owner file and byte range, only during explicit operations."""
     check(eligible(bundle), "控制操作需要 Windows 本机托管 Redroid")
     import msvcrt
 
+    from ..agent.state import lease
+
     path = bundle.root / (".scheduler-" + bundle.serial.partition(":")[2] + ".owner")
     check(path.resolve() == path, "归属锁路径异常")
-    with path.open("a+b") as owner:
+    guard = nullcontext() if queued else lease(bundle.directory / ".agent-owner")
+    with guard, path.open("a+b") as owner:
         owner.seek(0)
         try:
             msvcrt.locking(owner.fileno(), msvcrt.LK_NBLCK, 1)
