@@ -160,7 +160,10 @@ class ManagedInstance:
             with control.native_owner(view.bundle):
                 doc = self.document(self._fresh(view, "can_edit"))
                 doc.apply(changes)
-                control.validate_daily(doc.bundle, doc.data)
+                # An unrelated pre-existing task must not prevent a safe preference edit.
+                # Enabling a task requires the same checks as an interactive launch.
+                if any(c["path"].endswith(".Scheduler.Enable") and c["value"] for c in changes):
+                    control.validate_daily(doc.bundle, doc.data)
                 control.save_config(doc.bundle, doc.data)
         return "配置已保存，下次启动生效"
 

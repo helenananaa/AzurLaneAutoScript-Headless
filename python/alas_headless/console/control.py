@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from .files import Bundle, ConsoleError, check, local_path, read_json
 from .receipts import Session
-from .settings import DAILY_SWITCHES, NATIVE
+from .settings import DAILY_SWITCHES, NATIVE, Schema
 
 
 def eligible(bundle: Bundle) -> bool:
@@ -77,6 +77,28 @@ def native_owner(bundle: Bundle):
             msvcrt.locking(owner.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+def _existing_opsi(bundle: Bundle, data: dict, extra: set[str]):
+    """Allow existing managed OpSi selections without enabling new switches or granting purchases."""
+    schema = Schema.load(bundle.root)
+    configured = schema.menu.get("Opsi", {}).get("tasks", [])
+    for name in sorted(extra):
+        check(
+            name in configured
+            and name.startswith("Opsi")
+            and schema.args.get(name, {}).get("Scheduler", {}).get("Command", {}).get("value") == name
+            and schema.evidence.get((name, "Scheduler.Enable"), ("unknown",))[0] == "supported",
+            f"{name} 未在已适配的大世界调度菜单内，请检查日用配置",
+        )
+        check(
+            name not in {"OpsiMeowfficerFarming", "OpsiHazard1Leveling", "OpsiCrossMonth"},
+            f"{name} 的循环限额待验证，请从原入口核对",
+        )
+    limit = data.get("OpsiGeneral", {}).get("OpsiGeneral", {}).get("BuyActionPointLimit")
+    check(type(limit) is int and limit == 0, "请检查大世界行动力购买上限")
+    for grant in ("SHOP_PURCHASE", "OPSI_COORDINATE_CHECKOUT", "OPSI_ACTION_POINT_USE"):
+        check(f"ALAS_SEMANTIC_{grant}_BUDGET=0" in bundle.budgets, "需要明确关闭购买、坐标兑换和行动力补充")
+
+
 def validate_daily(bundle: Bundle, data: dict):
     """Restrict interactive launch to the managed daily profile, not validation runs."""
     runtime, _ = read_json(bundle.runtime_path, "运行时配置")
@@ -90,7 +112,10 @@ def validate_daily(bundle: Bundle, data: dict):
         for name, entry in data.items()
         if isinstance(entry, dict) and entry.get("Scheduler", {}).get("Enable") is True
     }
-    check(NATIVE <= enabled <= DAILY_SWITCHES | NATIVE, "启用项超出日用范围，请核对原生配置")
+    check(NATIVE <= enabled, "日用配置缺少原生必选任务")
+    extra = enabled - DAILY_SWITCHES - NATIVE
+    if extra:
+        _existing_opsi(bundle, data, extra)
     check("Hard" not in enabled or bundle.stage, "请核对困难关卡配置")
     check(all(data[name]["Scheduler"].get("Command") == name for name in enabled), "原生调度命令不匹配")
     check(bundle.stop_local and bundle.budgets, "日用启动需要截止时间和明确额度")

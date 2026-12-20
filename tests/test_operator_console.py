@@ -411,6 +411,61 @@ def test_console_cannot_elevate_risk(instance, mutation):
         control.validate_daily(bundle, data)
 
 
+@pytest.mark.parametrize("task", ["OpsiAshBeacon", "OpsiAshAssist", "OpsiShop", "OpsiArchive", "OpsiVoucher"])
+def test_existing_opsi_selection_requires_native_menu_and_no_spending(instance, task):
+    original = instance.snapshot().bundle
+    args = original.root / "module/config/argument/args.json"
+    menu = args.with_name("menu.json")
+    write(menu, {"Opsi": {"tasks": [task]}})
+    write(
+        args,
+        {**read(args), task: {"Scheduler": {"Command": {"value": task}, "Enable": {"type": "checkbox"}}}},
+    )
+    data = read(original.config_path)
+    data["OpsiGeneral"] = {"OpsiGeneral": {"BuyActionPointLimit": 0}}
+    data[task] = {"Scheduler": {"Enable": True, "Command": task, "NextRun": "2100-01-01 00:00:00"}}
+    write(original.config_path, data)
+    path = instance.directory / "manifest.json"
+    manifest = read(path)
+    manifest["scheduler_budgets"] += [
+        "ALAS_SEMANTIC_OPSI_COORDINATE_CHECKOUT_BUDGET=0",
+        "ALAS_SEMANTIC_OPSI_ACTION_POINT_USE_BUDGET=0",
+    ]
+    write(path, manifest)
+    bundle, saved = Bundle.load(instance.directory)
+    control.validate_daily(bundle, saved)
+    assert not instance.document(instance.snapshot()).schema.get_task_config_schema(
+        task, saved, writable=True
+    )[0]["items"][1]["editable"]
+    saved["OpsiGeneral"]["OpsiGeneral"]["BuyActionPointLimit"] = 1
+    with pytest.raises(ConsoleError):
+        control.validate_daily(bundle, saved)
+    manifest["scheduler_budgets"].pop()
+    write(path, manifest)
+    with pytest.raises(ConsoleError):
+        control.validate_daily(*Bundle.load(instance.directory))
+    write(menu, {"Opsi": {"tasks": []}})
+    with pytest.raises(ConsoleError):
+        control.validate_daily(bundle, data)
+
+
+@windows
+def test_unreviewed_selection_blocks_launch_but_preserves_independent_edits(instance):
+    instance.control_enabled = True
+    path = instance.snapshot().bundle.config_path
+    data = read(path)
+    data["Main"]["Scheduler"]["Enable"] = True
+    write(path, data)
+    view = instance.snapshot()
+    assert not view.can_start and view.can_edit
+    instance.save(view, SWITCH)
+    data["Hard"]["Scheduler"]["Enable"] = False
+    assert read(path) == data
+    with pytest.raises(ConsoleError):
+        instance.save(instance.snapshot(), [{"path": "Hard.Scheduler.Enable", "value": True}])
+    assert read(path) == data
+
+
 def test_device_binding_and_session_consistency(instance):
     bundle = instance.snapshot().bundle
     runtime = read(bundle.runtime_path)
