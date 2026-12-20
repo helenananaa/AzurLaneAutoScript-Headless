@@ -1,0 +1,3 @@
+# Optional operator UI. Install separately from the ALAS game runtime.
+textual==8.2.8
+psutil==7.2.2
