@@ -107,6 +107,10 @@ class Report:
     stop_at: str = ""
     stop_reason: str = ""
     history: tuple[str, ...] = ()
+    # Aligned with history. None means no verified receipt, () a real empty run.
+    starts: tuple[int | None, ...] | None = None
+    stale: bool = False
+    sorties_left: int | None = None
 
 
 @lru_cache(maxsize=16)
@@ -127,6 +131,7 @@ def _summary(session: Session, version: tuple) -> Report:
         "收据的运行状态不完整",
     )
     failed, command, current, history = 0, "", "", []
+    starts = []
     for i, task in enumerate(tasks):
         check(isinstance(task, dict) and type(task.get("terminal")) is bool, "任务收据不完整")
         command = token(task.get("command"), "原生命令")
@@ -141,7 +146,11 @@ def _summary(session: Session, version: tuple) -> Report:
             current = selected if selected.lower() == command.replace("_", "").lower() else ""
             status = "未结束"
         if i >= len(tasks) - 100:
-            stamp = datetime.fromtimestamp(task["started_at"]).strftime("%m-%d %H:%M:%S")
+            at = task.get("started_at")
+            if type(at) not in (int, float) or not 0 <= at <= 253402214400:
+                at = None
+            starts.append(int(at) if at is not None else None)
+            stamp = datetime.fromtimestamp(at).strftime("%m-%d %H:%M:%S") if at is not None else "时间未知"
             duration = (
                 f" · {float(task['elapsed_seconds']):.1f}s" if task.get("elapsed_seconds") is not None else ""
             )
@@ -163,6 +172,17 @@ def _summary(session: Session, version: tuple) -> Report:
     else:
         state = "running"
         detail = f"执行中 · {command}" if tasks and not tasks[-1]["terminal"] else "等待原生调度"
+    if None in starts:
+        # A partial receipt is useful for display but must not establish a safe
+        # start/stop boundary or release an existing queue reservation.
+        state, current, detail = "unknown", "", "任务开始时间不完整，请核对原生收据"
+    remaining = None
+    if tasks and tasks[-1]["terminal"] and not tasks[-1].get("resource_recording_error"):
+        grants = tasks[-1].get("remaining_action_grants")
+        if isinstance(grants, dict):
+            value = grants.get("campaign.sortie")
+            if type(value) is int and 0 <= value <= 2**53 - 1:
+                remaining = value
     return Report(
         state,
         detail,
@@ -175,6 +195,8 @@ def _summary(session: Session, version: tuple) -> Report:
         stop_at,
         {"stop-file": "手动", "deadline": "定时"}.get(reason, ""),
         tuple(history),
+        starts=tuple(starts),
+        sorties_left=remaining,
     )
 
 
@@ -192,7 +214,7 @@ def observe(bundle: Bundle) -> tuple[Session | None, Report]:
     if result.state == "running":
         if not session.matches_process(bundle):
             return session, replace(
-                result, state="unknown", current_task="", detail="未确认进程身份，请检查收据"
+                result, state="unknown", current_task="", detail="未确认进程身份，请检查收据", stale=True
             )
         if session.stop_file.is_file() or result.stop_reason:
             return session, replace(result, state="stopping", detail="已请求停止 · 等待退出回执")

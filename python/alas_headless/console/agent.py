@@ -15,6 +15,8 @@ from ..agent.model import AgentError
 from ..agent.runtime import background
 from .demo import DemoInstance
 from .files import ConsoleError, check
+from .receipts import Report
+from .service import Snapshot
 
 MODES = {"resident": "常驻", "elastic": "弹性", "queued": "轮换"}
 STATES = {
@@ -52,11 +54,26 @@ class QueuedInstance:
 
     def __init__(self, node, key, *, demo=False):
         self.node, self.label, self.demo = node, key, demo
-        self.control_enabled = not demo
-        self.inner = DemoInstance(key, running=False) if demo else node.drivers[key].instance
+        self.driver = node.drivers[key]
+        self.inner = (
+            DemoInstance(key, running=False, clock=lambda: datetime.fromtimestamp(node.clock()))
+            if demo
+            else self.driver.instance
+        )
+        self.control_enabled = not demo and self.inner.control_enabled
 
     def snapshot(self):
+        # Polling a large native receipt must not stall other games on the node.
+        # Mutations still recheck both snapshots inside synchronized() in _verify.
+        if not self.demo:
+            view = self.inner.snapshot()
+            if view.bundle and hasattr(self.driver, "check_binding"):
+                try:
+                    self.driver.check_binding(view.bundle)
+                except ConsoleError:
+                    view = Snapshot(self.label, Report("error", "运行包绑定已改变，请重新核对"))
         with self.node.synchronized():
+            check(self.node.drivers[self.label] is self.driver, "节点驱动已切换，请重新绑定")
             status = self.node.status()
             row = next(p for p in status["profiles"] if p["id"] == self.label)
             queue = {
@@ -68,11 +85,14 @@ class QueuedInstance:
                 running = phase == "busy"
                 if self.inner.running != running:
                     self.inner.running, self.inner.unread = running, True
-            view = self.inner.snapshot()
+                view = self.inner.snapshot()
+            queue["native_state"] = view.report.state
             if not view.bundle:
                 return replace(view, queue=queue)
             state = STATES[phase]
-            active = not self.node.closing
+            active = not self.node.closing and (
+                self.demo or (self.control_enabled and self.inner.control_enabled)
+            )
             can_start = active and phase in ("paused", "failed") and view.can_start
             can_stop = active and phase in (
                 "queued",
@@ -98,6 +118,8 @@ class QueuedInstance:
             )
 
     def logs(self, view):
+        if view.queue["native_state"] in ("foreign", "unknown", "error"):
+            return []
         return self.inner.logs(view)
 
     def document(self, view):

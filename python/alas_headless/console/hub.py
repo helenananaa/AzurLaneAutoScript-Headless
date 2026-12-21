@@ -151,7 +151,7 @@ class Channel:
         check(view.bundle, "实例暂时不可用")
         return view
 
-    def settings(self, revision: str):
+    def settings(self, revision: str, *, describe_fields=False):
         with self._lock:
             view = self._verified(revision)
             document = self.instance.document(view)
@@ -159,7 +159,15 @@ class Channel:
                 "revision": revision,
                 "writable": view.can_edit,
                 "panels": [
-                    {"name": name, "title": title, "groups": document.groups(name)}
+                    {
+                        "name": name,
+                        "title": title,
+                        "groups": document.schema.get_task_config_schema(
+                            name, document.data, writable=not document.schema.warning
+                        )
+                        if describe_fields
+                        else document.groups(name),
+                    }
                     for name, title in document.panels()
                 ],
             }

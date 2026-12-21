@@ -25,8 +25,9 @@ TITLES = {
 class DemoInstance:
     control_enabled = False
 
-    def __init__(self, label, *, running):
+    def __init__(self, label, *, running, clock=datetime.now):
         self.label = label
+        self.clock = clock
         self.bundle = Bundle(
             Path(),
             Path(),
@@ -43,7 +44,7 @@ class DemoInstance:
         self.running = running
         self.unread = True
         self.log_count = 0
-        now = datetime.now()
+        now = self.clock()
         self.data = {
             name: {
                 "Scheduler": {
@@ -104,7 +105,7 @@ class DemoInstance:
         return Snapshot(
             self.label,
             report,
-            self.schema.schedule(self.data, report.current_task, datetime.now()),
+            self.schema.schedule(self.data, report.current_task, self.clock()),
             self.bundle,
             can_edit=not self.running,
             can_start=not self.running,
@@ -136,7 +137,7 @@ class DemoInstance:
             )
         messages.append(("INFO", self.label + " · " + view.report.detail))
         entries = []
-        now = datetime.now()
+        now = self.clock()
         for index, (level, message) in enumerate(messages):
             self.log_count += 1
             stamp = now - timedelta(seconds=(len(messages) - index - 1) * 4)

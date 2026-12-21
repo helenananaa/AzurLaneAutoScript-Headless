@@ -11,7 +11,6 @@ from .console.cli import instances_from_args
 from .console.files import ConsoleError
 from .console.hub import ConsoleHub
 from .console.service import ROOT
-from .webui import server
 
 
 def demo(clock):
@@ -38,6 +37,31 @@ def observe(args, stack):
     return instances_from_args(Reject, args)
 
 
+def read_settings(channel, *, describe_fields=False):
+    view = channel.state(-1)
+    if not view["backend"]:
+        return {"writable": False, "panels": [], "note": "运行包不可用"}, view
+    try:
+        doc = channel.settings(view["revision"], describe_fields=describe_fields)
+    except ConsoleError:
+        # A queue transition may invalidate the short-lived state cache between reads.
+        # Only retry the read when verification observed a newer revision. Never retry writes.
+        current = channel.state(-1)
+        if current["revision"] == view["revision"]:
+            raise
+        view = current
+        doc = channel.settings(view["revision"], describe_fields=describe_fields)
+    categories = {task: cat["title"] for cat in view["catalog"]["menu"].values() for task in cat["tasks"]}
+    for panel in doc["panels"]:
+        panel["category"] = categories.get(panel["name"], "其他设置")
+    doc["note"] = (
+        "只显示原生允许的可编辑字段，保存时复核运行包。"
+        if doc["writable"]
+        else "只读。托管实例须暂停后才能修改。"
+    )
+    return doc, view
+
+
 def console(channel, demo):
     def read():
         view = channel.state(-1)
@@ -56,32 +80,6 @@ def console(channel, demo):
             "sections": [{"title": "运行额度", "rows": view["budgets"]}] if view["budgets"] else [],
         }
 
-    def settings():
-        view = channel.state(-1)
-        if not view["backend"]:
-            return {"writable": False, "panels": [], "note": "运行包不可用"}
-        try:
-            doc = channel.settings(view["revision"])
-        except ConsoleError:
-            # A queue transition may invalidate the short-lived state cache between reads.
-            # Only retry the read when verification observed a newer revision. Never retry writes.
-            current = channel.state(-1)
-            if current["revision"] == view["revision"]:
-                raise
-            view = current
-            doc = channel.settings(view["revision"])
-        categories = {
-            task: cat["title"] for cat in view["catalog"]["menu"].values() for task in cat["tasks"]
-        }
-        for panel in doc["panels"]:
-            panel["category"] = categories.get(panel["name"], "其他设置")
-        doc["note"] = (
-            "只显示原生允许的可编辑字段，保存时复核运行包。"
-            if doc["writable"]
-            else "只读。托管实例须暂停后才能修改。"
-        )
-        return doc
-
     def observed():
         report = channel.instance.snapshot().report
         return report.state, report.detail
@@ -89,18 +87,23 @@ def console(channel, demo):
     return Console(
         "碧蓝航线 · 日用" if demo else channel.instance.label,
         read,
-        settings,
+        lambda: read_settings(channel)[0],
         lambda rev, changes: channel.execute(rev, "save", changes)["message"],
         lambda: channel.summary()["currentTask"] or "原生调度中",
         observed,
     )
 
 
-def bind(node, keys, views, demo, settings):
+def create_hub(node, keys, views, demo):
     if node is None:
-        hub = ConsoleHub(views)
-    else:
-        hub = ConsoleHub.from_agents([AgentEndpoint(node, demo=demo, names=keys)], demo=demo)
+        return ConsoleHub(views)
+    return ConsoleHub.from_agents([AgentEndpoint(node, demo=demo, names=keys)], demo=demo)
+
+
+def bind(node, keys, views, demo, settings):
+    from .webui import server
+
+    hub = create_hub(node, keys, views, demo)
     return Group({k: console(ch, demo) for k, ch in zip(keys, hub.channels, strict=True)}, hub, server)
 
 

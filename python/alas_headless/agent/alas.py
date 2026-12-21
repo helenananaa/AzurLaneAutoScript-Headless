@@ -109,14 +109,17 @@ class AlasDriver:
     def own(self):
         return lease(self.bundle.directory / ".agent-owner")
 
-    def _current(self):
-        bundle, data = Bundle.load(self.bundle.directory)
+    def check_binding(self, bundle):
         check(
             bundle.revision[:128] == self.bundle.revision[:128]
             and bundle.config_path == self.bundle.config_path
             and bundle.runtime_path == self.bundle.runtime_path,
             "运行包绑定已改变，请重新核对",
         )
+
+    def _current(self):
+        bundle, data = Bundle.load(self.bundle.directory)
+        self.check_binding(bundle)
         return bundle, data
 
     def revision(self):
