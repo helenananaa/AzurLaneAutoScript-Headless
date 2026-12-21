@@ -14,6 +14,11 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .venv/
+
+# Offline installation for the native worker, separate from its ALAS environment.
+/python/autoscript_core/
+/python/autoscript_core-*.dist-info/
+/python/.lock
 venv/
 
 # Android and Gradle build state

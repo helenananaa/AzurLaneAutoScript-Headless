@@ -25,6 +25,30 @@ source. It is distributed under `GPL-3.0-only`. This repository does not
 contain a complete ALAS checkout; users obtain ALAS from its upstream project
 and apply the pinned patch explicitly.
 
+## AzurPilot terminal UI
+
+- Upstream: <https://github.com/wess09/AzurPilot/tree/c8ddc0c6f06b55f054742f5deb782e45a4aec0ea/module/tui>
+- Copyright remains with the AzurPilot contributors. Upstream
+  [GPL v3 license](https://github.com/wess09/AzurPilot/blob/c8ddc0c6f06b55f054742f5deb782e45a4aec0ea/LICENSE)
+  is included here in [LICENSE](LICENSE).
+- Modified 2026-12-20. The files in `python/alas_headless/tui/widgets/`
+  adapt the corresponding `module/tui/widgets/` files. The TUI app adapts
+  `module/tui/app.py`, and `python/alas_headless/console/settings.py` adapts
+  schema and translation helpers from `module/tui/backend.py`. Changes include
+  compact layouts, explicit confirmation, read-only fields and the managed
+  ALAS bundle interface in place of AzurPilot's process manager and database.
+  No AzurPilot game runtime, account storage or game assets are bundled.
+
+## AzurPilot WebUI
+
+The [web frontend](webui/) includes selected React components, utilities, styles and
+adaptations of [wess09/AzurPilot frontend](https://github.com/wess09/AzurPilot/tree/c8ddc0c6f06b55f054742f5deb782e45a4aec0ea/frontend)
+at the same revision as the terminal UI. Copyright remains with its contributors.
+The upstream GNU GPL v3 text is included in [LICENSE](LICENSE). See the
+[source inventory](webui/UPSTREAM.md) for file-level provenance and changes
+made on 2026-12-20. The original game assets and account-management code
+are excluded. Third-party npm dependencies remain subject to their own licenses.
+
 ## ANGLE
 
 - Upstream: <https://chromium.googlesource.com/angle/angle>

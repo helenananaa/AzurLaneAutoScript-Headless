@@ -1,5 +1,53 @@
 # Validation status
 
+## December 2026 field notes
+
+### Local queue and shared workspace
+
+On December 21 the ALAS adapter passed the [SDK 2.0.0 contract](autoscript-host-v2.zh-CN.md#独立离线验收).
+The pinned ALAS template exposed 50 scheduled tasks, 60 configuration panels,
+861 visible fields and 19 editable fields. These figures describe the form
+that the host can render. The [support matrix](alas-config-support-matrix.md)
+tracks live game behavior separately.
+
+The [ALAS plugin suite](../tests/test_core_plugin_v2.py) passed 16 tests on
+AutoScriptCore `3078780`. The managed HTTP confirmation test requires the
+later host extension. All 17 tests passed on `3aa792a` and `4c7c7fb`, including resuming
+and pausing a simulated profile, rejecting a ticket for another profile and
+rejecting a second use of the same ticket. All runs used simulated drivers.
+The [queue tests](../tests/test_agent_queue.py)
+also cover a simulated day with ten profiles and 23 node reopens.
+
+### Live runs on Windows / WSL2 Redroid
+
+**December 18, CN 9.8.3.** Three sessions produced 83 native calls, 79 of
+which returned successfully. Excluding restarts and idle trips to the main
+screen leaves 44 successful daily calls out of 47, covering 11 task types.
+A successful check can find nothing due. In the last session the scheduler
+exited about five seconds after the cutoff and the container stopped with
+user data intact. See the [daily run notes](local-runtime-entry.zh-CN.md#2026-12-18-日常验证).
+
+The December integration brings the CN and EN adapters together with the
+287-member ALAS patch series. The following reports describe the original
+live sessions. Integration checks use offline data and simulated devices.
+
+- **December 20, EN.** Four commission rewards were collected and dispatches
+  returned to 4/4. Two six-hour research projects entered the queue. Three
+  Hard 12-2 sorties across three sessions took the daily counter from 3/3 to
+  0/3. Operation Siren exploration resumed after a cold start. The complete
+  daily schedule still needs a continuous run. See the [EN daily reports](en-daily-20261220.zh-CN.md),
+  [Tactical Academy and storage checks](en-capacity-tactical-20261220.zh-CN.md)
+  and [Operation Siren results](en-opsi-20261220.zh-CN.md).
+- **December 21, CN.** After an interruption, ALAS reopened the same research
+  project, finished the eight remaining equipment dismantles and confirmed
+  the project was queued. Other sessions covered Operation Siren missions,
+  three Hard 12-4 clears and META assists. A sample-selection error spent
+  150 extra vouchers on three attack samples. Two evening sessions lacked
+  final receipts. The final short session stopped at 22:30:03 and its saved
+  configuration matched the terminal receipt. The [CN field report](managed-opsi-20261221.zh-CN.md)
+  covers the 24-task schedule, including 13 Operation Siren tasks, and the
+  separate Hard Arbiter and daemon trials.
+
 ## 2026-10-23 — mainline integration
 
 The shared ALAS adapter, local Redroid and KVM work, and Mac/HVF backend are

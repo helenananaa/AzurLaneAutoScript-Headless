@@ -1,8 +1,12 @@
 # 本机运行入口
 
-本机入口更新于 2026-12-21。下列任务资格记录仍按各自历史日期解释。主仓库已经整合公共 ALAS 适配、Windows/WSL Redroid、
-本地 KVM 与 Mac/HVF 的已有实现。各平台的实机资格仍分别记录；本页操作对象是
-已验证的本机 Redroid `gameplay` 实例，不创建新 userdata，也不安装或重建镜像。
+这里记录 Windows / WSL2 Redroid 国服实例的运行方式和实测结果，更新于 2026-12-21。
+已有运行包可以直接看[日用入口](#日用入口)。接入公共工作台请看 [SDK v2 指南](autoscript-host-v2.zh-CN.md)。
+
+美服使用独立运行包、配置和设备锁。从 [Washington 登录验证](en-restart-20261220.zh-CN.md)开始，
+按需查看[日常配置](en-daily-20261220.zh-CN.md)、[委托与困难图](en-commission-research-guild-hard-20261220.zh-CN.md)、
+[战术学院与容量恢复](en-capacity-tactical-20261220.zh-CN.md)和[大型作战](en-opsi-20261220.zh-CN.md)。
+带独立购买或拆解额度的配置使用各自的专用入口，公共控制台沿用原有日用权限。
 
 ## 2026-12-21 日用接续
 

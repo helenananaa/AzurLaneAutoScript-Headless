@@ -10,11 +10,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: helenananaa/AutoScriptCore
+          ref: 4764d715ea7c6b9477c1c26c55e13f2fe94009a2
+          path: .ci-core
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - name: Install Python dependencies
-        run: python -m pip install --disable-pip-version-check -r .github/requirements/android-image-foundation.txt
+        run: |
+          python -m pip install --disable-pip-version-check -r .github/requirements/android-image-foundation.txt
+          uv build --wheel --offline --out-dir .ci-wheels .ci-core
+          python -m pip install --require-hashes --find-links .ci-wheels -r requirements-core.txt
       - name: Compile Python entrypoints
         run: python -m compileall -q python scripts/python
       - name: Parse Redroid build entrypoint
@@ -39,7 +48,7 @@ jobs:
           test "$(git -C "$upstream_root" rev-parse HEAD)" = "$upstream_commit"
       - name: Run portable repository tests
         env:
-          PYTHONPATH: python
+          PYTHONPATH: python:.ci-core
         run: >-
           python -m pytest -q tests
           --ignore=tests/test_alas_event_task_live_validation.py
@@ -55,11 +64,20 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: helenananaa/AutoScriptCore
+          ref: 4764d715ea7c6b9477c1c26c55e13f2fe94009a2
+          path: .ci-core
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - name: Install Python dependencies
-        run: python -m pip install --disable-pip-version-check -r .github/requirements/android-image-foundation.txt
+        run: |
+          python -m pip install --disable-pip-version-check -r .github/requirements/android-image-foundation.txt
+          uv build --wheel --offline --out-dir .ci-wheels .ci-core
+          python -m pip install --require-hashes --find-links .ci-wheels -r requirements-core.txt
       - name: Compile Python entrypoints
         run: python -m compileall -q python scripts/python
       - name: Materialize pinned ALAS test source
@@ -99,5 +117,5 @@ jobs:
           throw 'No installed clang++ could build the C++17 observer probe.'
       - name: Run full repository tests
         env:
-          PYTHONPATH: python
+          PYTHONPATH: python;.ci-core
         run: python -m pytest -q tests

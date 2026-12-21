@@ -1,6 +1,9 @@
 # Dependencies imported by alas_headless and the repository test suite.
 numpy==2.2.1
-psutil==7.1.0
+-r ../../requirements-tui.txt
+-r ../../requirements-webui.txt
+httpx==0.29.0
+uv==0.13.12
 pytest==7.4.4
 PyYAML==6.0.1
 
@@ -10,7 +13,7 @@ setuptools==75.1.0
 opencv-python-headless==5.0.0.93
 Pillow==12.3.0
 scipy==1.15.3
-rich==14.1.0
+rich==15.0.0
 pywebio==1.6.2
 cached-property==1.5.2
 imageio==2.33.1
