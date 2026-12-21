@@ -1,35 +1,56 @@
-# ALAS 接入 AutoScript Host SDK 2.0.0
+# 在 AutoScriptCore 中使用 ALAS
 
-[插件入口](../python/alas_headless/core_plugin_v2.py) 导出游戏 ID 为 `alas` 的 GamePlugin。宿主协议基线为 AutoScriptCore 的 `host-sdk-v2.0.0`（`3078780`）。启动公共宿主时加 `--sdk-v2 alas` 选择新入口，去掉该参数继续使用 v1。原生 WebUI、TUI 和单独运行的队列仍使用原入口。
+[ALAS 插件](../python/alas_headless/core_plugin_v2.py) 的游戏 ID 是 `alas`。AutoScriptCore 管理账号切换、运行名额和界面，ALAS 负责选任务、操作游戏、重试和保存进度。两边使用同一个本机队列。
 
-## 数据和权限
+## 打开工作台
 
-公共宿主管理设备、账号、容量、表单与组件。插件复用 ConsoleHub 和 QueuedInstance，按原生调度快照提供任务顺序。任务的 name 对应配置面板的 name，标题和分类取自安装目录的菜单与翻译。缺少某个任务的元数据时，该任务仍有只读调度面板。字段 editable 表示原生字段允许编辑，实际保存还需要实例 writable、当前版本和完整的原生校验。托管配置只允许暂停后保存。详见[原生日用编辑范围](operator-tui.zh-CN.md)。
+初次安装请按 [README](../README.md#先看演示) 准备相邻的两个仓库。环境就绪后，在 AutoScriptCore 目录运行 `.\AutoScript.cmd --demo --sdk-v2 alas --open`。在另一个窗口运行 `.\AutoScript-TUI.cmd` 就能用终端查看同一批实例。
 
-| 页面 | 数据来源和含义 |
+`--sdk-v2 alas` 只对本次启动生效。省略这个选项会使用 [v1 入口](../python/alas_headless/core_plugin.py)。独立 WebUI 和 TUI 仍可单独运行，v2 界面由公共宿主渲染。
+
+| 想了解什么 | 打开哪里 |
 | --- | --- |
-| budgets | 运行包中的本地截止时间、困难关卡、每任务动作上限和大世界限制。收据中最近一项已结束的调用如有 campaign.sortie 余额，则单独展示。 |
-| records | 同一配置最近一次调度的调用、未成功次数、清理和退出结果。最多保留最后 100 条记录，按时间倒序展示。没有可信时间的记录使用表格。 |
-| instance | 公开设备别名、原生状态、当前任务、托管阶段、槽位占用和节点策略。别名只用于本组展示，不作为控制依据。 |
+| 今天什么时候停、每个任务最多能出击几次 | **运行额度**（`budgets`）。运行包给出上限和大世界专项限制。最近一次任务结束时的出击余量来自该任务的执行记录。 |
+| 哪个任务失败了、容器清理完了吗 | **执行记录**（`records`）。统计覆盖当前或最近一次调度，列表保留最后 100 次调用，最新的排在前面。时间可靠时显示时间线，缺少时间时显示表格。 |
+| 哪个实例正在运行、什么时候让位 | **实例状态**（`instance`）。查看设备别名、当前任务、队列阶段、槽位占用、空闲让位阈值和提前唤醒时间。 |
 
-未收到可核对的收据时，统计标为 unavailable。空收据可以真实记录 0 次调用。进程身份未确认时，已有记录标为 stale。收据未提供通用石油、物资余额，这两项显示 unavailable。额度不代表消费量，也不授予交易权限。
+看到 `0` 表示有记录可查，值确实为零。`unavailable` 表示缺少可用数据，例如当前收据没有石油或物资余额。`stale` 表示暂时无法确认进程身份，页面保留上一次收据供排查。
 
-- 演示使用宿主时钟和模拟驱动。resume 和 pause 均禁用，排队由公共宿主的模拟接口处理。
-- 观测只提供读取，省略 save 与 control。
-- 托管的 resume 和 pause 使用各自的操作版本，经 channel.execute 映射到 start 和 stop。恢复只加入共享队列，暂停等待原生安全交接。驱动继续执行[原有资源锁、启动预检和异常恢复](operator-agent.zh-CN.md)。切换运行包绑定后需要重新核对并绑定。
-- SDK 2.0.0 只预留 Python 控制回调，没有公共 HTTP 控制接口。插件不挂载原生服务。公共组件渲染、操作确认入口和多游戏联调由宿主负责。
+## 修改日常配置
+
+1. 在托管节点中选中账号，申请暂停。等当前任务完成交接，确认实例进入暂停状态。
+2. 从任务分类进入设置面板。任务和面板用原生 `name` 关联，标题和说明来自已安装的 ALAS。缺少元数据的新任务仍能查看开关与到期时间。
+3. 核对变更并保存。每次可提交 1 至 32 项。字段的 `editable` 表示该项已开放，实例的 `writable` 表示当前可以写入。具体项目见[可编辑范围](operator-tui.zh-CN.md#可编辑范围)。
+4. 如果另一个窗口修改过配置，或队列状态发生变化，请刷新后核对差异。保存前 ALAS 会重新检查版本、运行包、字段权限和原生任务限制，整批通过后一次写入。
+
+## 谁可以控制队列
+
+| 模式 | 允许的操作 |
+| --- | --- |
+| 演示 | 通过宿主的模拟队列练习切换实例。插件的恢复和暂停按钮均禁用，配置变更只保存在内存里。 |
+| 观测 | 查看状态和设置。插件只注册读取回调。 |
+| 托管 | 在已经授权的节点上申请恢复或暂停。恢复会加入共享队列，暂停会等待原生任务交接。 |
+
+SDK 2.0.0 的冻结提交 `3078780` 定义了 Python 控制回调。AutoScriptCore 从 `9fe3e62` 起提供本机托管确认流程。使用 `--node` 和 `--run` 启动的宿主会在可操作的实例上标记 `queue_control`。宿主向 `GET /api/instance/{key}/control` 申请一次性确认，用户确认后通过 `POST /api/control` 提交。确认有效期为 90 秒，绑定实例、动作和队列状态。
+
+ALAS 分别把 `resume` 和 `pause` 映射到原生通道的 `start` 和 `stop`。操作版本与配置版本各自校验。设备和账号的归属锁、日用额度、启动预检及异常恢复仍由[托管驱动](operator-agent.zh-CN.md)执行。
 
 ## 独立离线验收
 
-在此工作树根目录用一次性 PowerShell 进程执行。公共脚本依据 AutoScript.python.local 选择共享解释器。下方第二组测试使用仓库锁定的原生模板和三份配置元数据，仅从本地 Git 对象读取，不导入原生客户端。若将上游只读仓库存放在别处，调整 ALAS_V2_UPSTREAM。
+在 Windows 上使用带 `-TestDependencies` 的宿主安装环境。以下示例假定 AutoScriptCore、AzurLaneAutoScript-Headless 和只读的 AzurLaneAutoScript-upstream-readonly 位于同一个父目录。上游仓库只用于读取[锁定提交](../integration/alas/upstream-lock.json)里的模板和配置元数据。
+
+在 ALAS 仓库根目录打开一次性 PowerShell 窗口。下面的命令使用本机 Codex 的隔离测试启动器。
 
 ```powershell
-pwsh -File D:\projects\AutoScriptCore\tools\test-plugin-v2.ps1 -Game alas -ClientRoot .
-$env:PYTHONPATH = 'python;D:\projects\AutoScriptCore'
+$python = (Resolve-Path ..\.venv\Scripts\python.exe).Path
+$core = (Resolve-Path ..\AutoScriptCore).Path
+pwsh -File "$core\tools\test-plugin-v2.ps1" -Game alas -ClientRoot . -Python $python
+
+$env:PYTHONPATH = "python;$core"
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
-$env:ALAS_V2_UPSTREAM = 'D:\projects\AzurLaneAutoScript-upstream-readonly'
-& ..\.venv\Scripts\python.exe "$HOME\.codex\run-pytest.py" -q -p no:cacheprovider -ra tests/test_core_plugin_v2.py
+$env:ALAS_V2_UPSTREAM = (Resolve-Path ..\AzurLaneAutoScript-upstream-readonly).Path
+& $python "$HOME\.codex\run-pytest.py" -q -p no:cacheprovider -ra tests/test_core_plugin_v2.py
 ```
 
-固定模板验收检查 50 个调度任务、60 个面板、861 个可见字段和 19 个允许编辑的字段。实际数量随原生配置和元数据变化。另有双实例单槽模拟、过期与跨实例版本拒绝、并发确认、收据缺失、脱敏、公共 HTTP 读写和 v1 回归。测试使用独立注册表与临时运行包，不验证实机账号、容器可用性或真实任务结果。
+[插件测试](../tests/test_core_plugin_v2.py)覆盖原生模板中的 50 个调度任务、60 个面板、861 个可见字段和 19 个可编辑项。模拟托管测试还会检查双实例单槽、并发确认、过期版本、跨实例操作、日志脱敏、配置保存与 v1 回归。冻结宿主会跳过新版专有的 HTTP 托管确认测试。[分版本结果](status.md#december-2026-field-notes)

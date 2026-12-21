@@ -1,28 +1,29 @@
 # 一台机器托管多个账号
 
-> **统一入口**　此分支使用 [AutoScriptCore 0.1.0](../requirements-core.txt)。先在同级 AutoScriptCore 工作树运行 `pwsh -File tools/setup-local.ps1`，安装固定版本并构建两个前端。运行该工作树的 `AutoScript.cmd` 与 `AutoScript-TUI.cmd` 可共用一个本机节点与 25570 端口。旧版独立入口继续可用。原生调度器仍使用自己的 Python，统一安装脚本会在 ALAS 工作树的 Python 模块目录单独放置已核验的公共库。
+想用统一工作台，请先按 [README](../README.md#先看演示) 安装 AutoScriptCore。公共 Web 和终端共用本机 25570 端口，托管确认流程见 [SDK v2 接入说明](autoscript-host-v2.zh-CN.md#谁可以控制队列)。下文介绍独立运行方式。
 
 目标是在同一台机器上为多个游戏实例分配有限的并发位置。把 `slots` 设为 1，两个账号可以轮流使用一个位置。设为 2，就允许两个独立实例同时运行。浏览器或连接到服务的终端断开后，主机上的服务继续管理队列。
 
-这版实现 P0 到 P3 的本机部分。Web 服务只监听主机回环地址。远程手机接入、跨主机账号互斥和生产 Linux 游戏执行器仍待实现。当前 ALAS 执行器使用 Windows 上已配置好的 WSL Redroid Project。排队器不能开通新的游戏任务或授权消费。
+当前执行器使用 Windows 上已配置好的 WSL Redroid 实例，Web 服务只监听本机回环地址。每个账号沿用自己的任务配置和消费权限。请把同一账号的托管入口留在一台主机上。
 
 ## 从演示开始
 
-在仓库根目录使用独立的控制台 Python 环境。已有 [Web 控制台](operator-webui.zh-CN.md) 和 [终端控制台](operator-tui.zh-CN.md) 环境可以直接复用。
+先在相邻的 AutoScriptCore 仓库生成[指定版本](../requirements-core.txt)的 wheel。已完成统一安装的用户可直接用父目录的 `.venv` 运行命令行演示。以下命令从 ALAS 仓库根目录执行，为独立 Web 和终端创建本地环境。
 
 ```powershell
 py -3.11 -m venv .venv
 $py = '.\.venv\Scripts\python.exe'
+& $py -m pip install --find-links ..\AutoScriptCore\dist -r requirements-core.txt
 & $py -m pip install -r requirements-webui.txt -r requirements-tui.txt
 npm ci --prefix webui
 npm run build --prefix webui
 ```
 
-**只看排队策略**可以直接运行下面两条命令。演示使用标准库、独立临时目录和加速时钟，无需安装游戏、连接 ADB 或构建前端。
+**只看排队策略**时，装好核心库就可以跳过前端构建。演示使用独立临时目录和加速时钟，无需游戏或 ADB。统一安装的用户请将 `$py` 设为 `'..\.venv\Scripts\python.exe'`。
 
 ```powershell
-python scripts/python/run_alas_agent.py --demo --slots 1
-python scripts/python/run_alas_agent.py --demo --slots 2 --seconds 600 --json
+& $py scripts/python/run_alas_agent.py --demo --slots 1
+& $py scripts/python/run_alas_agent.py --demo --slots 2 --seconds 600 --json
 ```
 
 A、B 模拟同一游戏的两个账号，C 模拟另一种游戏接入同一个节点。单槽下，A 在第 20 秒请求退出，第 22 秒交给 B。第 76 秒三个实例都在休眠，位置全部空闲。第 190 秒 A 开始预热，原生计划在第 200 秒到期。

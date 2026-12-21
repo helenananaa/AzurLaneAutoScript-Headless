@@ -6,18 +6,13 @@
 
 ## 安装与试用
 
-在仓库根目录使用单独的 Python 3.11 环境。终端需要 UTF-8 和中文等宽字体，推荐 100×30，80×24 可用。不要把终端依赖装进运行游戏的 Python 环境，两边对 Rich 的版本要求不同。
+已安装[统一工作台](../README.md#先看演示)时，可直接在本仓库运行 `..\.venv\Scripts\python.exe scripts/python/run_alas_tui.py --demo`。独立安装时，先在相邻的 AutoScriptCore 仓库运行 `uv build --wheel --out-dir dist`，再回到本仓库根目录。终端和游戏对 Rich 的版本要求不同，请分别使用独立环境。推荐 UTF-8、中文等宽字体和 100×30 的终端窗口。
 
 ```powershell
 py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --find-links ..\AutoScriptCore\dist -r requirements-core.txt
 .\.venv\Scripts\python.exe -m pip install -r requirements-tui.txt
 .\.venv\Scripts\python.exe scripts/python/run_alas_tui.py --demo
-```
-
-已有 uv 的机器也可以从仓库根目录运行以下命令。
-
-```sh
-uv run --python 3.11 --with-requirements requirements-tui.txt python scripts/python/run_alas_tui.py --demo
 ```
 
 演示提供两个内存实例。按 `2` 切到已停止的实例，选中困难图，按回车进入配置，按 Tab 切到开关，按空格修改，再按 Ctrl+S 核对差异。退出后所有演示变更都会丢弃。演示不会连接游戏。

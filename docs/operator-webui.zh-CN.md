@@ -6,11 +6,12 @@
 
 ## 快速试用
 
-从仓库根目录运行。建议使用独立的 Python 3.11 环境和 Node.js 24（至少 22.12）。已有 TUI 的独立环境可以直接安装 Web 依赖。不要安装到运行游戏的 Python 中。
+使用[统一工作台](../README.md#先看演示)可以直接查看 ALAS。以下是独立 WebUI 的安装方法，需要 Python 3.11 和 Node.js 22.12 以上。先在相邻的 AutoScriptCore 目录运行 `uv build --wheel --out-dir dist`，再回到本仓库根目录。控制台与游戏运行器各用一套 Python 环境。
 
 ```powershell
 py -3.11 -m venv .venv
 $python = '.\.venv\Scripts\python.exe'
+& $python -m pip install --find-links ..\AutoScriptCore\dist -r requirements-core.txt
 & $python -m pip install -r requirements-webui.txt -r requirements-tui.txt
 npm ci --prefix webui
 npm run build --prefix webui
