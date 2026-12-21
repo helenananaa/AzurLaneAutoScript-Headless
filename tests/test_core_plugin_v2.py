@@ -462,3 +462,32 @@ def test_shared_http_settings_and_no_native_mount(managed):
         assert client.post("/api/settings", json=patch).status_code == 409
         assert fields(client.get(path).json())["Hard.Scheduler.Enable"]["value"] is False
         assert node.used == 0
+
+
+@windows
+def test_host_managed_queue_confirmation(managed):
+    """Optional host extension added after the SDK 2.0.0 freeze."""
+    controls = pytest.importorskip("autoscript_host.control", reason="host lacks managed confirmations")
+    from autoscript_host.server import create_app
+    from fastapi.testclient import TestClient
+
+    node, host = managed
+    host.controls = controls.ManagedControls(host, [])
+    with TestClient(
+        create_app(host, 25570, api_only=True),
+        base_url="http://127.0.0.1:25570",
+        headers={"x-alas-client": "1"},
+    ) as client:
+        overview = client.get("/api/overview").json()
+        assert all(row["queue_control"] for row in overview["profiles"])
+        client.headers["x-alas-session"] = overview["session"]
+        for action, phase in (("resume", "queued"), ("pause", "paused")):
+            ticket = client.get("/api/instance/CN/control").json()
+            assert ticket["confirmation"] and ticket["action"] == action
+            request = {"id": "CN", "action": action, "revision": ticket["revision"], "confirmed": True}
+            assert client.post("/api/control", json={**request, "id": "EN"}).status_code == 409
+            assert client.post("/api/control", json={**request, "confirmed": False}).status_code == 422
+            assert client.post("/api/control", json=request).status_code == 200
+            assert client.post("/api/control", json=request).status_code == 409
+            assert node.records["CN"].phase == phase
+            assert node.records["EN"].phase == "paused" and node.used == 0
