@@ -1,0 +1,162 @@
+diff --git a/module/os/fleet.py b/module/os/fleet.py
+--- a/module/os/fleet.py
++++ b/module/os/fleet.py
+@@ -834,6 +834,7 @@
+                     semantic_session.click_operation_siren_relative_grid(
+                         click_target,
+                         prefer_adjacent_event=prefer_adjacent_event,
++                        fleet_relative=self.config.task.command == 'OpsiMonthBoss',
+                     )
+                 except SemanticGateClosed as exc:
+                     if 'relative target grid is absent' not in str(exc):
+@@ -842,6 +843,7 @@
+                     semantic_session.click_operation_siren_relative_grid(
+                         click_target,
+                         prefer_adjacent_event=prefer_adjacent_event,
++                        fleet_relative=self.config.task.command == 'OpsiMonthBoss',
+                     )
+                 moved = Timer(12, count=30).start()
+                 while 1:
+@@ -862,6 +864,9 @@
+                         logger.info(
+                             'Typed relative click did not move the fleet'
+                         )
++                        if self.config.task.command == 'OpsiMonthBoss':
++                            from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                            raise AlasSemanticActionDeferred('Arbiter approach did not change the radar')
+                         if selected[0] == 'question':
+                             # Selecting the event cell without walking locks
+                             # later OS movement until the fleet is clicked.
+@@ -1183,13 +1188,16 @@
+                         f'move by exact grid {tuple(step)}'
+                     )
+                     semantic_session.click_operation_siren_relative_grid(
+-                        tuple(int(value) for value in step)
++                        tuple(int(value) for value in step), fleet_relative=is_month
+                     )
+                     self.wait_until_walk_stable(
+                         confirm_timer=Timer(4, count=6),
+                         walk_out_of_step=False,
+                         drop=drop,
+                     )
++                    if is_month and list(semantic_session.operation_siren_radar_targets('boss')) == grids:
++                        from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                        raise AlasSemanticActionDeferred('Monthly boss did not move relative to the fleet')
+                     continue
+                 if target == (0, 0):
+                     logger.info(
+@@ -1335,6 +1343,67 @@
+                 else:
+                     logger.info('Fleet left boss, current fleet found')
+                     break
++
++    def semantic_prepare_month_boss(self):
++        """Approach a reviewed plate or buoy until the normal Arbiter is positively visible."""
++        from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++        session = self.device.semantic_adapter
++        previous = None
++        for _ in range(5):
++            for attempt in range(12):
++                try:
++                    route = session.operation_siren_month_boss_route()
++                except SemanticGateClosed as exc:
++                    if str(exc) not in ('normal Arbiter radar and map cells disagree',
++                                        'normal Arbiter fleet position is not stable',
++                                        'normal Arbiter marker has no matching model'):
++                        raise
++                else:
++                    if route.exit_portal is not None:
++                        return True
++                    if route.boss is not None:
++                        return False
++                    if route.switch not in (None, (0, 0)) or (route.buoy and route.switch is None):
++                        break
++                self.device.sleep(0.35)
++            else:
++                raise AlasSemanticActionDeferred('Arbiter target not yet proven in the selected room')
++            if route.switch is not None:
++                grid = route.switch
++            else:
++                # Original first question leg from the buoy. Do not walk
++                # toward an unobserved boss or treat an empty radar as victory.
++                grid = np.add(route.buoy, (1, -6))
++            grid = limit_walk(point_limit(grid, area=(-4, -2, 3, 2)))
++            step = tuple(int(value) for value in grid)
++            if step == (0, 0):
++                raise AlasSemanticActionDeferred('Monthly waypoint is already occupied without a boss')
++            logger.info(f'Approach monthly waypoint via {step}')
++            previous = session.click_operation_siren_month_waypoint(route, step, previous)
++            self.wait_until_walk_stable(confirm_timer=Timer(1.5, count=4), walk_out_of_step=False)
++        raise AlasSemanticActionDeferred('Monthly waypoint limit reached without a boss')
++
++    def semantic_month_boss_rewards(self):
++        """A phase reward can mount after the fleet has returned to the local map."""
++        session = self.device.semantic_adapter
++        closed = 0
++        exposed = 0
++        for _ in range(16):
++            self.device.sleep(0.4)
++            self.device.screenshot()
++            if session.operation_siren_reward_visible():
++                if closed >= 2 or not self.handle_map_get_items():
++                    raise SemanticGateClosed('Monthly battle reward is still covering the fleet')
++                closed += 1
++                exposed = 0
++                continue
++            if session.operation_siren_map_visible():
++                exposed += 1
++                if exposed >= (2 if closed else 5):
++                    return
++            else:
++                exposed = 0
++        raise SemanticGateClosed('Monthly battle did not return to an exposed local map')
+ 
+     def boss_clear(self, has_fleet_step=True, is_month=False):
+         """
+@@ -1441,14 +1510,16 @@
+                             )
+                         return bool(self.radar.select(is_enemy=True))
+ 
+-                    if in_semantic_boss_room and not month_boss_visible():
+-                        # Compass radar still lists a live Month Boss even when
+-                        # the model is off-screen.  An empty boss set after
+-                        # rewards means the previous fleet already killed it.
+-                        logger.info('BOSS clear')
+-                        self.map_exit()
+-                        return True
+-                    while not month_boss_visible():
++                    if in_semantic_boss_room:
++                        if semantic_session.operation_siren_month_boss_room_difficulty() == 'normal':
++                            if self.semantic_prepare_month_boss():
++                                logger.info('Confirmed the completed Arbiter exit portal')
++                                self.map_exit()
++                                return True
++                        if not month_boss_visible():
++                            from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                            raise AlasSemanticActionDeferred('A missing Arbiter marker is not a victory')
++                    while not in_semantic_boss_room and not month_boss_visible():
+                         self.relative_goto(has_fleet_step=True, is_question=True, relative_position=(1, -6), index=0)
+                         try:
+                             self.relative_goto(has_fleet_step=True, is_question=True, index=1)
+@@ -1461,6 +1532,8 @@
+ 
+                 # End
+                 if in_semantic_boss_room:
++                    if is_month:
++                        self.semantic_month_boss_rewards()
+                     if not self.appear(MAP_EXIT, offset=(20, 20)):
+                         # A failed fourth attempt is the one retained-room
+                         # transition that removes MAP_EXIT: the client has
+@@ -1485,6 +1558,12 @@
+                             and not any(self.semantic_current_fleet_unavailable())
+                         )
+                     )
++                    if not boss_remaining and is_month and (
++                            semantic_session.operation_siren_month_boss_room_difficulty() == 'normal'
++                    ):
++                        if semantic_session.operation_siren_month_boss_route().exit_portal is None:
++                            from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                            raise AlasSemanticActionDeferred('Monthly clear requires the normal Arbiter exit portal')
+                     if not boss_remaining:
+                         logger.info('BOSS clear')
+                         self.map_exit()

@@ -128,6 +128,7 @@ def validate(
     *,
     consume: bool,
     consume_oil: bool,
+    port_repair: bool = False,
 ) -> dict[str, Any]:
     seed_path = alas_root / "config" / f"{seed_config}.json"
     seed = _read(seed_path)
@@ -166,7 +167,7 @@ def validate(
         "consume_kind": "oil" if consume_oil else ("box" if consume else "none"),
         "budgets": {
             "operation_siren.action_point_use": int(consume or consume_oil),
-            "operation_siren.port_repair": int(consume or consume_oil),
+            "operation_siren.port_repair": int(port_repair or consume or consume_oil),
             "operation_siren.daemon_move": int(consume or consume_oil),
         },
         "typed_actions": [],
@@ -194,7 +195,7 @@ def validate(
                 "ALAS_SEMANTIC_DRIVER_REVISION": driver_revision,
                 "ALAS_SEMANTIC_ADB": "adb",
                 "ALAS_SEMANTIC_ADB_COMMAND_TIMEOUT_SECONDS": "30",
-                "ALAS_SEMANTIC_OBSERVER_MAX_AGE_MS": "60000",
+                "ALAS_SEMANTIC_OBSERVER_MAX_AGE_MS": "10000",
                 "ALAS_SEMANTIC_OPSI_ACTION_POINT_USE_BUDGET": str(
                     int(consume or consume_oil)
                 ),
@@ -202,7 +203,7 @@ def validate(
                     int(consume or consume_oil)
                 ),
                 "ALAS_SEMANTIC_OPSI_PORT_REPAIR_BUDGET": str(
-                    int(consume or consume_oil)
+                    result["budgets"]["operation_siren.port_repair"]
                 ),
             }
         )
@@ -373,6 +374,9 @@ def validate(
         finally:
             adapter.click_operation_siren_port_repair = original_repair
 
+        if port_repair and result["daemon_cases"]["repair"]["result"] != "port_repair":
+            raise SemanticGateClosed("Requested dock repair check did not return to port")
+
         instance.config.override(
             OpsiDaemon_RepairShip=False,
             OpsiDaemon_SelectEnemy=True,
@@ -442,6 +446,8 @@ def main() -> int:
     parser.add_argument("--driver-revision", required=True)
     parser.add_argument("--consume", action="store_true")
     parser.add_argument("--consume-oil", action="store_true")
+    parser.add_argument("--port-repair", action="store_true",
+                        help="Allow one port repair and require a completed dock check")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     result = validate(
@@ -450,6 +456,7 @@ def main() -> int:
         args.driver_revision,
         consume=args.consume,
         consume_oil=args.consume_oil,
+        port_repair=args.port_repair,
     )
     if args.output is not None:
         _write((ROOT / args.output).resolve(), result)

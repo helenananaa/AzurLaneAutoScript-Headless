@@ -312,7 +312,46 @@ class WslRedroidBackend(RedroidBackend):
         selected = self._json(self._command("wsl-project-config", argv + ("-Action", "Config")), "wsl-project-config-failed")
         if not isinstance(selected, dict) or any(selected.get(name) != getattr(self.config, name) for name in ("container_id", "serial", "userdata_path", "image_manifest_digest")):
             raise RuntimeIdentityMismatch("wsl-project-manager-target-mismatch")
+        if action == "Start" and not self._task_running():
+            self._clear_stale_transport()
         self._require_success(self._command(label, argv + ("-Action", action), timeout_seconds=240, mutating=True), "wsl-project-" + action.lower() + "-failed")
+
+    def _clear_stale_transport(self) -> None:
+        """Remove only an offline transport left by a stopped, verified Project.
+
+        ADB may keep the old TCP connection across a rapid container restart.
+        Repeating connect can then return the previous offline transport for
+        the entire boot timeout. Never reset the shared ADB server.
+        """
+        def target_rows():
+            result = self.executor.run(self._adb_server_spec(
+                "wsl-adb-devices", ("devices",), timeout_seconds=5.0))
+            output = self._require_success(result, "wsl-adb-devices-failed")
+            header, *lines = output.splitlines() or [""]
+            if header.strip() != "List of devices attached":
+                raise RuntimeIdentityMismatch("wsl-adb-devices-malformed")
+            return [row for line in lines if (row := line.split()) and row[0] == self.serial]
+
+        rows = target_rows()
+        if not rows:
+            return
+        if rows != [[self.serial, "offline"]] or self._task_running():
+            raise RuntimeIdentityMismatch("wsl-adb-transport-in-use")
+        result = self.executor.run(self._adb_server_spec(
+            "wsl-adb-disconnect-offline", ("disconnect", self.serial), timeout_seconds=5.0, mutating=True))
+        self._require_success(result, "wsl-adb-disconnect-failed")
+
+        # The server can acknowledge disconnect before removing its listing.
+        # Poll only the listing, never submit a second disconnect.
+        def removed():
+            current = target_rows()
+            if current == rows:
+                return None
+            if current or self._task_running():
+                raise RuntimeIdentityMismatch("wsl-adb-transport-in-use")
+            return {"detached": True}
+
+        self._wait_for(5, removed, "wsl-adb-offline-transport-remains")
 
     def _start_runtime(self, label: str) -> None:
         self._manager(label, "Start")

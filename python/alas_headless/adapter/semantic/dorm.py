@@ -267,6 +267,30 @@ class DormAdapterPorts:
                 time.sleep(0.25)
         return self._stable_dorm_feed_state()
 
+    def _settled_en_food_panel(self, first, index):
+        """Wait for a stationary EN food card before the first input of a batch."""
+        def signature(panel):
+            card = panel.items[index].button
+            return (panel.capacity, tuple((i.item_id, i.count, i.value) for i in panel.items),
+                    card.path, card.bounds, card.point)
+
+        previous = self._require_frame_observation_oracle().read_state().generation
+        expected = signature(first)
+        # On a populated EN dorm the first statistics sync can still be
+        # outstanding when all six cards are already visible. Re-read after
+        # that initial window, then require two matching positions.
+        for attempt in range(5):
+            time.sleep(3.0 if attempt == 0 else 0.35)
+            panel = self._fresh_dorm_feed_state()
+            generation = self._require_frame_observation_oracle().read_state().generation
+            current = signature(panel)
+            if generation <= previous or current[:2] != expected[:2] or not 0 <= first.food - panel.food <= 36:
+                raise SemanticGateClosed("EN dorm panel ownership or inventory changed before feeding")
+            if attempt and current == expected:
+                return panel
+            previous, expected = generation, current
+        raise SemanticGateClosed("EN dorm food card did not settle")
+
     def dorm_feed_food(self, item_index: int, count: int) -> Tuple[ActionReceipt, ...]:
         """Apply ALAS' chosen food/count through exact per-item Buttons."""
 
@@ -332,6 +356,9 @@ class DormAdapterPorts:
                         self.oracle.read_state().generation,
                     ) from exc
                 raise
+            if (not receipts and getattr(getattr(self.oracle, "fingerprint", None), "package", None)
+                    == "com.YoStarEN.AzurLane"):
+                before = self._settled_en_food_panel(before, item_index)
             item = before.items[item_index]
             if initial_count is None:
                 initial_count, initial_food, item_value = item.count, before.food, item.value

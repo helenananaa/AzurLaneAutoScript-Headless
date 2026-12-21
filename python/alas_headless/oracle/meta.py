@@ -14,7 +14,15 @@ from .contracts import (
     Point,
     TextState,
 )
-from .errors import SemanticGateClosed
+from .errors import SemanticGateClosed, SemanticTargetNotActionable
+
+
+class MetaSyncThresholdUnavailable(SemanticTargetNotActionable):
+    """The ready panel is coherent but its reward tier is not yet reviewed."""
+
+    def __init__(self, generation: int, threshold: int):
+        super().__init__("meta/character/progress", generation)
+        self.args = (f"META synchronization threshold {threshold} is not reviewed for this client",)
 
 
 class MetaOracle:
@@ -83,6 +91,25 @@ class MetaOracle:
                     generation=state.generation, point=target.point,
                     bounds=target.bounds, path=target.path)
         raise SemanticGateClosed('META skill-full prompt did not close after input')
+
+    def meta_beacon_precombat_return_visible(self) -> bool:
+        """Identify the fleet overlay restored on top of the current beacon."""
+        state = self.read_state()
+        if (not self._daily_precombat_visible(state)
+                or self._blocking_rules(state, 'daily/precombat/back')):
+            return False
+        for key in ('meta/current/detail/list', 'meta/current/help', 'meta/current/start',
+                    'daily/precombat/start', 'daily/precombat/back'):
+            targets = [b for b in self._matches(state, key)
+                       if b.active_in_hierarchy and b.active_and_enabled]
+            if len(targets) != 1:
+                return False
+            target = targets[0]
+            if (not target.interactable or target.raycast_top is not None
+                    or target.point is None or target.bounds is None
+                    or not target.bounds.contains(target.point)):
+                return False
+        return True
 
     def meta_character_menu_visible(self) -> bool:
         state = self.read_state()
@@ -239,6 +266,60 @@ class MetaOracle:
                     pass
             self._sleep(0.2)
         raise SemanticGateClosed('META synchronization claim did not reach its reward postcondition')
+
+    def meta_sync_progress_target(self):
+        """The unlock control is distinct from the post-unlock menu."""
+        root = 'UICamera/Canvas/UIMain/MetaCharacterUI(Clone)/HidePanel/PTPanel/'
+        state = self.read_state()
+        buttons = [b for b in state.buttons if b.active_in_hierarchy
+                   and b.active_and_enabled and b.path.startswith(root)]
+        syn = [b for b in buttons if b.path == root + 'SynBtn']
+        if not syn:
+            return None
+        ui = self.read_ui_state()
+        if (len(syn) != 1 or sum(b.path == root + 'PreviewBtn' for b in buttons) != 1
+                or any(b.path == root + 'ShowWayBtn' for b in buttons)
+                or state.generation != ui.generation or ui.image_truncated
+                or self._blocking_rules(state, 'meta/character/progress')):
+            raise SemanticGateClosed('META unlock controls are incomplete or ambiguous')
+        target = syn[0]
+        if (not target.interactable or target.raycast_top is not True or target.point is None
+                or target.bounds is None or not target.bounds.contains(target.point)):
+            raise SemanticGateClosed('META unlock is not actionable')
+        for name, sprite in (('SynBtn', 'ptpanel_btn_syn'), ('SynBtn/Tag', 'menu_tag'),
+                             ('PreviewBtn', 'ptpanel_btn_preview')):
+            images = [i for i in ui.images if i.path == root + name
+                      and i.active_in_hierarchy and i.active_and_enabled]
+            if (len(images) != 1 or images[0].truncated or images[0].sprite != sprite
+                    or images[0].bounds is None or (name == 'SynBtn' and (
+                        images[0].bounds != target.bounds or not images[0].raycast_target))):
+                raise SemanticGateClosed('META unlock graphic is not proven')
+        amounts = []
+        for suffix in ('Text', 'RedText'):
+            texts = [t for t in ui.texts if t.path == root + 'Progress/PT/PTProgress' + suffix
+                     and t.active_in_hierarchy and t.active_and_enabled]
+            if len(texts) != 1 or texts[0].truncated or texts[0].bounds is None:
+                raise SemanticGateClosed('META unlock progress is incomplete')
+            match = re.fullmatch(r'<color=#[0-9A-Fa-f]{8}>([0-9]{1,9})</color>/([1-9][0-9]{0,8})', texts[0].text)
+            if not match or int(match[1]) < int(match[2]):
+                raise SemanticGateClosed('META synchronization threshold not proven')
+            amounts.append((int(match[1]), int(match[2])))
+        if amounts[0] != amounts[1]:
+            raise SemanticGateClosed('META unlock progress is inconsistent')
+        threshold = amounts[0][1]
+        reviewed = {'com.bilibili.azurlane': {2000, 2500}, 'com.YoStarEN.AzurLane': {2000, 4500}}
+        if threshold not in reviewed.get(self.fingerprint.package, {2000}):
+            raise MetaSyncThresholdUnavailable(state.generation, threshold)
+        return state.generation, target
+
+    def click_meta_sync_progress(self) -> ActionReceipt:
+        ready = self.meta_sync_progress_target()
+        if ready is None or self._foreground_component() != self.fingerprint.component:
+            raise SemanticGateClosed('META unlock is unavailable')
+        generation, target = ready
+        self._tap(round(target.point.x), round(target.point.y))
+        return ActionReceipt(semantic_id='meta/character/progress', generation=generation,
+                             path=target.path, point=target.point, bounds=target.bounds)
 
     def meta_character_pending_sync(self) -> Tuple[int, int]:
         """Read the pre-unlock phase; other reward phases remain unqualified."""
@@ -793,9 +874,12 @@ class MetaOracle:
         daily_points, daily_capacity = fraction(exact("current/acc"), "daily progress")
         consume_text = exact("current/consume")
         remaining_text = exact("current/time")
+        day_pattern = (r"([0-9]+)\s+day\(s\)" if self.fingerprint.package == "com.YoStarEN.AzurLane"
+                       else r"([0-9]+)天")
+        days = re.fullmatch(day_pattern, remaining_text)
         if (
             re.fullmatch(r"[1-9][0-9]*", consume_text) is None
-            or re.fullmatch(r"[0-9]+天", remaining_text) is None
+            or days is None
         ):
             raise SemanticGateClosed("META schedule summary is malformed")
         return MetaEntranceState(
@@ -806,7 +890,7 @@ class MetaOracle:
             daily_points=daily_points,
             daily_capacity=daily_capacity,
             consume_points=int(consume_text),
-            remaining_days=int(remaining_text[:-1]),
+            remaining_days=int(days.group(1)),
         )
 
     def meta_page_visible(self) -> bool:
@@ -1300,6 +1384,27 @@ class MetaOracle:
             bounds=target.bounds,
             path=target.path,
         )
+
+    def en_meta_empty_assist_list(self) -> bool:
+        """Recognize the list only. Empty slots never supply a start target."""
+        if self.fingerprint.package != "com.YoStarEN.AzurLane":
+            return False
+        root = "UICamera/Canvas/UIMain/WorldBossUI(Clone)/pages/CurrentWorldBossChallengeUI(Clone)/"
+        state = self.read_state()
+        if self._matches(state, "meta/assist/start"):
+            return False
+        ui = self.read_ui_state()
+        if (not state.generation <= ui.generation <= state.generation + 2
+                or ui.skipped_count or ui.image_truncated):
+            return False
+        counts = [t for t in ui.texts if t.path == root + "point/Text"
+                  and t.active_in_hierarchy and t.active_and_enabled]
+        slots = root + "list_panel/mask/bg/container/"
+        empty = [i.path for i in ui.images if i.path.startswith(slots) and i.path.endswith("/empty")
+                 and i.active_in_hierarchy and i.active_and_enabled and not i.truncated and i.bounds]
+        return bool(len(counts) == 1 and counts[0].bounds and not counts[0].truncated
+                    and re.fullmatch("[0-3]/3", counts[0].text)
+                    and sorted(empty) == [slots + str(i) + "/empty" for i in range(1, 9)])
 
     def meta_assist_state(self) -> MetaAssistState:
         """Read the selected assist beacon and remaining daily attempts."""

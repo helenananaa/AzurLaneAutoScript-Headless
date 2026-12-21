@@ -895,7 +895,7 @@ class OpsiStateOracle:
         )
 
     def operation_siren_auto_search_info_count(self) -> int:
-        """Count the exact paired auto-search notifications on the OS map."""
+        """Supply the native info bar port for auto-search and dock repair."""
 
         state = self.read_ui_state()
         path = (
@@ -906,6 +906,11 @@ class OpsiStateOracle:
             "<color=white>当前所选舰队开始自律寻敌</color>",
             "<color=white>当前所选舰队视野内无可自律事件，无法继续自律寻敌</color>",
         }
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            reviewed = {
+                "<color=white>Auto Search has been enabled for this fleet.</color>",
+                "<color=white>Auto Search has been disabled because there are no more visible exploration targets.</color>",
+            }
         matches = tuple(
             item
             for item in state.texts
@@ -916,6 +921,20 @@ class OpsiStateOracle:
             and not item.truncated
             and item.bounds is not None
         )
+        # PortHandler checks this same info bar after opening repair-all.
+        # A healthy dock has no cost dialog. Never add this to a map pair.
+        if not matches and any(
+            item.path == path and item.text.strip() == "<color=white>没有舰船需要修理</color>"
+            and item.active_in_hierarchy and item.active_and_enabled
+            and not item.truncated and item.bounds is not None
+            for item in state.texts
+        ):
+            buttons = self.read_state()
+            owner = "os/port/dock/repair-all"
+            controls = [b for b in self._matches(buttons, owner)
+                        if b.active_in_hierarchy and b.active_and_enabled]
+            return int(buttons.generation == state.generation and len(controls) == 1
+                       and not self._blocking_rules(buttons, owner))
         # Repeated start toasts are not the paired no-event notification.
         # ALAS uses count >= 2 to end search, so count distinct reviewed
         # messages rather than pooled duplicate Unity tooltip instances.
@@ -989,6 +1008,14 @@ class OpsiStateOracle:
             path=target.path,
         )
 
+    @staticmethod
+    def _require_exposed_fleet_control(state, target):
+        if (target.path.startswith("LevelCamera/Canvas/LevelOrigin/")
+                or target.raycast_top is False
+                or any(b.active_in_hierarchy and "/AwardInfoUI(Clone)/" in b.path
+                       for b in state.buttons)):
+            raise SemanticGateClosed("operation siren fleet control is behind an overlay")
+
     def click_operation_siren_fleet_bar(self) -> ActionReceipt:
         """Open the exact fleet bar whose Unity button has no raycast-top bit."""
 
@@ -1044,6 +1071,7 @@ class OpsiStateOracle:
             # Use the exact Unity Button's own event point.  The stronghold layout
             # consumes the whole fleet_bar component even though the legacy CN
             # screenshot asset highlighted only its right-hand decoration.
+            self._require_exposed_fleet_control(state, target)
             point = target.point
             if self._foreground_component() != self.fingerprint.component:
                 raise SemanticGateClosed(
@@ -1104,6 +1132,7 @@ class OpsiStateOracle:
         if len(matches) != 1:
             raise SemanticGateClosed("operation siren fleet selector row changed")
         target = matches[0]
+        self._require_exposed_fleet_control(state, target)
         assert target.point is not None and target.bounds is not None
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("foreground changed before fleet selection")

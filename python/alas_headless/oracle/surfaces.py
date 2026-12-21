@@ -97,6 +97,9 @@ def observation_prompt_kind(oracle):
     if len(texts) != 1:
         return None
     text = texts[0]
+    if (text == "Return to the home screen?"
+            and getattr(getattr(oracle, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane"):
+        return "opsi-exit"
     if text == "保存当前编队并出击？":
         return "meta-sortie"
     if text.startswith("是否进入当前信标META的模拟战斗？"):

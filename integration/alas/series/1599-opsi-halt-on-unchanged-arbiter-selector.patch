@@ -1,0 +1,23 @@
+diff --git a/module/os/map_fleet_selector.py b/module/os/map_fleet_selector.py
+--- a/module/os/map_fleet_selector.py
++++ b/module/os/map_fleet_selector.py
+@@ -205,6 +205,9 @@
+                             raise SemanticGateClosed(
+                                 'Operation Siren fleet changed while opening selector'
+                             )
++                    if self.main.config.task.command == 'OpsiMonthBoss':
++                        from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                        raise AlasSemanticActionDeferred('Arbiter fleet selector did not open after one input')
+                     logger.warning(
+                         f'Fleet selector open click was swallowed, retry {attempt + 1}/3'
+                     )
+@@ -224,6 +227,9 @@
+                             logger.info(f'Ensure fleet to be {index}')
+                             return True
+                         break
++                if self.main.config.task.command == 'OpsiMonthBoss':
++                    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                    raise AlasSemanticActionDeferred('Arbiter fleet selection was not confirmed')
+                 logger.warning(
+                     f'Fleet {index} selection was not confirmed, retry {attempt + 1}/3'
+                 )

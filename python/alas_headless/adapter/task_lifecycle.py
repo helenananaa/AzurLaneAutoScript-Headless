@@ -16,7 +16,8 @@ from ..oracle.errors import (SemanticCommissionRowIncomplete, SemanticSnapshotSt
                              SemanticInputBlocked, SemanticTargetNotActionable,
                              SemanticNavigationPending,
                              SemanticGlobeSelectionMissed, SemanticGlobeDragPathUnavailable,
-                             SemanticStrongholdEntryLocked, SemanticGuildFormationUnavailable)
+                             SemanticStrongholdEntryLocked, SemanticHardStageUnavailable,
+                             SemanticGuildFormationUnavailable)
 
 
 _current_task = ContextVar('alas_semantic_task', default=None)
@@ -40,7 +41,8 @@ class TaskCapabilityUnavailable(RuntimeError):
                       AlasSemanticCommissionRewardUnproven))
                   else 'semantic input deferred' if isinstance(cause, (SemanticInputBlocked, SemanticTargetNotActionable))
                   else 'semantic observation not ready' if isinstance(cause, (SemanticCommissionRowIncomplete, SemanticSnapshotStale))
-                  else 'game prerequisite pending' if isinstance(cause, SemanticStrongholdEntryLocked)
+                  else 'game prerequisite pending' if isinstance(cause, (
+                      SemanticStrongholdEntryLocked, SemanticHardStageUnavailable))
                   else 'semantic capability unavailable')
         super().__init__(f"{reason} for {task}: {cause}")
 
@@ -127,7 +129,10 @@ def semantic_task_scope(session, task):
         outcome = 'observation-not-ready'
         failure = exc
         raise TaskCapabilityUnavailable(task, exc) from exc
-    except SemanticStrongholdEntryLocked as exc:
+    except (SemanticStrongholdEntryLocked, SemanticHardStageUnavailable) as exc:
+        if isinstance(exc, SemanticHardStageUnavailable) and task != "hard":
+            outcome, failure = "raised", exc
+            raise
         # The exact native lock was observed before entrance. Keep this game
         # prerequisite local; ALAS applies its existing failure interval.
         outcome = 'prerequisite-pending'

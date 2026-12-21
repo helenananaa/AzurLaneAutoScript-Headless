@@ -22,6 +22,7 @@ from .contracts import (
     UiState,
 )
 from .errors import SemanticGateClosed
+from . import en_inventory
 
 
 class EnhancementOracle:
@@ -82,6 +83,7 @@ class EnhancementOracle:
         label_path = (
             "OverlayCamera/Overlay/UIMain/blur_panel/adapt/top/capacity/label"
         )
+        capacity_label = self._dock_capacity_label()
         filter_path = (
             "OverlayCamera/Overlay/UIMain/blur_panel/adapt/top/index_button"
         )
@@ -103,7 +105,7 @@ class EnhancementOracle:
                 and item.active_in_hierarchy
                 and item.active_and_enabled
                 and not item.truncated
-                and item.text == "船坞容量:"
+                and item.text == capacity_label
             )
             filter_buttons = tuple(
                 item
@@ -150,6 +152,8 @@ class EnhancementOracle:
         option: str,
         label: str,
     ) -> ImageState:
+        if en_inventory.english(ui_state):
+            label = en_inventory.FILTER.get(label, label)
         root = (
             "OverlayCamera/Overlay/UIMain/CustomIndexUI(Clone)/index_panel/"
             "layout/container/indexsort_{0}/bg/{1}"
@@ -454,7 +458,7 @@ class EnhancementOracle:
             item
             for item in ui_state.texts
             if item.path == confirm_path + "/Image"
-            and item.text == "确 定"
+            and item.text == ("Confirm" if en_inventory.english(ui_state) else "确 定")
             and item.active_in_hierarchy
             and item.active_and_enabled
             and not item.truncated
@@ -983,7 +987,8 @@ class EnhancementOracle:
                         "blur_panel(Adapt)/blur_panel/main/bg/"
                         "add_ship_panel/title/Image"
                     )
-                    and item.text == "添 加 素 材"
+                    and (item.text.strip() == "Add Materials" if en_inventory.english(ui_state)
+                         else item.text == "添 加 素 材")
                     and item.active_in_hierarchy
                     and item.active_and_enabled
                     and not item.truncated
@@ -1218,7 +1223,9 @@ class EnhancementOracle:
         )
         rejection_text = (
             tips[0].text if len(tips) == 1 and not tips[0].truncated
-            and tips[0].text in ("该角色正在作战中！", "<color=white>该角色正在作战中！</color>")
+            and tips[0].text in (("She's currently in battle!", "<color=white>She's currently in battle!</color>")
+                                 if self.fingerprint.package == en_inventory.EN else
+                                 ("该角色正在作战中！", "<color=white>该角色正在作战中！</color>"))
             else None
         )
         # A complete source enumeration plus a closed card-child whitelist

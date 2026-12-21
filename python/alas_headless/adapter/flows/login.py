@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping
@@ -19,6 +20,40 @@ LOGIN_ENTRY_SEMANTIC_ID = "login/enter"
 LOGIN_INITIAL_TRANSITION_SECONDS = 20.0
 LOGIN_ACTION_TRANSITION_SECONDS = 60.0
 LOGIN_STALE_GRACE_SECONDS = 5.0
+_CN_SERVER = ContextVar("cn_login_server", default=None)
+_CN_SERVER_PATH = "UICamera/Canvas/UIMain/LoginUI2(Clone)/adapt/current_server/server_name"
+
+
+@contextmanager
+def require_cn_login_server(server: str):
+    """Scope a local server choice to this managed CN runner."""
+    if not isinstance(server, str) or not server or server != server.strip() or not server.isprintable():
+        raise ValueError("invalid CN login server")
+    token = _CN_SERVER.set(server)
+    try:
+        yield
+    finally:
+        _CN_SERVER.reset(token)
+
+
+def _cn_server_ready(reader):
+    expected = _CN_SERVER.get()
+    if expected is None:
+        return True
+    state, ui = reader.read_state(), reader.read_ui_state()
+    if (reader.fingerprint.package != "com.bilibili.azurlane"
+            or ui.generation != state.generation or ui.skipped_count or ui.snapshot["text_truncated"]):
+        raise SemanticGateClosed("CN login server frame is incomplete or incoherent")
+    labels = [t for t in ui.texts if t.path == _CN_SERVER_PATH and t.active_in_hierarchy and t.active_and_enabled]
+    if not labels:
+        # The SDK mounts LoginUI2 before the server selection is available.
+        return False
+    if len(labels) != 1 or labels[0].truncated or labels[0].bounds is None:
+        raise SemanticGateClosed("CN login server is ambiguous or unreadable")
+    name = labels[0].text.strip()
+    if name and name != expected:
+        raise SemanticGateClosed("CN login server mismatch")
+    return bool(name)
 
 LOGIN_OBSERVATION_TARGETS: Mapping[str, str] = MappingProxyType(
     {
@@ -260,7 +295,18 @@ class LoginFlow:
             and context.entry_receipt is not None
             and self._monotonic() <= context.passive_transition_until
         ):
-            return False
+            # The EN SDK and the subsequent server screen use the same root.
+            # Only a new, explicit server selection may end the first wait.
+            from ..en_restart import current_profile, SERVER_PATH
+            profile = current_profile.get()
+            if profile is None or not profile.events or profile.events[-1]["surface"] != "sdk":
+                return False
+            labels = [t for t in self._reader().read_ui_state().texts if t.path == SERVER_PATH]
+            if not labels:
+                return False
+            if (len(labels) != 1 or labels[0].truncated or not labels[0].active_in_hierarchy
+                    or not labels[0].active_and_enabled or labels[0].text.strip() != profile.server):
+                raise SemanticGateClosed("EN login server mismatch")
         target = LOGIN_OBSERVATION_TARGETS.get(resource)
         if target is None:
             raise UnknownObservationError()
@@ -270,11 +316,14 @@ class LoginFlow:
             # button is currently enabled. NewShipUI leaves the main root
             # mounted even before its dialogue is ready for GET_SHIP.
             reader = self._reader()
+            from ..en_restart import current_profile, home_ready
+            if current_profile.get() is not None:
+                return home_ready(reader, reader.read_state())
             return (reader.main_page_visible()
                     and not reader.enabled("overlay/bulletin/close")
                     and not reader.new_ship_reward_page_visible())
         if resource == "LOGIN_CHECK":
-            return self._entry_observer()
+            return self._entry_observer() and (_CN_SERVER.get() is None or _cn_server_ready(self._reader()))
         return self._reader().enabled(target)
 
     def observe_unknown(self) -> bool:
@@ -355,8 +404,11 @@ class LoginFlow:
             if semantic_id is None:
                 raise UnknownObservationError()
             self._package_gate()
+        reader = self._reader()
+        if semantic_id == LOGIN_ENTRY_SEMANTIC_ID and not _cn_server_ready(reader):
+            raise SemanticGateClosed("CN login server is not ready")
         self._last_action_intent = LoginActionIntent(resource, semantic_id)
-        receipt = self._reader().click(semantic_id)
+        receipt = reader.click(semantic_id)
         if context is not None and semantic_id in LOGIN_RECORDED_TRANSITION_TARGETS:
             if semantic_id == LOGIN_ENTRY_SEMANTIC_ID:
                 context.entry_receipt = receipt

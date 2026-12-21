@@ -1824,6 +1824,11 @@ class CampaignAdapterPorts(CampaignHealthAdapterPorts):
             # wallet and exact stage proof. Serial live reads can outlive that
             # lease on WSL even while the stage remains unchanged.
             reader = self._fresh_input_oracle()
+            if context.mode == "hard":
+                from ..en_restart import current_profile
+                if current_profile.get() is not None:
+                    from ..en_daily import verify_hard_clear
+                    verify_hard_clear(reader, campaign_stage_code)
             context.oil_before_sortie = reader.campaign_oil()
             receipt = self._dispatch_mutation(
                 "campaign.stage_entry",

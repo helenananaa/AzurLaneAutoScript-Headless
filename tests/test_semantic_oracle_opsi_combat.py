@@ -66,6 +66,23 @@ class OperationSirenSemanticOracleTests(OperationSirenSemanticOracleTestsSupport
         self.assertEqual(receipt.semantic_id, "os/map/fleet-selector/open")
         self.assertEqual(backend.taps, [(640, 360)])
 
+    def test_fleet_selection_rejects_a_reparented_bar_or_pending_boss_reward(self):
+        for reparented in (True, False):
+            with self.subTest(reparented=reparented):
+                root = "LevelCamera/Canvas/LevelOrigin/" if reparented else "OverlayCamera/Overlay/UIMain/"
+                path = root + "top/adapt/left_stage/other/fleet_bar"
+                buttons = [
+                    make_button("back_button", root + "top/adapt/top_stage/back_button"),
+                    make_button("fleet_bar", path, raycast_top=None),
+                ]
+                if not reparented:
+                    buttons.append(make_button("close", root + "AwardInfoUI(Clone)/items/close"))
+                backend = FakeBackend(buttons)
+                backend.ui = make_ui([], images=[make_image(path, "btn_switch", buttons[1]["adb_bounds"])])
+                with self.assertRaisesRegex(SemanticGateClosed, "behind an overlay"):
+                    make_oracle(backend).click_operation_siren_fleet_bar()
+                self.assertFalse(backend.taps)
+
     def test_fleet_bar_click_still_fails_closed_when_snapshots_never_settle(self):
         bar_path = (
             "root/OverlayCamera/Overlay/UIMain/top/adapt/left_stage/other/"

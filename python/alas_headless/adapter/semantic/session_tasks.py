@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from ...oracle.errors import SemanticInputBlocked
+from ...oracle.errors import SemanticInputBlocked, SemanticNavigationPending
 from typing import Any, Callable, List, Optional, Sequence, Tuple, Union
 from ...adapter import SemanticFrame, StaleFrameError
 from ...alas_enemy_priority_config_contract import AlasEnemyPriorityConfigSnapshot
@@ -445,6 +445,9 @@ class SessionTasksPorts:
 
     def research_detail_state(self) -> ResearchDetailState:
         return self.open().research_detail_state()
+
+    def research_equipment_remaining(self, code, series, total):
+        return self.open().research_equipment_remaining(code, series, total)
 
     def research_detail_available(self) -> bool:
         return self.open().research_detail_available()
@@ -1197,7 +1200,16 @@ class SessionTasksPorts:
                 and all(item.pid == pending_filter['pid'] for item in observed.items)):
             self._storage_equipment_filter_applied = pending_filter
             self._storage_equipment_filter_pending = None
-        return tuple(StorageEquipmentCandidate(item) for item in observed.items)
+        items = observed.items
+        if getattr(self, "package", None) == "com.YoStarEN.AzurLane":
+            from ..task_lifecycle import current_semantic_task
+            if current_semantic_task() != "storage_capacity" or observed.selected_count:
+                raise SemanticGateClosed("EN equipment needs an empty, owned recovery selection")
+            remaining = self.open()._action_ledger.remaining("storage.disassemble")
+            items = tuple(item for item in items if not item.selected and item.fully_visible
+                          and item.background_sprite == "bg1" and item.upgrade_level == 0
+                          and 0 < item.quantity <= remaining)
+        return tuple(StorageEquipmentCandidate(item) for item in items)
 
     def storage_box_candidate(self, rarity):
         """Replace only native ALAS' box-template observation boundary."""
@@ -1352,6 +1364,9 @@ class SessionTasksPorts:
 
     def confirm_commission_reward(self) -> CommissionRewardProof:
         return self.open().confirm_commission_reward()
+
+    def commission_reward_arrived_after_claim(self, minimum_generation: int) -> bool:
+        return self.open().commission_reward_arrived_after_claim(minimum_generation)
 
     def commission_start_allowed(self) -> bool:
         return self.open().commission_start_allowed()
@@ -1598,6 +1613,22 @@ class SessionTasksPorts:
                     pass
                 time.sleep(0.25)
             else:
+                # A submitted selection may leave the original four rivals
+                # visible. Do not click again or assume that a level was read.
+                # Only a fresh, unobstructed overview permits task-local delay.
+                self.refresh_frame()
+                reader = adapter._require_frame_observation_oracle()
+                state = reader.read_state()
+                if (receipt.semantic_id == target and state.generation > receipt.generation
+                        and type(before_inputs) is int and oracle.input_dispatch_count == before_inputs + 1
+                        and reader.exercise_page_visible()
+                        and not reader.daily_precombat_visible()
+                        and not any(b.active_in_hierarchy and '/RivalInfoUI(Clone)/' in b.path
+                                    for b in state.buttons)
+                        and not reader._blocking_rules(state, target)
+                        and tuple(reader.exercise_opponent_power(i) for i in range(1, 5)) == powers):
+                    raise SemanticNavigationPending(
+                        target, receipt, state.generation, "Exercise rival detail did not appear")
                 raise SemanticGateClosed("Exercise rival detail did not appear")
             if receipt.generation > reader.read_ui_state().generation:
                 raise SemanticGateClosed("Exercise rival detail predates its selection")

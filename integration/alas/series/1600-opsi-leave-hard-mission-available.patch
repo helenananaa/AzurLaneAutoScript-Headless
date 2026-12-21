@@ -1,0 +1,33 @@
+diff --git a/module/os/tasks/month_boss.py b/module/os/tasks/month_boss.py
+--- a/module/os/tasks/month_boss.py
++++ b/module/os/tasks/month_boss.py
+@@ -124,13 +124,14 @@
+         logger.hr("Month Boss repair", level=2)
+         self.fleet_repair(revert=False)
+         self.handle_fleet_resolve(revert=False)
+-        if is_normal and result and semantic_session is not None:
++        if result and semantic_session is not None:
+             self.os_mission_enter()
+             next_stage = semantic_session.operation_siren_month_boss_mission()
+             self.os_mission_quit()
+-            if next_stage != 'hard':
++            if next_stage != ('hard' if is_normal else None):
+                 from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+-                raise AlasSemanticActionDeferred('Normal Arbiter completion is not confirmed by the mission list')
++                difficulty = 'Normal' if is_normal else 'Hard'
++                raise AlasSemanticActionDeferred(f'{difficulty} Arbiter completion is not confirmed by the mission list')
+         if managed and not result:
+             self.config.task_delay(server_update=True)
+             self.config.task_stop()
+@@ -163,7 +164,10 @@
+                 self.config.task_stop()
+         else:
+             if result:
+-                logger.info('Monthly boss hard cleared, task stop')
++                if month_boss_config.mode == 'normal':
++                    logger.info('Normal Arbiter complete. Leave the hard mission available')
++                else:
++                    logger.info('Monthly boss hard cleared, task stop')
+                 next_reset = get_os_next_reset()
+                 self.config.task_delay(target=next_reset)
+                 self.config.task_stop()

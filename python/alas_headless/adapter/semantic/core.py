@@ -273,15 +273,22 @@ class CoreAdapterPorts:
             return self._observation_oracle_override
         return self._live_oracle
 
-    def reset_task_state(self) -> None:
-        """Discard task-owned contexts and proofs, retaining grants and runtime."""
-
-        self._prepared_input_oracle = None
-        self._storage_box_candidate = None
+    def _reset_storage_box(self, candidate=None) -> None:
+        """Keep the item and its receipts scoped to one box operation."""
+        self._storage_box_candidate = candidate
         self._storage_box_use_receipt = None
         self._storage_box_use_quantity = None
         self._storage_box_equipment_receipt = None
         self._storage_box_destroy_receipt = None
+
+    def reset_task_state(self) -> None:
+        """Discard task-owned contexts and proofs, retaining grants and runtime."""
+
+        self._prepared_input_oracle = None
+        self._reset_storage_box()
+        self._opsi_overview_accept_receipt = None
+        self._opsi_expected_missions = None
+        self._opsi_overview_remaining = 0
         self._mission_context: Optional[_MissionFlowContext] = None
         self._mail_context: Optional[_MailFlowContext] = None
         self._commission_context: Optional[_CommissionFlowContext] = None
@@ -371,6 +378,8 @@ class CoreAdapterPorts:
         self._meta_dossier_entry_receipt = None
         self._meta_reward_close_receipt = None
         self._operation_siren_reward_close_receipt = None
+        self._arbiter_awards = set()
+        self._arbiter_clear_confirmed = False
         self._meta_character_entry_receipt = None
         self._daily_entry_receipt = None
         self._daily_entry_transition_until = 0.0

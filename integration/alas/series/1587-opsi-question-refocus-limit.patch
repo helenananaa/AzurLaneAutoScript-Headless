@@ -1,0 +1,44 @@
+diff --git a/module/os/fleet.py b/module/os/fleet.py
+--- a/module/os/fleet.py
++++ b/module/os/fleet.py
+@@ -1000,6 +1000,9 @@
+         logger.hr('Question goto')
+         semantic_session = getattr(self.device, 'semantic_adapter', None)
+         if semantic_session is not None:
++            from alas_headless import SemanticGateClosed
++            refocused = False
++            last_question = None
+             while 1:
+                 grids = list(
+                     semantic_session.operation_siren_radar_targets('question')
+@@ -1015,19 +1018,28 @@
+                 if tuple(grid) == (0, 0):
+                     logger.info('Question mark is under current fleet')
+                     break
+-                from alas_headless import SemanticGateClosed
++                if last_question == tuple(grids[0]):
++                    raise SemanticGateClosed('Operation Siren question unchanged after walk')
+                 try:
+                     semantic_session.click_operation_siren_relative_grid(
+                         tuple(int(value) for value in grid),
+                         prefer_adjacent_event=True,
+                         fleet_relative=True,
+                     )
+-                except SemanticGateClosed:
++                except SemanticGateClosed as exc:
++                    if refocused or str(exc) not in (
++                        'operation siren camera center grid is absent or ambiguous',
++                        'operation siren relative target grid is absent or ambiguous',
++                    ):
++                        raise
+                     logger.info('Refocus fleet before typed question movement')
+                     if not self.fleet_reset_view():
+                         raise
++                    refocused = True
+                     self.wait_until_camera_stable()
+                     continue
++                refocused = False
++                last_question = tuple(grids[0])
+                 self.wait_until_walk_stable(
+                     confirm_timer=Timer(1.5, count=4),
+                     walk_out_of_step=False,

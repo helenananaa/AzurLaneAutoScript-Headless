@@ -721,11 +721,11 @@ def _daily_case(
         use_tuning_sample=use_tuning_sample,
     )
     events = config.events
-    host = SimpleNamespace(config=config)
+    host = SimpleNamespace(config=config, device=SimpleNamespace(semantic_adapter=None))
     host.tuning_sample_use = lambda: events.append("tuning_sample_use")
     host.os_mission_overview_accept = lambda: events.append("mission_accept") or True
     host.zone_init = lambda: events.append("zone_init")
-    host.os_finish_daily_mission = lambda: events.append("finish_daily")
+    host.os_finish_daily_mission = lambda: events.append("finish_daily") or 0
     host.is_in_opsi_explore = lambda: events.append("explore_probe") or False
     rejected = False
     try:

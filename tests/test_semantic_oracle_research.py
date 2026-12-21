@@ -1,6 +1,7 @@
 """Research regression cases for the oracle."""
 
 import unittest
+from dataclasses import replace
 from alas_headless.semantic_oracle import ResearchProjectStatus, SemanticGateClosed
 from tests.semantic_support.observer_fixtures import (
     FakeBackend,
@@ -17,6 +18,51 @@ from unittest import mock
 
 
 class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
+    def test_en_status_and_reset_are_exact_and_package_specific(self):
+        page = "UICamera/Canvas/UIMain/TechnologyUI(Clone)"
+        path = page + "/main/base_page/adapt/refresh_btn"
+        image = make_image(path, "refresh")
+        image["raycast_target"] = True
+        prompt = "OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/"
+        backend = FakeBackend([make_button("back", page + "/blur_panel/adapt/top/back"),
+                               make_button("refresh_btn", path)])
+        backend.ui = make_ui([make_text("Can be reset at midnight daily.", path + "/Text")],
+                             images=[image])
+        oracle = make_oracle(backend)
+        with self.assertRaises(SemanticGateClosed):
+            oracle.research_reset_available()
+        with self.assertRaises(SemanticGateClosed):
+            oracle._research_status_from_text("Complete")
+        for snapshot in (backend.snapshot, backend.buttons, backend.ui):
+            snapshot["package"] = "com.YoStarEN.AzurLane"
+        oracle.fingerprint = replace(oracle.fingerprint, package=backend.ui["package"])
+        self.assertTrue(oracle.research_reset_available())
+        self.assertEqual(oracle._research_status_from_text("<color=#4B7BC6FF>Details</color>"),
+                         ResearchProjectStatus.DETAIL)
+        self.assertEqual(oracle._research_status_from_text("Complete"), ResearchProjectStatus.FINISHED)
+        self.assertEqual(oracle._research_status_from_text("In Progress"), ResearchProjectStatus.RUNNING)
+        self.assertEqual(oracle._research_status_from_text("Queued"), ResearchProjectStatus.WAITING)
+        with self.assertRaises(SemanticGateClosed):
+            oracle._research_status_from_text("研究完成")
+        backend.buttons["buttons"].extend([
+            make_button("custom_button_%s(Clone)" % n, prompt + "button_container/custom_button_%s(Clone)" % n)
+            for n in (1, 2)])
+        backend.buttons["button_count"] = len(backend.buttons["buttons"])
+        state = oracle.read_state()
+        msg = "Would you like to update the Research Project list?"
+        for parts, expected in [((msg, "Cancel", "Confirm"), True), ((msg, "Confirm", "Cancel"), False),
+                                ((msg + " 100", "Cancel", "Confirm"), False)]:
+            with mock.patch.object(oracle, "_msgbox_prompt_parts", return_value=parts):
+                self.assertIs(oracle._research_reset_prompt_matches(state), expected)
+                self.assertFalse(oracle._research_queue_prompt_matches(state))
+        queue = ("Do you want to add this research to your queue? All research in your queue "
+                 "will be completed automatically in order. You cannot unqueue research.")
+        for content in (queue, queue.split("?")[0] + "?", queue + " Cost: 5"):
+            with mock.patch.object(oracle, "_msgbox_prompt_parts", return_value=(content, "Cancel", "Confirm")):
+                self.assertIs(oracle._research_queue_prompt_matches(state), content == queue)
+                self.assertFalse(oracle._research_reset_prompt_matches(state))
+        self.assertFalse(backend.taps)
+
     def test_refresh_needs_the_paired_topmost_button_on_the_input_frame(self):
         page = "UICamera/Canvas/UIMain/TechnologyUI(Clone)"
         for layout in ("", "adapt/"):
@@ -178,6 +224,16 @@ class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
 
         backend.ui["texts"][0]["text"] = "开启该科研项目需要消耗 :鱼雷部件T1x20"
         self.assertEqual(oracle.research_start_prompt_cost(), ("17021", 20))
+
+        backend.ui["texts"][0]["text"] = "开启该科研项目需要消耗 :伯鲁克科技箱T3x15"
+        self.assertEqual(oracle.research_start_prompt_costs(), (("30003", 15),))
+        for body in ("伯鲁克科技箱T4x15", "伯鲁克科技箱T3x15、钻石x1",
+                     "伯鲁克科技箱T3x15、伯鲁克科技箱T3x15", "伯鲁克科技箱T3x0"):
+            backend.ui["texts"][0]["text"] = "开启该科研项目需要消耗 :" + body
+            self.assertIsNone(oracle.research_start_prompt_costs())
+            with self.assertRaises(SemanticGateClosed):
+                oracle.click("research/start/confirm")
+        self.assertEqual(len(backend.taps), 1)
 
         backend.ui["texts"][0]["text"] = "开启该科研项目需要消耗 :钻石x1500"
         self.assertIsNone(oracle.research_start_prompt_cost())

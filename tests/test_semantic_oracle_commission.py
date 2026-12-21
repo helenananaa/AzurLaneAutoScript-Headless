@@ -1,6 +1,7 @@
 """Commission regression cases for the oracle."""
 
 import unittest
+from dataclasses import replace
 from unittest.mock import Mock
 from alas_headless.semantic_oracle import CommissionStatus, SemanticGateClosed
 from tests.semantic_support.observer_fixtures import (
@@ -450,6 +451,20 @@ class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
         self.assertEqual(proof.name, "高阶战术研发II")
         self.assertEqual(proof.after_duration_seconds, 7124)
         self.assertEqual(proof.after_status_sprite, "tag_ongoing")
+
+        backend.ui["texts"][-1]["text"] = "Cancel"
+        oracle = make_oracle(backend)
+        with self.assertRaises(SemanticGateClosed):
+            oracle.commission_start_transition(signature)
+        package = "com.YoStarEN.AzurLane"
+        for snapshot in (backend.snapshot, backend.buttons, backend.ui):
+            snapshot["package"] = package
+        oracle.fingerprint = replace(oracle.fingerprint, package=package)
+        self.assertEqual(oracle.commission_start_transition(signature), proof)
+        backend.ui["texts"][-1]["text"] = "Start"
+        with self.assertRaises(SemanticGateClosed):
+            oracle.commission_start_transition(signature)
+        self.assertFalse(backend.taps)
 
     def test_commission_start_accepts_nonzero_oil_cost(self):
         root = "root/Overlay/UIMain/blur_panel/"

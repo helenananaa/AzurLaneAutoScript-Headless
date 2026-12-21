@@ -616,9 +616,12 @@ class CombatOracle:
                     if t.path.endswith('Msgbox(Clone)/window/' + suffix)
                     and t.active_in_hierarchy and t.active_and_enabled
                     and not t.truncated and t.bounds is not None]
-        if texts('help_panel/list/help_tpl') != ['注意，自律战斗时可能出现以下情况']:
+        en = self.fingerprint.package == 'com.YoStarEN.AzurLane'
+        heading = ('Thefollowingmayoccurwhenusingautocombat:'
+                   if en else '注意，自律战斗时可能出现以下情况')
+        if texts('help_panel/list/help_tpl') != [heading]:
             return None
-        if texts('button_container/custom_button_1(Clone)/pic') != ['知道了']:
+        if texts('button_container/custom_button_1(Clone)/pic') != ['Gotit' if en else '知道了']:
             return None
         if not (self._daily_precombat_visible(state) or self._daily_combat_visible(state)
                 or self.campaign_precombat_visible(state)

@@ -89,7 +89,7 @@ def validate(
     _write(config_path, payload)
 
     result: dict[str, Any] = {
-        "schema": "alas-headless.operation-siren-explore-live-qualification/v1",
+        "schema": "alas-headless.operation-siren-explore-live-qualification/v2",
         "serial": serial,
         "package": package,
         "pid": int(pid),
@@ -177,7 +177,7 @@ def validate(
                     "requested": getattr(resolved, "zone_id", zone),
                     "name": str(resolved),
                     "stop_if_safe": bool(kwargs.get("stop_if_safe", False)),
-                    "entered_dangerous_zone": bool(returned),
+                    "zone_switched": bool(returned),
                     "elapsed_seconds": round(time.monotonic() - started, 3),
                 }
             )

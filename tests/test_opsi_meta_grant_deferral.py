@@ -65,6 +65,16 @@ def test_closed_port_ledger_stays_fatal(kind):
     backend.assert_not_called()
 
 
+def test_selected_opsi_daemon_defers_missing_grant_before_target_validation():
+    adapter, _, backend, invoke = port('daemon', {CAPS['daemon']: 0})
+    with pytest.raises(TaskCapabilityUnavailable) as caught:
+        with semantic_task_scope(session_for(adapter), 'opsi_daemon'):
+            invoke()
+    assert isinstance(caught.value.cause, AlasSemanticActionDeferred)
+    assert not adapter.operation_siren_combat_committed()
+    backend.assert_not_called()
+
+
 @pytest.mark.parametrize('kind', CAPS)
 def test_positive_port_dispatch_consumes_exactly_once(kind):
     cap = CAPS[kind]

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from typing import Optional, Tuple
 from .contracts import (
     ActionReceipt,
@@ -30,8 +32,41 @@ def _native_grid_projection_point(item):
     return point
 
 
+@dataclass(frozen=True)
+class MonthBossRoute:
+    generation: int
+    map_id: int
+    fleet: int
+    row: int
+    column: int
+    boss: Optional[Tuple[int, int]]
+    switch: Optional[Tuple[int, int]]
+    buoy: Optional[Tuple[int, int]]
+    exit_portal: Optional[Tuple[int, int]] = None
+    difficulty: str = "normal"
+
+
 class OpsiNavigationOracle:
     """Opsi navigation operations sharing the oracle frame and input boundary."""
+
+    def operation_siren_clear_port_transport(self) -> bool:
+        """A normal port transport control alone is not evidence of a stuck fog layer."""
+        if self.fingerprint.package != "com.bilibili.azurlane" or not self.enabled("os/port/enter"):
+            return False
+        state = self.read_state()
+        ui = self.read_ui_state()
+        if ui.generation != state.generation or ui.skipped_count or ui.image_truncated:
+            return False
+        transport = self._unique(state, "os/map/globe")
+        icons = [v for v in ui.images if v.path == transport.path
+                 and v.active_in_hierarchy and v.active_and_enabled]
+        if (len(icons) != 1 or icons[0].sprite != "btn_trans" or icons[0].truncated
+                or icons[0].color[3] != 1 or not icons[0].bounds):
+            return False
+        root = "LevelCamera/Canvas/UIMain/LevelGrid/DragLayer/plane/cells/fogs/fog/"
+        layers = [v for v in ui.images if v.path == root + "sairen_fog"
+                  and v.active_in_hierarchy and v.active_and_enabled]
+        return bool(layers) and all(not v.truncated and v.color[3] == 0 for v in layers)
 
     def operation_siren_radar_targets(
         self, target_kind: str
@@ -163,6 +198,101 @@ class OpsiNavigationOracle:
         # and index 1 for multi-waypoint rooms.
         return tuple(sorted(targets))
 
+    def operation_siren_month_boss_route(self, difficulty="normal") -> MonthBossRoute:
+        """Join Arbiter compass markers to map cells on the selected difficulty."""
+        state = self.read_state()
+        ui = self.read_ui_state()
+        if (difficulty not in ("normal", "hard") or self.fingerprint.package != "com.bilibili.azurlane"
+                or state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+                or ui.snapshot["text_truncated"] or not self.operation_siren_local_map_visible()
+                or self.operation_siren_map_overlay_present() or self.award_info_page_visible()
+                or self.operation_siren_month_boss_room_difficulty() != difficulty):
+            raise SemanticGateClosed("selected Arbiter map is not fully visible")
+        model = self._operation_siren_selected_fleet_model(ui)
+        if not model or (model.get("moving_known") is True and model.get("moving") is not False):
+            raise SemanticGateClosed("Arbiter fleet position is not stable")
+        row, column = model["row"], model["column"]
+        radar = "OverlayCamera/Overlay/UIMain/top/adapt/right_stage/compass_panel/ring/compass/range/"
+        cells = "LevelCamera/Canvas/UIMain/LevelGrid/DragLayer/plane/cells/"
+        root = re.compile(re.escape(cells) + r"cell_([0-9]+)_([0-9]+)/attachments/event_([0-9]+)/(.+)")
+        live_enemy = re.compile(re.escape(cells) + r"cell_([0-9]+)_([0-9]+)/attachments/"
+                                r"enemy_[0-9]+/live/char/shadow")
+        active = [i for i in ui.images if i.active_and_enabled and i.active_in_hierarchy]
+        markers = [i for i in active if i.path == radar + i.name and i.name.isdecimal()
+                   and i.sprite in ("boss", "guidepost")]
+        if (any(i.truncated or i.bounds is None for i in markers)
+                or len({i.name for i in markers}) != len(markers)):
+            raise SemanticGateClosed("Arbiter marker is ambiguous")
+        actors = {}
+        rings = {}
+        live = []
+        for image in active:
+            mounted = live_enemy.fullmatch(image.path)
+            if mounted:
+                if image.truncated or image.sprite != "shadow" or image.bounds is None:
+                    raise SemanticGateClosed("Arbiter live enemy is incomplete")
+                live.append((int(mounted[2]) - column, int(mounted[1]) - row))
+                continue
+            match = root.fullmatch(image.path)
+            if not match:
+                continue
+            y, x, event, role = match.groups()
+            ring = re.fullmatch(r"icon/model/chuansong01\(Clone\)/Xyz/Ring(0[12])/01", role)
+            if ring:
+                if image.truncated or image.sprite != "chuansong" + ring[1]:
+                    raise SemanticGateClosed("Arbiter exit ring is incomplete")
+                rings.setdefault((event, int(x), int(y)), []).append(ring[1])
+                continue
+            kind = {
+                ("icon/model/taban_jinzhi(Clone)/taban", "taban01"): "switch",
+                ("icon/model/fubiao3(Clone)", "fubiao3"): "buoy",
+                ("char/shadow", "shadow"): "boss",
+            }.get((role, image.sprite))
+            if kind is None:
+                continue
+            if image.truncated or event in actors:
+                raise SemanticGateClosed("Arbiter event is ambiguous")
+            actors[event] = (kind, (int(x) - column, int(y) - row))
+        for (event, x, y), parts in rings.items():
+            if sorted(parts) != ["01", "02"] or event in actors:
+                raise SemanticGateClosed("Arbiter exit is ambiguous")
+            actors[event] = ("exit", (x - column, y - row))
+        targets = {}
+        bosses = self.operation_siren_radar_targets("boss")
+        questions = self.operation_siren_radar_targets("question")
+        switches = self.operation_siren_radar_targets("switch")
+        # After the first defeat Unity replaces the event shadow with a live
+        # enemy. Its id belongs to a different namespace. Require one marker
+        # and one live model at the exact cell relative to the selected fleet.
+        if live and (len(live) != 1 or bosses != tuple(live) or any(v[0] == "boss" for v in actors.values())):
+            raise SemanticGateClosed("Arbiter live enemy and compass disagree")
+        for marker in markers:
+            action = actors.get(marker.name)
+            if action is None and marker.sprite == "boss" and live:
+                action = ("boss", live[0])
+            if action is None and marker.sprite == "boss" and len(bosses) == 1:
+                # The model is culled outside the local viewport and can be
+                # hidden under the defeated fleet. The compass still proves
+                # presence. The battle input port must prove its own event.
+                x, y = bosses[0]
+                if (x, y) == (0, 0) or not (-4 <= x <= 3 and -2 <= y <= 2):
+                    action = ("boss", (x, y))
+            if action is None:
+                raise SemanticGateClosed("Arbiter marker has no matching model")
+            kind, offset = action
+            if (kind in targets or (kind == "boss") != (marker.sprite == "boss")
+                    or offset not in (bosses if kind == "boss" else questions)
+                    or (kind == "switch" and switches != (offset,))):
+                raise SemanticGateClosed("Arbiter radar and map cells disagree")
+            targets[kind] = offset
+        if len(bosses) + len(questions) != len(targets):
+            raise SemanticGateClosed("Arbiter markers are incomplete")
+        if "exit" in targets and ("switch" in targets or "boss" in targets):
+            raise SemanticGateClosed("Arbiter exit conflicts with an active target")
+        return MonthBossRoute(state.generation, model["map_id"], model["fleet_index"], row, column,
+                              targets.get("boss"), targets.get("switch"), targets.get("buoy"),
+                              targets.get("exit"), difficulty)
+
     def operation_siren_nearest_daemon_target(
         self,
     ) -> Optional[OperationSirenDaemonTarget]:
@@ -172,15 +302,20 @@ class OpsiNavigationOracle:
         meowfficers, exclamation marks, questions, and archives.  Current
         semantic evidence has exact Unity sprite identities for enemies,
         resource boxes, exclamation marks, and questions. Any other direct
-        radar-object
-        sprite therefore closes the gate instead of being guessed.  Targets
-        farther than the original three-step radius also close the gate until
-        the EMP one-step condition has a typed observation.
+        radar-object sprite therefore closes the gate. Targets
+        outside the direct radius require a reviewed actor, fleet and status
+        panel. ALAS alone chooses the intermediate step.
         """
 
         if not self.operation_siren_local_map_visible():
             raise SemanticGateClosed("operation siren local-map identity is absent")
         state = self.read_ui_state()
+        page = self.read_state()
+        if (page.generation != state.generation or state.image_truncated or state.skipped_count
+                or state.snapshot["text_truncated"]
+                or any(rule.blocker_id != "operation-siren-map"
+                       for rule in self._blocking_rules(page, "ui/absence-probe"))):
+            raise SemanticGateClosed("operation siren daemon map is incomplete or obscured")
         radar_root = (
             "top/adapt/right_stage/compass_panel/ring/compass/range/"
         )
@@ -194,17 +329,17 @@ class OpsiNavigationOracle:
         }
         objects = []
         ports = set()
+        identities = {}
         for item in state.images:
             if not (
                 item.path.endswith(radar_root + item.name)
                 and event_name.fullmatch(item.name)
                 and item.active_in_hierarchy
                 and item.active_and_enabled
-                and not item.truncated
-                and item.bounds is not None
             ):
                 continue
-            assert item.bounds is not None
+            if item.truncated or item.bounds is None:
+                raise SemanticGateClosed("operation siren daemon radar object is incomplete")
             center_x = (item.bounds.left + item.bounds.right) / 2.0
             center_y = (item.bounds.top + item.bounds.bottom) / 2.0
             raw_x = (center_x - 1140.0) / 11.7
@@ -214,12 +349,16 @@ class OpsiNavigationOracle:
             if (
                 abs(raw_x - grid_x) > 0.35
                 or abs(raw_y - grid_y) > 0.35
-                or math.hypot(grid_x, grid_y) > 5.15
+                or max(abs(grid_x), abs(grid_y)) > 5
             ):
                 raise SemanticGateClosed(
                     "operation siren daemon radar target is not grid-aligned"
                 )
             position = (grid_x, grid_y)
+            # Unity also lists objects clipped by the compass mask. ALAS
+            # Radar.__init__ constructs only the disk of radius 5.15.
+            if math.hypot(*position) > 5.15:
+                continue
             # RadarGrid.predict() skips is_fleet before classifying pixels.
             # Unity can retain the consumed event's icon beneath the fleet;
             # it is not a zero-distance target for the original daemon.
@@ -235,6 +374,7 @@ class OpsiNavigationOracle:
                     + item.sprite
                 )
             objects.append((position, kind))
+            identities[position] = (item.path, item.sprite)
 
         # Mirror Radar.predict(): a white question directly beside a port is
         # the port glyph's edge, not an independent object.
@@ -257,10 +397,6 @@ class OpsiNavigationOracle:
                 "operation siren daemon radar targets are ambiguous"
             )
         if not objects:
-            if state.image_truncated:
-                raise SemanticGateClosed(
-                    "operation siren daemon radar absence is not observable"
-                )
             return None
 
         distance = min(abs(x) + abs(y) for (x, y), _ in objects)
@@ -274,43 +410,121 @@ class OpsiNavigationOracle:
                 "operation siren nearest daemon target is ambiguous"
             )
         source_position, target_kind = nearest[0]
-        # point_limit(camera_sight=(-4, -3, 3, 3)) from Radar.nearest_object.
-        relative_position = (
-            max(-4, min(3, source_position[0])),
-            max(-3, min(3, source_position[1])),
-        )
-        if math.hypot(*relative_position) > 3.0:
-            raise SemanticGateClosed(
-                "operation siren daemon move requires typed EMP step state"
-            )
+        model = self._operation_siren_selected_fleet_model(state)
+        origin = None
+        if model is not None:
+            if model.get("moving_known") is True and model.get("moving") is not False:
+                raise SemanticGateClosed("operation siren daemon fleet is moving")
+            origin = (model["map_id"], model["fleet_index"], model["row"], model["column"])
+        features = "OverlayCamera/Overlay/UIMain/top/adapt/top_stage/features/"
+        rows = [item for items in (page.buttons, state.images, state.texts) for item in items
+                if item.active_in_hierarchy and item.path.startswith(features)]
+        if any(item.path.startswith((features + "fleet_field/fleet_buffs/",
+                                     features + "status_field/move_limit")) for item in rows):
+            raise SemanticGateClosed("operation siren daemon fleet has an unreviewed movement status")
+        distant = math.hypot(*source_position) > 3.0
+        actor = None
+        if distant or (model and model["map_id"] == 1022 and target_kind == "enemy"):
+            # On this reviewed regular CN map the selected fleet's command
+            # skills and all three global adjustments are mounted together.
+            # Their absence cannot prove that movement is unrestricted.
+            if (not model or model["map_id"] != 1022 or model.get("damage_known") is not True
+                    or model.get("damage_level") != 0 or self.fingerprint.package != "com.bilibili.azurlane"
+                    or identities[source_position][1] != "battle"):
+                raise SemanticGateClosed("operation siren daemon move requires typed EMP step state")
+            self._daemon_regular_features(page, state, features)
+            actor = self._daemon_enemy_actor(state, origin, source_position)
         return OperationSirenDaemonTarget(
             generation=state.generation,
             target_kind=target_kind,
             source_position=source_position,
-            relative_position=relative_position,
+            relative_position=source_position,
+            pid=page.snapshot["pid"],
+            radar_identity=identities[source_position],
+            map_origin=origin,
+            approach_range=3 if distant else 0,
+            actor=actor,
         )
 
+    @staticmethod
+    def _daemon_regular_features(page, ui, root):
+        """Require complete WSMapTop fleet and global controls on the reviewed safe map."""
+        titles = [t for t in ui.texts if t.active_in_hierarchy and t.path.endswith("top_stage/title/name")]
+        if (len(titles) != 1 or titles[0].truncated or not titles[0].active_and_enabled
+                or titles[0].text != "NA海域西南B-安全海域"):
+            raise SemanticGateClosed("operation siren daemon approach map is not identified")
+        for items, suffix in ((page.buttons, ""), (ui.images, "/icon"), (ui.texts, "/floor")):
+            matches = [item for item in items if item.active_in_hierarchy and item.path.startswith(root)]
+            if any(not i.active_and_enabled or i.bounds is None or getattr(i, "truncated", False) for i in matches):
+                raise SemanticGateClosed("operation siren daemon status controls are incomplete")
+            paths = Counter(i.path[len(root):] for i in matches)
+            if paths != Counter({"status_field/global_buffs/buff" + suffix: 1,
+                                 "status_field/global_buffs/buff(Clone)" + suffix: 2,
+                                 "fleet_field/cmd_skills/buff" + suffix: 1,
+                                 "fleet_field/cmd_skills/buff(Clone)" + suffix: 1}):
+                raise SemanticGateClosed("operation siren daemon status layout changed")
+            if suffix == "/icon":
+                global_icons = [i.sprite for i in matches if i.path.startswith(root + "status_field/")]
+                if (any(not re.fullmatch(r"[0-9]+", i.sprite) for i in matches)
+                        or sorted(global_icons) != ["4010", "4020", "4030"]):
+                    raise SemanticGateClosed("operation siren daemon global effects changed")
+            if suffix == "/floor":
+                if any(not re.fullmatch(r"Lv\.[1-9][0-9]*" if i.path.startswith(root + "fleet_field/")
+                                        else r"[0-9]+", i.text) for i in matches):
+                    raise SemanticGateClosed("operation siren daemon status values are incomplete")
+
+    @staticmethod
+    def _daemon_enemy_actor(ui, origin, position):
+        _, _, row, column = origin
+        cell = "LevelCamera/Canvas/UIMain/LevelGrid/DragLayer/plane/cells/"
+        cell += f"cell_{row + position[1]}_{column + position[0]}/attachments/"
+        actors = [i for i in ui.images if i.active_in_hierarchy and i.path.startswith(cell)
+                  and re.fullmatch(r"enemy_[0-9]+/live/icon/pic", i.path[len(cell):])]
+        if (len(actors) != 1 or actors[0].truncated or not actors[0].active_and_enabled
+                or not actors[0].sprite or actors[0].bounds is None):
+            raise SemanticGateClosed("operation siren daemon radar has no unique enemy on the indicated cell")
+        return actors[0].path, actors[0].sprite
+
     def click_operation_siren_daemon_target(
-        self, expected: OperationSirenDaemonTarget
+        self, expected: OperationSirenDaemonTarget, *, step=None
     ) -> ActionReceipt:
         """Recheck one daemon target identity immediately before its click."""
 
         if not isinstance(expected, OperationSirenDaemonTarget):
             raise TypeError("operation siren daemon target is not typed")
         current = self.operation_siren_nearest_daemon_target()
-        if current is None or (
-            current.target_kind != expected.target_kind
-            or current.source_position != expected.source_position
-            or current.relative_position != expected.relative_position
-            or current.generation < expected.generation
-        ):
+        if (current is None or current.generation < expected.generation
+                or current != replace(expected, generation=current.generation)):
             raise SemanticGateClosed(
                 "operation siren daemon target changed before input"
             )
+        expected_path = None
+        if current.approach_range:
+            if (not isinstance(step, tuple) or len(step) != 2 or any(type(n) is not int for n in step)
+                    or tuple(sorted(map(abs, step))) not in ((0, 3), (2, 2))
+                    or any(s * d < 0 for s, d in zip(step, current.source_position))
+                    or math.hypot(*step) > current.approach_range
+                    or math.dist(step, current.source_position) >= math.hypot(*current.source_position)
+                    or not current.map_origin or not current.actor):
+                raise SemanticGateClosed("operation siren daemon approach does not advance toward the selected enemy")
+            _, _, row, column = current.map_origin
+            grid = f"{row + step[1]}_{column + step[0]}"
+            plane = "LevelCamera/Canvas/UIMain/LevelGrid/DragLayer/plane/"
+            if any(i.active_in_hierarchy and i.path.startswith(plane + f"cells/cell_{grid}/attachments/")
+                   for i in self.read_ui_state().images):
+                raise SemanticGateClosed("operation siren daemon approach cell is occupied")
+            expected_path = plane + f"quads/world_quad_{grid}/walk_quad"
+        elif step is not None:
+            raise SemanticGateClosed("operation siren daemon direct selection cannot change cells")
+        elif current.actor and current.map_origin:
+            _, _, row, column = current.map_origin
+            dx, dy = current.source_position
+            expected_path = ("LevelCamera/Canvas/UIMain/LevelGrid/DragLayer/plane/quads/"
+                             f"world_quad_{row + dy}_{column + dx}/walk_quad")
         # Match native convert_radar_to_local(), including an off-center
         # camera. A missing fleet origin cannot authorize a camera fallback.
         return self.click_operation_siren_relative_grid(
-            expected.relative_position, fleet_relative=True
+            step or expected.relative_position, fleet_relative=True, expected_path=expected_path
         )
 
     def operation_siren_obscure_exit_passage_position(
@@ -618,6 +832,7 @@ class OpsiNavigationOracle:
         prefer_adjacent_event: bool = False,
         expected_path: Optional[str] = None,
         fleet_relative: bool = False,
+        previous_question: Optional[ActionReceipt] = None,
     ) -> ActionReceipt:
         """Click a typed world grid in the caller's explicit reference frame."""
 
@@ -760,6 +975,13 @@ class OpsiNavigationOracle:
             )
         if expected_path is not None and click_path != expected_path:
             raise SemanticGateClosed('operation siren camera target changed before input')
+        if previous_question is not None and (
+            not isinstance(previous_question, ActionReceipt)
+            or not previous_question.semantic_id.startswith("os/map/grid/relative/")
+            or state.generation <= previous_question.generation
+            or click_path == previous_question.path
+        ):
+            raise SemanticGateClosed("Operation Siren question unchanged after walk")
         button_state = self.read_state()
         if (not state.generation <= button_state.generation <= state.generation + 2
                 or self._blocking_rules(button_state, 'os/map/guidepost/relative')):

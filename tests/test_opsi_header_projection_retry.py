@@ -15,6 +15,30 @@ def scene():
     return backend,make_oracle(backend)
 
 
+@pytest.mark.parametrize('case', ['clear', 'fog', 'truncated', 'other-icon', 'not-port'])
+def test_port_transport_requires_complete_transparent_siren_fog_to_skip_recovery(case):
+    from alas_headless import AlasSemanticAdapter
+    from tests.semantic_support.observer_fixtures import make_image
+    backend, oracle = scene()
+    dock = 'OverlayCamera/Overlay/UIMain/top/adapt/right_stage/btn_list/dock/'
+    for name in ('transport_button', 'port_button'):
+        if name == 'port_button' and case == 'not-port':
+            continue
+        backend.buttons['buttons'].append(make_button(name, dock + name, raycast_top=None))
+        backend.buttons['button_count'] += 1
+    fog = make_image('LevelCamera/Canvas/UIMain/LevelGrid/DragLayer/plane/cells/fogs/fog/sairen_fog',
+                     'miwu01_sairen')
+    fog['color']['alpha'] = 1.0 if case == 'fog' else 0.0
+    icon = make_image(dock + 'transport_button', 'unknown' if case == 'other-icon' else 'btn_trans')
+    backend.ui.update(images=[fog, icon], image_count=2, image_truncated=case == 'truncated')
+    assert oracle.operation_siren_clear_port_transport() == (case == 'clear')
+    if case == 'clear':
+        adapter = AlasSemanticAdapter(oracle, package_gate=lambda: None)
+        assert adapter.appear('MAP_GOTO_GLOBE')
+        assert not adapter.appear('MAP_GOTO_GLOBE_FOG')
+    assert not backend.taps
+
+
 @pytest.mark.parametrize('change',['move','disabled','missing','modal'])
 def test_header_settling_rechecks_current_button_before_any_input(change):
     backend,oracle=scene()

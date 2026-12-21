@@ -147,6 +147,11 @@ class DispatchObservationPorts:
                         or item.icon_sprite != candidate.icon_sprite
                         or item.quantity != candidate.quantity - self._storage_box_use_quantity):
                     raise SemanticGateClosed('storage box use inventory postcondition did not match')
+                # Native _storage_use_one_box exits after MATERIAL_CHECK and
+                # this final negative confirmation probe. A later project in
+                # the same Research invocation reopens a different viewport.
+                if name == 'EQUIP_CONFIRM_2':
+                    self._reset_storage_box()
             return name == 'MATERIAL_CHECK'
         return None
 

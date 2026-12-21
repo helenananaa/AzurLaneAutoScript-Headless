@@ -60,7 +60,9 @@ class ResearchOracle:
         if (len(labels) != 1 or len(icons) != 1 or icons[0].sprite != "refresh"
                 or labels[0].path != icons[0].path + "/Text"):
             raise SemanticGateClosed("research reset state is absent or ambiguous")
-        if labels[0].text.strip() != "每日0点后可刷新":
+        reset_label = ("Can be reset at midnight daily."
+                       if self.fingerprint.package == "com.YoStarEN.AzurLane" else "每日0点后可刷新")
+        if labels[0].text.strip() != reset_label:
             raise SemanticGateClosed("research reset ready state and input are not yet reviewed")
         matches = self._matches(state, "research/reset/enter")
         if len(matches) > 1 or ui.image_truncated:
@@ -79,6 +81,8 @@ class ResearchOracle:
         if len(choices) != 2 or not all(b.actionable for b in choices):
             return False
         parts = self._msgbox_prompt_parts(state)
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            return parts == ("Would you like to update the Research Project list?", "Cancel", "Confirm")
         return bool(parts and parts[0] in ("确定刷新科研项目吗?", "确定刷新科研项目吗？")
                     and parts[1:] == ("取消", "确定"))
 
@@ -235,8 +239,7 @@ class ResearchOracle:
             path=target.path,
         )
 
-    @staticmethod
-    def _research_status_from_text(value: str) -> ResearchProjectStatus:
+    def _research_status_from_text(self, value: str) -> ResearchProjectStatus:
         plain = re.sub(r"<[^>]*>", "", value).strip()
         statuses = {
             "查看详情": ResearchProjectStatus.DETAIL,
@@ -248,6 +251,13 @@ class ResearchOracle:
             "等待进行": ResearchProjectStatus.WAITING,
             "研究完成": ResearchProjectStatus.FINISHED,
         }
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            statuses = {
+                "Details": ResearchProjectStatus.DETAIL,
+                "Complete": ResearchProjectStatus.FINISHED,
+                "In Progress": ResearchProjectStatus.RUNNING,
+                "Queued": ResearchProjectStatus.WAITING,
+            }
         try:
             return statuses[plain]
         except KeyError as exc:
@@ -536,6 +546,48 @@ class ResearchOracle:
             raise SemanticGateClosed("research queue-add image is ambiguous")
         return len(images) == 1
 
+    def research_equipment_remaining(self, code: str, series: int, total: int) -> Optional[int]:
+        """Read one already accepted CN equipment requirement from a leased frame."""
+        if (self.fingerprint.package != "com.bilibili.azurlane" or not code.startswith("E-")
+                or type(series) is not int or type(total) is not int or total not in (0, 8, 15)):
+            return None
+        detail = self.research_detail_state()
+        if (detail.code != code or detail.series != series or not detail.is_running
+                or detail.can_start or detail.is_finished):
+            return None
+        if detail.can_queue:
+            return 0
+        # Not every E card requires dismantling. A locked E card with no
+        # native equipment requirement never authorizes a visit to Storage.
+        if not total:
+            return None
+        state = self.read_state()
+        ui = self.read_ui_state(check_foreground=False)
+        if ui.image_truncated or ui.generation != state.generation:
+            return None
+        panel = "TechnologyUI(Clone)/main/base_page/selecte_panel/"
+        buttons = panel + "technology_card/frame/btns/"
+        join = [b.name for b in state.buttons if b.active_in_hierarchy and b.active_and_enabled
+                and b.path.endswith((buttons + "join_btn", buttons + "lock_join_btn"))]
+        if join != ["lock_join_btn"]:
+            return None
+
+        def field(suffix):
+            values = [t for t in ui.texts if t.active_in_hierarchy and t.active_and_enabled
+                      and t.path.endswith(panel + "consume_panel/bg/task_panel/" + suffix)]
+            if len(values) != 1 or values[0].truncated or values[0].bounds is None:
+                return ""
+            return values[0].text.strip()
+
+        if field("label/Text") != "研发完成条件":
+            return None
+        match = re.fullmatch(r"分解([1-9][0-9]?)件装备[(](0|[1-9][0-9]?)/([1-9][0-9]?)[)]",
+                             field("slider/Text"))
+        if not match:
+            return None
+        expected, done, goal = map(int, match.groups())
+        return total - done if expected == goal == total and done < total else None
+
     def research_queue_add_visible(self) -> bool:
         """Observe Queue even when unmet requirements disable its action.
 
@@ -725,6 +777,11 @@ class ResearchOracle:
             return None
         item = r"(物资|心智魔方|(?:通用|主炮|鱼雷|防空炮|舰载机)部件T[1-4])x([1-9][0-9]*)"
         body = plain[prefix.end():]
+        # Observed as a sole cost on S8 E-164-MI. Bind to the exact item
+        # sprite, never to an arbitrary T3 box or an unparsed suffix.
+        pack = re.fullmatch(r"伯鲁克科技箱T3x([1-9][0-9]*)", body)
+        if pack:
+            return (("30003", int(pack.group(1))),)
         # Consume the whole prompt: never accept just the first recognized cost.
         if re.fullmatch(item + r"(?:[\s,，、]+" + item + r")*", body) is None:
             return None
@@ -771,6 +828,12 @@ class ResearchOracle:
         parts = self._msgbox_prompt_parts(state)
         if parts is None:
             return False
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            return parts == (
+                "Do you want to add this research to your queue? All research in your queue "
+                "will be completed automatically in order. You cannot unqueue research.",
+                "Cancel", "Confirm",
+            )
         plain, cancel, confirm = parts
         return bool(
             plain

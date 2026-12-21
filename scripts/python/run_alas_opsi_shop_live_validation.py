@@ -59,6 +59,13 @@ def _close(instance: object | None) -> None:
         session.close()
 
 
+def require_fresh_shop_entry(oracle) -> None:
+    """Never complete a prior transaction from a different run's fixed balances."""
+    if (oracle.award_info_page_visible()
+            or oracle.shop_purchase_dialog_quantity("装备研发物资..") is not None):
+        raise RuntimeError("Pending reward or shop dialog requires its original transaction evidence")
+
+
 def validate(
     *, alas_root: Path, seed_config: str, driver_revision: str
 ) -> Mapping[str, Any]:
@@ -115,7 +122,7 @@ def validate(
                 "ALAS_SEMANTIC_ADB": "adb",
                 "ALAS_SEMANTIC_ADB_COMMAND_TIMEOUT_SECONDS": "30",
                 "ALAS_SEMANTIC_SHOP_PURCHASE_BUDGET": "1",
-                "ALAS_SEMANTIC_OBSERVER_MAX_AGE_MS": "60000",
+                "ALAS_SEMANTIC_OBSERVER_MAX_AGE_MS": "10000",
             }
         )
         for path in (ROOT / "python", alas_root):
@@ -132,6 +139,9 @@ def validate(
             before_items = adapter.oracle.operation_siren_shop_items()
             before = next(item for item in before_items if item.index == index)
             before_currency = adapter.oracle.operation_siren_shop_currency()
+            result["last_attempt"] = {"name": expected_name, "price": expected_price,
+                                      "currency": before.currency, "balance": before_currency,
+                                      "remaining": before.remaining, "generation": before.generation}
             receipt = original_purchase(
                 adapter, index, expected_name, expected_price
             )
@@ -143,6 +153,7 @@ def validate(
                     "index": index,
                     "canonical_name": expected_name,
                     "display_name": before.display_name,
+                    "currency": before.currency,
                     "price": expected_price,
                     "remaining_before": before.remaining,
                     "remaining_after": after.remaining,
@@ -162,71 +173,10 @@ def validate(
         started = time.monotonic()
         session = instance.device.semantic_adapter
         adapter = session.open()
-        retained_award = adapter.oracle.award_info_page_visible()
-        resumed_quantity = adapter.oracle.shop_purchase_dialog_quantity(
-            "装备研发物资.."
-        )
-        if retained_award:
-            close_receipt = adapter.oracle.click_exercise_award_info_close()
-            time.sleep(0.5)
-            after_items = adapter.oracle._retry_transition_read(
-                adapter.oracle.operation_siren_shop_items,
-                attempts=8,
-                interval_seconds=0.2,
-            )
-            after = next(item for item in after_items if item.index == 2)
-            after_currency = adapter.oracle.operation_siren_shop_currency()
-            result["transactions"].append(
-                {
-                    "index": 2,
-                    "canonical_name": "DevelopmentMaterialT2",
-                    "display_name": "装备研发物资..",
-                    "price": 5,
-                    "remaining_before": 3,
-                    "remaining_after": after.remaining,
-                    "currency_before": 1205,
-                    "currency_after": after_currency,
-                    "receipt": "shop/purchase/confirm",
-                    "capability": "shop.purchase",
-                    "reward_close_receipt": close_receipt.semantic_id,
-                    "recovered_postcondition_after_confirmation_timeout": True,
-                }
-            )
-            result["task_result"] = "recovered_completed_transaction"
-        elif resumed_quantity is None:
-            result["task_result"] = instance.run("opsi_shop")
-        elif resumed_quantity == 1:
-            receipt = session.resume_operation_siren_shop_purchase_once(
-                2,
-                "DevelopmentMaterialT2",
-                "装备研发物资..",
-                5,
-                3,
-                1205,
-            )
-            after_items = adapter.oracle.operation_siren_shop_items()
-            after = next(item for item in after_items if item.index == 2)
-            after_currency = adapter.oracle.operation_siren_shop_currency()
-            result["transactions"].append(
-                {
-                    "index": 2,
-                    "canonical_name": "DevelopmentMaterialT2",
-                    "display_name": "装备研发物资..",
-                    "price": 5,
-                    "remaining_before": 3,
-                    "remaining_after": after.remaining,
-                    "currency_before": 1205,
-                    "currency_after": after_currency,
-                    "receipt": receipt.semantic_id,
-                    "capability": receipt.capability_id,
-                    "recovered_after_ambiguous_item_tap": True,
-                }
-            )
-            result["task_result"] = "recovered_pending_dialog"
-        else:
-            raise AssertionError("OpsiShop retained dialog quantity changed")
+        require_fresh_shop_entry(adapter.oracle)
+        result["task_result"] = instance.run("opsi_shop")
         result["elapsed_seconds"] = round(time.monotonic() - started, 3)
-        if len(result["transactions"]) != 1:
+        if result["task_result"] is not True or len(result["transactions"]) != 1:
             raise AssertionError("bounded OpsiShop run did not commit exactly one item")
         tx = result["transactions"][0]
         if (
@@ -236,6 +186,9 @@ def validate(
         ):
             raise AssertionError("OpsiShop resource postcondition is inconsistent")
         result["passed"] = True
+    except BaseException as exc:
+        # Preserve the quote and any confirmed purchase if subsequent navigation fails.
+        result.update(passed=False, error=f"{type(exc).__name__}: {exc}")
     finally:
         if original_purchase is not None:
             AlasSemanticAdapter.purchase_operation_siren_shop_item_once = original_purchase
@@ -282,7 +235,7 @@ def main() -> int:
             seed_config=args.seed_config,
             driver_revision=args.driver_revision,
         )
-        return 0
+        return 0 if result.get("passed") else 1
     except BaseException as exc:
         result = {"passed": False, "error": type(exc).__name__ + ": " + str(exc)}
         raise

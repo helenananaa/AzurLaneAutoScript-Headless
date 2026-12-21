@@ -93,7 +93,7 @@ def validate(alas_root: Path, seed_config: str, driver_revision: str) -> Mapping
                 "ALAS_SEMANTIC_DRIVER_REVISION": driver_revision,
                 "ALAS_SEMANTIC_ADB": "adb",
                 "ALAS_SEMANTIC_ADB_COMMAND_TIMEOUT_SECONDS": "30",
-                "ALAS_SEMANTIC_OBSERVER_MAX_AGE_MS": "60000",
+                "ALAS_SEMANTIC_OBSERVER_MAX_AGE_MS": "10000",
                 "ALAS_SEMANTIC_SHOP_PURCHASE_BUDGET": "1",
             }
         )
@@ -111,6 +111,9 @@ def validate(alas_root: Path, seed_config: str, driver_revision: str) -> Mapping
             before_items = adapter.oracle.operation_siren_voucher_items()
             before = next(item for item in before_items if item.index == index)
             balance_before = adapter.oracle.operation_siren_voucher_currency()
+            result["last_attempt"] = {"name": name, "price": price, "currency": currency,
+                                      "balance": balance_before, "remaining": before.remaining,
+                                      "generation": before.generation}
             receipt = original_purchase(adapter, index, name, price, currency)
             after_items = adapter.oracle.operation_siren_voucher_items()
             after = next(item for item in after_items if item.index == index)
@@ -144,7 +147,7 @@ def validate(alas_root: Path, seed_config: str, driver_revision: str) -> Mapping
         started = time.monotonic()
         result["task_result"] = instance.run("opsi_voucher")
         result["elapsed_seconds"] = round(time.monotonic() - started, 3)
-        if len(result["transactions"]) != 1:
+        if result["task_result"] is not True or len(result["transactions"]) != 1:
             raise AssertionError("bounded OpsiVoucher run did not exchange exactly one item")
         tx = result["transactions"][0]
         if (
@@ -154,6 +157,8 @@ def validate(alas_root: Path, seed_config: str, driver_revision: str) -> Mapping
         ):
             raise AssertionError("OpsiVoucher resource postcondition is inconsistent")
         result["passed"] = True
+    except BaseException as exc:
+        result.update(passed=False, error=f"{type(exc).__name__}: {exc}")
     finally:
         if original_purchase is not None:
             AlasSemanticAdapter.purchase_operation_siren_voucher_item_once = (
@@ -195,7 +200,7 @@ def main() -> int:
         result = validate(
             args.alas_root.resolve(), args.seed_config, args.driver_revision
         )
-        return 0
+        return 0 if result.get("passed") else 1
     except BaseException as exc:
         result = {"passed": False, "error": type(exc).__name__ + ": " + str(exc)}
         raise

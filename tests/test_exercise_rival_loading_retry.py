@@ -5,7 +5,7 @@ import pytest
 
 from alas_headless import AlasSemanticSession, SemanticGateClosed
 from alas_headless.adapter import StaleFrameError
-from alas_headless.oracle.errors import SemanticInputBlocked
+from alas_headless.oracle.errors import SemanticInputBlocked, SemanticNavigationPending
 
 
 def session():
@@ -109,6 +109,33 @@ def test_persistent_loading_preserves_classified_task_deferral_at_existing_deadl
     assert raised.value is error
     assert oracle.click.call_count == 2
     assert oracle.input_dispatch_count == 0
+
+
+@pytest.mark.parametrize("case", ["returned", "partial", "different", "covered", "stale", "no_receipt"])
+def test_detail_timeout_defers_only_on_same_uncovered_overview(monkeypatch, case):
+    s, oracle = session()
+    times = iter((0, 0, 0, 1, 22))
+    monkeypatch.setattr('alas_headless.adapter.semantic.session_tasks.time.monotonic', lambda: next(times))
+    monkeypatch.setattr('alas_headless.adapter.semantic.session_tasks.time.sleep', lambda _: None)
+    receipt = SimpleNamespace(semantic_id="exercise/opponent/1", generation=20)
+    def click(target):
+        oracle.input_dispatch_count += int(case != "no_receipt")
+        return receipt
+    oracle.click.side_effect = click
+    oracle.exercise_opponent_detail_visible.return_value = False
+    oracle.daily_precombat_visible.return_value = False
+    oracle._blocking_rules.return_value = ("loading",) if case == "covered" else ()
+    state = oracle.read_state.return_value
+    state.generation = 20 if case == "stale" else 25
+    if case == "partial":
+        state.buttons = [SimpleNamespace(path="Overlay/RivalInfoUI(Clone)/partial", active_in_hierarchy=True)]
+    values = [(10, 20), (30, 40), (50, 60), (70, 80)]
+    oracle.exercise_opponent_power.side_effect = values + values[:3] + [(70, 81 if case == 'different' else 80)]
+    with pytest.raises(SemanticGateClosed) as caught:
+        s.exercise_opponents()
+    assert isinstance(caught.value, SemanticNavigationPending) is (case == "returned")
+    oracle.click.assert_called_once_with("exercise/opponent/1")
+    oracle.click_exercise_opponent_back.assert_not_called()
 
 
 def test_real_oracle_never_taps_loading_and_revalidates_fresh_reviewed_rivals(monkeypatch):

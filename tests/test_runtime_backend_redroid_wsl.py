@@ -67,6 +67,72 @@ def test_manager_target_must_match_selected_container(tmp_path):
     assert not any(call.mutating for call in executor.calls)
 
 
+def devices(*rows):
+    return 0, "List of devices attached\r\n" + "\r\n".join(rows) + "\r\n", ""
+
+
+def test_cold_start_drops_only_the_stopped_projects_offline_transport(tmp_path):
+    backend, executor, _ = setup_backend(tmp_path, running=False)
+    other = ("127.0.0.1:5562\tdevice", "127.0.0.1:55560\toffline", "usb\toffline")
+    executor.results["wsl-adb-devices"] = [devices(*other, backend.serial + "\toffline"), devices(*other)]
+    backend._manager("start", "Start")
+    assert [c.label for c in executor.calls if c.mutating] == ["wsl-adb-disconnect-offline", "start"]
+    disconnect = next(c for c in executor.calls if c.label == "wsl-adb-disconnect-offline")
+    assert disconnect.argv == (backend.adb, "-P", str(backend.adb_server_port), "disconnect", backend.serial)
+    assert not executor.results["wsl-adb-devices"]
+
+
+@pytest.mark.parametrize("state", ["device", "unauthorized", "offline extra", "offline\n127.0.0.1:5556 offline"])
+def test_cold_start_rejects_active_or_ambiguous_project_transport(tmp_path, state):
+    backend, executor, _ = setup_backend(tmp_path, running=False)
+    executor.results["wsl-adb-devices"] = devices(backend.serial + "\t" + state)
+    with pytest.raises(RuntimeIdentityMismatch, match="transport-in-use"):
+        backend._manager("start", "Start")
+    assert not any(c.mutating for c in executor.calls)
+
+
+def test_transport_recheck_must_confirm_removal_before_start(tmp_path):
+    backend, executor, _ = setup_backend(tmp_path, running=False)
+    ticks = iter((0, 6))
+    backend.monotonic = lambda: next(ticks)
+    executor.results["wsl-adb-devices"] = devices(backend.serial + "\toffline")
+    with pytest.raises(RuntimeBackendNotReady, match="transport-remains"):
+        backend._manager("start", "Start")
+    assert [c.label for c in executor.calls if c.mutating] == ["wsl-adb-disconnect-offline"]
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_disconnect_ack_can_precede_transport_removal(tmp_path, replacement):
+    backend, executor, _ = setup_backend(tmp_path, running=False)
+    backend.sleep = lambda seconds: None
+    offline = devices(backend.serial + "\toffline")
+    executor.results["wsl-adb-devices"] = [
+        offline, offline, devices(backend.serial + "\tdevice") if replacement else devices()]
+    if replacement:
+        with pytest.raises(RuntimeIdentityMismatch, match="transport-in-use"):
+            backend._manager("start", "Start")
+    else:
+        backend._manager("start", "Start")
+    mutations = [c.label for c in executor.calls if c.mutating]
+    assert mutations == ["wsl-adb-disconnect-offline"] + ([] if replacement else ["start"])
+
+
+def test_new_owner_prevents_transport_removal(tmp_path):
+    backend, executor, _ = setup_backend(tmp_path, running=False)
+    executor.results["wsl-adb-devices"] = devices(backend.serial + "\toffline")
+    with patch.object(backend, "_task_running", side_effect=[False, True]):
+        with pytest.raises(RuntimeIdentityMismatch, match="transport-in-use"):
+            backend._manager("start", "Start")
+    assert not any(c.mutating for c in executor.calls)
+
+
+def test_absent_target_leaves_other_transports_alone(tmp_path):
+    backend, executor, _ = setup_backend(tmp_path, running=False)
+    executor.results["wsl-adb-devices"] = devices("127.0.0.1:5562\toffline")
+    backend._manager("start", "Start")
+    assert [c.label for c in executor.calls if c.mutating] == ["start"]
+
+
 @pytest.mark.parametrize('wrong_target', [False, True])
 def test_named_project_restart_targets_its_own_userdata(tmp_path, wrong_target):
     backend, executor, info = setup_backend(tmp_path)

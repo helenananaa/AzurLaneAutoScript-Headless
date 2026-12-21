@@ -277,6 +277,8 @@ class MetaAdapterPorts:
                     return eligible > claimed
                 return name == 'REWARD_ENTER' and eligible == claimed
             # These belong to MetaCharacterUI, never WorldBoss's reward preview.
+            if self.oracle.meta_sync_progress_target() is not None:
+                return name == 'SYNC_REWARD_NOTICE'
             self.oracle.meta_character_pending_sync()
             return name == 'SYNC_ENTER'
         if name == 'BEACON_MY':
@@ -284,7 +286,7 @@ class MetaAdapterPorts:
                 self.oracle.meta_assist_state()
                 return True
             except SemanticGateClosed:
-                return False
+                return getattr(self.oracle, 'en_meta_empty_assist_list', lambda: False)()
         if semantic_id == 'meta/current/list' and getattr(self.oracle, 'meta_dossier_assist_visible', lambda: False)():
             return True
         if semantic_id == 'meta/dossier/list':

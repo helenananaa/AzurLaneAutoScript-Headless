@@ -1,0 +1,67 @@
+diff --git a/module/os/tasks/obscure.py b/module/os/tasks/obscure.py
+--- a/module/os/tasks/obscure.py
++++ b/module/os/tasks/obscure.py
+@@ -15,12 +15,22 @@
+             force_run=self.config.OpsiObscure_ForceRun,
+         )
+         logger.hr('OS clear obscure', level=1)
+-        self.cl1_ap_preserve()
+-        if obscure_config.force_run:
+-            logger.info('OS obscure finish is under force run')
++        semantic_adapter = getattr(getattr(self, 'device', None), 'semantic_adapter', None)
++        limits = getattr(semantic_adapter, 'opsi_limits', None)
++        managed = bool(limits and limits.obscure_cycles)
++        retained = managed and semantic_adapter.operation_siren_retained_obscure()
++        if not retained:
++            if managed and (not semantic_adapter.operation_siren_coordinate_checkout_allowed()
++                            or semantic_adapter.operation_siren_state().action_points < 100):
++                logger.info('No daily obscure allowance or less than 100 current AP')
++                self.config.task_delay(server_update=True)
++                self.config.task_stop()
++            self.cl1_ap_preserve()
++            if obscure_config.force_run:
++                logger.info('OS obscure finish is under force run')
+ 
+-        result = self.storage_get_next_item('OBSCURE', use_logger=self.config.OpsiGeneral_UseLogger)
+-        if not result:
++        if not retained and not self.storage_get_next_item(
++                'OBSCURE', use_logger=self.config.OpsiGeneral_UseLogger):
+             # No obscure coordinates, delay next run to tomorrow.
+             if get_os_reset_remain() > 0:
+                 self.config.task_delay(server_update=True)
+@@ -35,12 +45,12 @@
+             STORY_OPTION=0,
+         )
+         self.zone_init()
+-        self.fleet_set(self.config.OpsiFleet_Fleet)
+-        self.os_order_execute(
+-            recon_scan=True,
+-            submarine_call=self.config.OpsiFleet_Submarine)
++        if not retained:
++            self.fleet_set(self.config.OpsiFleet_Fleet)
++            self.os_order_execute(
++                recon_scan=True,
++                submarine_call=self.config.OpsiFleet_Submarine)
+         rescan = 'current'
+-        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+         if semantic_adapter is not None:
+             if not self.is_in_special_zone():
+                 raise SemanticGateClosed(
+@@ -53,10 +63,16 @@
+             # no-rescan contract under the typed runtime.
+             logger.info('Skip Campaign map rescan in typed obscure special zone')
+             rescan = False
+-        self.run_auto_search(rescan=rescan)
++        if not retained or semantic_adapter.operation_siren_obscure_exit_passage_position() is None:
++            self.run_auto_search(rescan=rescan)
+ 
+         self.map_exit()
+         self.handle_after_auto_search()
++        if managed:
++            if semantic_adapter.operation_siren_retained_obscure():
++                raise SemanticGateClosed('Obscure coordinate has not returned to a regular map')
++            self.config.task_delay(server_update=True)
++            self.config.task_stop()
+ 
+     def os_obscure(self):
+         while True:

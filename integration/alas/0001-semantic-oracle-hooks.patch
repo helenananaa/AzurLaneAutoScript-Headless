@@ -21521,3 +21521,1479 @@ diff --git a/module/research/research.py b/module/research/research.py
              if result is None:
                  logger.error('Research project is missing after disassemble equipment')
              return result
+diff --git a/module/os/tasks/meowfficer_farming.py b/module/os/tasks/meowfficer_farming.py
+--- a/module/os/tasks/meowfficer_farming.py
++++ b/module/os/tasks/meowfficer_farming.py
+@@ -62,6 +62,8 @@
+             self.config.task_delay(server_update=True)
+             self.config.task_stop()
+ 
++        limits = getattr(getattr(self.device, 'semantic_adapter', None), 'opsi_limits', None)
++        completed = 0
+         ap_checked = False
+         while True:
+             self.config.OS_ACTION_POINT_PRESERVE = preserve
+@@ -93,7 +95,6 @@
+                     submarine_call=self.config.OpsiFleet_Submarine)
+                 self.run_auto_search()
+                 self.handle_after_auto_search()
+-                self.config.check_task_switch()
+             else:
+                 zones = self.zone_select(hazard_level=meowfficer_config.hazard_level) \
+                     .delete(SelectedGrids([self.zone])) \
+@@ -108,4 +109,9 @@
+                     submarine_call=self.config.OpsiFleet_Submarine)
+                 self.run_auto_search()
+                 self.handle_after_auto_search()
+-                self.config.check_task_switch()
++            completed += 1
++            if limits and completed >= limits.meowfficer_cycles:
++                logger.info('Daily meowfficer cycle limit reached')
++                self.config.task_delay(server_update=True)
++                self.config.task_stop()
++            self.config.check_task_switch()
+diff --git a/module/os/tasks/hazard_leveling.py b/module/os/tasks/hazard_leveling.py
+--- a/module/os/tasks/hazard_leveling.py
++++ b/module/os/tasks/hazard_leveling.py
+@@ -71,4 +71,8 @@
+             self.run_strategic_search()
+ 
+             self.handle_after_auto_search()
++            if getattr(getattr(self.device, 'semantic_adapter', None), 'opsi_limits', None):
++                logger.info('Daily hazard 1 strategic search completed')
++                self.config.task_delay(server_update=True)
++                self.config.task_stop()
+             self.config.check_task_switch()
+diff --git a/module/os/map.py b/module/os/map.py
+--- a/module/os/map.py
++++ b/module/os/map.py
+@@ -67,6 +67,12 @@
+                 raise SemanticGateClosed(
+                     'Operation Siren retained battle result did not close'
+                 )
++        if (getattr(semantic_adapter, 'opsi_limits', None)
++                and self.config.task.command in ('OpsiMeowfficerFarming', 'OpsiHazard1Leveling')):
++            # Farming tasks do not bind the beacon section. Use the stored value
++            # instead of the generated class default when deciding AP reserves.
++            kwargs['OpsiAshBeacon_EnsureFullyCollected'] = self.config.cross_get(
++                keys='OpsiAshBeacon.OpsiAshBeacon.EnsureFullyCollected', default=False)
+         if self.config.task.command.__contains__('iM'):
+             for key in self.config.bound.keys():
+                 value = self.config.__getattribute__(key)
+@@ -734,6 +740,16 @@
+                 continue
+             if self.combat_appear():
+                 self.on_auto_search_battle_count_add()
++                if strategic and self.is_in_task_cl1_leveling:
++                    limits = getattr(getattr(self.device, 'semantic_adapter', None), 'opsi_limits', None)
++                    if limits:
++                        starts = getattr(self, '_daily_strategic_starts', 0) + 1
++                        self._daily_strategic_starts = starts
++                        if starts >= limits.hazard_battle_starts:
++                            logger.info('Daily strategic battle limit reached')
++                            self.config.task_delay(server_update=True)
++                            self.interrupt_auto_search()
++                            self.config.task_stop()
+                 if strategic and self.config.task_switched():
+                     self.interrupt_auto_search()
+                 result = self.auto_search_combat(drop=drop)
+diff --git a/module/os_handler/action_point.py b/module/os_handler/action_point.py
+--- a/module/os_handler/action_point.py
++++ b/module/os_handler/action_point.py
+@@ -381,6 +381,13 @@
+                     count * value
+                     for count, value in zip(current_state.item_counts, values)
+                 )
++
++            limits = getattr(semantic_adapter, 'opsi_limits', None)
++            if (limits and self.config.task.command in ('OpsiMeowfficerFarming', 'OpsiHazard1Leveling')
++                    and state.current < limits.min_farming_ap):
++                logger.info(f'Daily farming AP gate: {state.current} < {limits.min_farming_ap}')
++                semantic_adapter.click_operation_siren_action_point_control(False)
++                raise ActionPointLimit
+ 
+             if check_rest_ap:
+                 diff = get_server_next_update('00:00') - datetime.now()
+diff --git a/module/os/tasks/explore.py b/module/os/tasks/explore.py
+--- a/module/os/tasks/explore.py
++++ b/module/os/tasks/explore.py
+@@ -81,6 +81,9 @@
+             if not self.globe_goto(zone, stop_if_safe=True):
+                 logger.info(f'Zone cleared: {self.name_to_zone(zone)}')
+                 self.config.OpsiExplore_LastZone = zone
++                # Respect native task/stop requests even through a long stretch of safe zones.
++                if getattr(getattr(self.device, 'semantic_adapter', None), 'opsi_limits', None):
++                    self.config.check_task_switch()
+                 continue
+ 
+             # Run zone
+diff --git a/module/os_ash/meta.py b/module/os_ash/meta.py
+--- a/module/os_ash/meta.py
++++ b/module/os_ash/meta.py
+@@ -149,6 +149,14 @@
+             in: in_meta, ASH_START
+             out: in_meta, ASH_START or BEACON_REWARD
+         """
++        limits = getattr(getattr(self.device, 'semantic_adapter', None), 'opsi_limits', None)
++        if limits:
++            attempts = getattr(self, '_daily_beacon_attempts', 0)
++            if attempts >= limits.beacon_battles:
++                logger.info('Daily beacon battle limit reached')
++                self.config.task_delay(server_update=True)
++                self.config.task_stop()
++            self._daily_beacon_attempts = attempts + 1
+         logger.hr('Begin meta combat', level=2)
+ 
+         def expected_end():
+diff --git a/module/exercise/exercise.py b/module/exercise/exercise.py
+--- a/module/exercise/exercise.py
++++ b/module/exercise/exercise.py
+@@ -1,4 +1,4 @@
+-from datetime import timedelta
++from datetime import datetime, timedelta
+ from module.config.utils import get_server_last_update
+ from module.exercise.assets import *
+ from module.exercise.combat import ExerciseCombat
+@@ -244,12 +244,15 @@
+             else:
+                 logger.info(f'Preserve {self.preserve} exercise')
+ 
++        first_remaining = None
+         while 1:
+             semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+             if semantic_adapter is not None and not semantic_adapter.exercise_execute_allowed():
+                 logger.info('Exercise execute budget exhausted')
+                 break
+             self.remain = OCR_EXERCISE_REMAIN.ocr(self.device.image)
++            if first_remaining is None:
++                first_remaining = self.remain
+             if self.remain <= self.preserve:
+                 break
+ 
+@@ -267,7 +270,19 @@
+         # Scheduler
+         with self.config.multi_set():
+             self.config.set_record(Exercise_OpponentRefreshValue=self.opponent_change_count)
+-            if self.remain <= self.preserve or self.opponent_change_count >= 5:
++            # A long-running client can still show the previous period's zero
++            # just after a server update. Recheck at one fixed boundary, never
++            # after using an attempt or when the execution budget was empty.
++            recheck = None
++            if (semantic_adapter is not None and first_remaining == 0
++                    and self.preserve == 0 and self.opponent_change_count < 5):
++                update = get_server_last_update(self.config.Scheduler_ServerUpdate)
++                if update <= datetime.now() < update + timedelta(minutes=2):
++                    recheck = update + timedelta(minutes=2)
++            if recheck is not None:
++                logger.info('Exercise refresh pending, recheck after server update')
++                self.config.task_delay(target=recheck)
++            elif self.remain <= self.preserve or self.opponent_change_count >= 5:
+                 self.config.task_delay(server_update=True)
+             else:
+                 self.config.task_delay(success=False)
+diff --git a/module/commission/commission.py b/module/commission/commission.py
+--- a/module/commission/commission.py
++++ b/module/commission/commission.py
+@@ -776,7 +776,23 @@
+                     f'{proof.after_finished_count}, '
+                     f'close={list(proof.close_semantic_ids)}',
+                 )
+-                self.ui_ensure(page_commission)
++                from alas_headless.oracle.errors import SemanticInputTargetMissing
++
++                # A second commission may complete between the proven empty
++                # counter and the next Go click. Let a new ALAS invocation
++                # acquire its own claim context and recheck the actual count.
++                self.device.screenshot()
++                if semantic_adapter.commission_reward_arrived_after_claim(proof.generation):
++                    self.config.task_stop('New commission reward after settled claim')
++                try:
++                    self.ui_ensure(page_commission)
++                except SemanticInputTargetMissing as exc:
++                    if exc.semantic_id != 'reward/commission/go':
++                        raise
++                    self.device.screenshot()
++                    if not semantic_adapter.commission_reward_arrived_after_claim(exc.generation):
++                        raise
++                    self.config.task_stop('Commission finished during sidebar navigation')
+ 
+             # info_bar appears when get ship in Launch Ceremony commissions
+             # This is a game bug, the info_bar shows get ship, will appear over and over again, until you click get_ship.
+diff --git a/module/research/research.py b/module/research/research.py
+--- a/module/research/research.py
++++ b/module/research/research.py
+@@ -8,7 +8,7 @@
+ from module.logger import logger
+ from module.ocr.ocr import Duration
+ from module.research.assets import *
+-from module.research.project import get_research_finished
++from module.research.project import ResearchProject, get_research_finished
+ from module.research.rqueue import ResearchQueue
+ from module.research.selector import RESEARCH_ENTRANCE, ResearchSelector
+ from module.storage.storage import StorageHandler
+@@ -199,14 +199,38 @@
+             # ALAS owns filtering and resource-policy selection. Once that
+             # decision names one card, use the typed selected-detail transition
+             # so the pixel list checker cannot strand this loop below it.
++            inherited_equipment = False
+             if isinstance(project, int):
+                 selected = semantic_session.research_projects()[index]
+                 selected_code, selected_series = selected.code, selected.series
++                inherited_equipment = (selected_code.startswith('E-')
++                                       and selected.status in ('running', 'waiting'))
+             else:
+                 selected_code, selected_series = project.name, project.series
+             started = semantic_session.start_research_project_code(
+-                selected_code, position=index, series=selected_series, resume_only=resume_only)
++                selected_code, position=index, series=selected_series,
++                resume_only=resume_only or inherited_equipment)
+             if started and add_queue:
++                if inherited_equipment:
++                    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                    current = ResearchProject(name=selected_code, series=selected_series)
++                    self.device.screenshot()
++                    pending = None
++                    if current.valid and current.name == selected_code and current.genre == 'E':
++                        pending = semantic_session.research_equipment_remaining(
++                            selected_code, selected_series, current.equipment_amount)
++                    if pending != 0:
++                        self.research_detail_quit()
++                        if pending is None:
++                            raise AlasSemanticActionDeferred('Inherited equipment requirement is not proven')
++                        logger.info(f'Resume {current}: disassemble remaining {pending} equipment')
++                        self.research_project_started = None
++                        self.storage_disassemble_equipment(amount=pending)
++                        self.ui_ensure(page_research)
++                        self.research_project_list_init()
++                        if not self.research_project_start(current, add_queue=True, resume_only=True):
++                            raise AlasSemanticActionDeferred('Inherited project not queued after Storage')
++                        return True
+                 started = self.research_queue_add()
+             elif started:
+                 # Match the native non-queue exit before visiting Storage
+diff --git a/module/os_handler/map_event.py b/module/os_handler/map_event.py
+--- a/module/os_handler/map_event.py
++++ b/module/os_handler/map_event.py
+@@ -335,6 +335,11 @@
+         if self.appear(AUTO_SEARCH_REWARD, offset=(50, 50)):
+             self.device.screenshot_interval_set()
+             if self.os_auto_search_quit(drop=drop):
++                # A short fight can reach rewards before ALAS observes ON.
++                # The completed search must not own the next map's OFF switch.
++                if semantic_adapter is not None:
++                    self._semantic_auto_search_enable_attempted = False
++                    self._semantic_auto_search_off_timer = None
+                 # No more items on current map
+                 raise CampaignEnd
+             else:
+diff --git a/module/os/tasks/daily.py b/module/os/tasks/daily.py
+--- a/module/os/tasks/daily.py
++++ b/module/os/tasks/daily.py
+@@ -86,11 +86,20 @@
+             # need to confirm that the animation has ended,
+             # or it will click on MAP_GOTO_GLOBE
+             self.zone_init()
+-            self.os_finish_daily_mission()
++            finished = self.os_finish_daily_mission()
+             if self.is_in_opsi_explore():
+                 self.os_port_mission()
+                 break
+             if success:
++                # A full CN list hides accept-all even when rows remain.
++                # Re-enter through the scheduler so other due tasks can run
++                # and the next batch gets a separate acceptance receipt.
++                session = getattr(self.device, 'semantic_adapter', None)
++                if finished and session is not None:
++                    remaining = session.operation_siren_mission_overview_remaining()
++                    if remaining and self.config.task_call('OpsiDaily', force_call=False):
++                        logger.info(f'Recheck {remaining} deferred mission rows after clearing the list')
++                        return
+                 break
+ 
+         self.config.task_delay(server_update=True)
+diff --git a/module/os_ash/meta.py b/module/os_ash/meta.py
+--- a/module/os_ash/meta.py
++++ b/module/os_ash/meta.py
+@@ -118,6 +118,12 @@
+             if MetaState.UNDEFINED == state:
+                 continue
+             if MetaState.INIT == state:
++                # Spend no points opening a new beacon after the final fight.
++                # A completed fight still goes through the normal reward branch.
++                limits = getattr(getattr(self.device, 'semantic_adapter', None), 'opsi_limits', None)
++                if limits and getattr(self, '_daily_beacon_attempts', 0) >= limits.beacon_battles:
++                    logger.info('Beacon battle limit reached before starting a new beacon')
++                    break
+                 if self._begin_meta():
+                     continue
+                 else:
+diff --git a/module/os/fleet.py b/module/os/fleet.py
+--- a/module/os/fleet.py
++++ b/module/os/fleet.py
+@@ -1000,6 +1000,9 @@
+         logger.hr('Question goto')
+         semantic_session = getattr(self.device, 'semantic_adapter', None)
+         if semantic_session is not None:
++            from alas_headless import SemanticGateClosed
++            refocused = False
++            last_question = None
+             while 1:
+                 grids = list(
+                     semantic_session.operation_siren_radar_targets('question')
+@@ -1015,19 +1018,28 @@
+                 if tuple(grid) == (0, 0):
+                     logger.info('Question mark is under current fleet')
+                     break
+-                from alas_headless import SemanticGateClosed
++                if last_question == tuple(grids[0]):
++                    raise SemanticGateClosed('Operation Siren question unchanged after walk')
+                 try:
+                     semantic_session.click_operation_siren_relative_grid(
+                         tuple(int(value) for value in grid),
+                         prefer_adjacent_event=True,
+                         fleet_relative=True,
+                     )
+-                except SemanticGateClosed:
++                except SemanticGateClosed as exc:
++                    if refocused or str(exc) not in (
++                        'operation siren camera center grid is absent or ambiguous',
++                        'operation siren relative target grid is absent or ambiguous',
++                    ):
++                        raise
+                     logger.info('Refocus fleet before typed question movement')
+                     if not self.fleet_reset_view():
+                         raise
++                    refocused = True
+                     self.wait_until_camera_stable()
+                     continue
++                refocused = False
++                last_question = tuple(grids[0])
+                 self.wait_until_walk_stable(
+                     confirm_timer=Timer(1.5, count=4),
+                     walk_out_of_step=False,
+diff --git a/module/os/fleet.py b/module/os/fleet.py
+--- a/module/os/fleet.py
++++ b/module/os/fleet.py
+@@ -1018,13 +1018,15 @@
+                 if tuple(grid) == (0, 0):
+                     logger.info('Question mark is under current fleet')
+                     break
+-                if last_question == tuple(grids[0]):
+-                    raise SemanticGateClosed('Operation Siren question unchanged after walk')
++                # Consecutive platforms can both be two cells ahead.
++                # Re-prove a different native destination before moving again.
++                previous = {'previous_question': last_question} if last_question is not None else {}
+                 try:
+-                    semantic_session.click_operation_siren_relative_grid(
++                    receipt = semantic_session.click_operation_siren_relative_grid(
+                         tuple(int(value) for value in grid),
+                         prefer_adjacent_event=True,
+                         fleet_relative=True,
++                        **previous,
+                     )
+                 except SemanticGateClosed as exc:
+                     if refocused or str(exc) not in (
+@@ -1039,7 +1041,7 @@
+                     self.wait_until_camera_stable()
+                     continue
+                 refocused = False
+-                last_question = tuple(grids[0])
++                last_question = receipt
+                 self.wait_until_walk_stable(
+                     confirm_timer=Timer(1.5, count=4),
+                     walk_out_of_step=False,
+diff --git a/module/os_handler/mission.py b/module/os_handler/mission.py
+--- a/module/os_handler/mission.py
++++ b/module/os_handler/mission.py
+@@ -170,7 +170,12 @@
+             # there will still be MISSION_CHECKOUT, but button is transparent.
+             # So here needs to use both template matching and color detection.
+             logger.info('No more OS missions')
++            survey = semantic_adapter is not None and getattr(
++                semantic_adapter, 'operation_siren_survey_available', lambda: False
++            )()
+             self.os_mission_quit()
++            if survey:
++                self._exchange_survey()
+             return False
+ 
+         if self.is_in_opsi_explore():
+@@ -234,6 +239,41 @@
+                 # Popup: Submarine will retreat after exiting current zone.
+                 continue
+ 
++    def _exchange_survey(self):
++        """Exchange one proven CN survey after ordinary missions are exhausted."""
++        from alas_headless import SemanticGateClosed
++        session = self.device.semantic_adapter
++        self.storage_enter()
++        before = session.operation_siren_survey_inventory()
++        self.storage_quit()
++        if before.tickets < 50:
++            logger.info('Not enough special exchange tickets for the survey')
++            return
++        self.os_mission_enter()
++        offer = session.click_operation_siren_survey_offer(before)
++        for _ in self.loop(timeout=10):
++            if session.operation_siren_survey_prompt_visible(before, offer):
++                break
++        else:
++            raise SemanticGateClosed('Survey prompt was not observed after opening the offer')
++        receipt = session.click_operation_siren_survey_confirm(before, offer)
++        for _ in self.loop(timeout=15):
++            if session.operation_siren_survey_reward_visible(receipt):
++                session.click_operation_siren_reward_close()
++                break
++        else:
++            raise SemanticGateClosed('Survey reward missing after submission')
++        for _ in self.loop(timeout=10):
++            if session.operation_siren_survey_list_returned(receipt):
++                break
++        else:
++            raise SemanticGateClosed('Survey mission did not leave the list')
++        self.os_mission_quit()
++        self.storage_enter()
++        session.verify_operation_siren_survey(before, receipt)
++        self.storage_quit()
++        logger.info('Survey exchanged for one Siren logger, 50 special tickets verified')
++
+     def os_mission_overview_accept(self):
+         """
+         Accept all missions in mission overview.
+diff --git a/module/os/map.py b/module/os/map.py
+--- a/module/os/map.py
++++ b/module/os/map.py
+@@ -165,6 +165,12 @@
+ 
+         # self.map_init()
+         self.hp_reset()
++        # A selected abyssal task can resume its own verified room. The
++        # generic startup cleanup would otherwise discard its navigation.
++        if (semantic_adapter is not None and self.config.task.command == 'OpsiAbyssal'
++                and semantic_adapter.operation_siren_retained_abyssal()):
++            logger.info('Resume retained Operation Siren abyssal room')
++            return
+         in_month_boss_room = bool(
+             semantic_adapter is not None
+             and semantic_adapter.appear(MAP_EXIT)
+diff --git a/module/os/tasks/abyssal.py b/module/os/tasks/abyssal.py
+--- a/module/os/tasks/abyssal.py
++++ b/module/os/tasks/abyssal.py
+@@ -18,6 +18,33 @@
+             self.config.task_delay(server_update=True)
+             self.config.task_stop()
+ 
++    def _activate_abyssal_logger(self, session):
++        from alas_headless import SemanticGateClosed
++        self.storage_enter()
++        card = session.click_operation_siren_abyssal_logger_card()
++        if card is None:
++            self.storage_quit()
++            return
++        for _ in self.loop(timeout=10):
++            if session.operation_siren_logger_detail_visible():
++                break
++        else:
++            raise SemanticGateClosed('Selected logger detail did not appear')
++        used = session.click_operation_siren_abyssal_logger_use(card)
++        for _ in self.loop(timeout=15):
++            if session.operation_siren_reward_visible():
++                session.click_operation_siren_abyssal_logger_reward(used)
++                break
++        else:
++            raise SemanticGateClosed('No coordinate reward after logger activation')
++        for _ in self.loop(timeout=10):
++            if not session.operation_siren_reward_visible() and self.is_in_storage():
++                break
++        else:
++            raise SemanticGateClosed('Inventory did not return after logger activation')
++        session.verify_operation_siren_logger()
++        self.storage_quit()
++
+     def clear_abyssal(self):
+         """
+         Get one abyssal logger in storage,
+@@ -30,12 +57,24 @@
+             RequestHumanTakeover: If unable to clear boss, fleets exhausted.
+         """
+         logger.hr('OS clear abyssal', level=1)
+-        self.cl1_ap_preserve()
+-
+-        with self.config.temporary(STORY_ALLOW_SKIP=False):
+-            result = self.storage_get_next_item('ABYSSAL', use_logger=self.config.OpsiGeneral_UseLogger)
+-        if not result:
+-            self.delay_abyssal(result=False)
++        session = getattr(self.device, 'semantic_adapter', None)
++        limits = getattr(session, 'opsi_limits', None)
++        managed = bool(limits and limits.abyssal_cycles)
++        retained = session is not None and session.operation_siren_retained_abyssal()
++        if not retained:
++            self.cl1_ap_preserve()
++            if managed:
++                if (not session.operation_siren_coordinate_checkout_allowed()
++                        or session.operation_siren_state().action_points < 100):
++                    logger.info('No daily abyssal allowance or less than 100 current AP')
++                    self.config.task_delay(server_update=True)
++                    self.config.task_stop()
++                if limits.abyssal_loggers:
++                    self._activate_abyssal_logger(session)
++            with self.config.temporary(STORY_ALLOW_SKIP=False):
++                result = self.storage_get_next_item('ABYSSAL', use_logger=self.config.OpsiGeneral_UseLogger)
++            if not result:
++                self.delay_abyssal(result=False)
+ 
+         self.config.override(
+             OpsiGeneral_DoRandomMapEvent=False,
+@@ -48,6 +87,9 @@
+             raise RequestHumanTakeover
+ 
+         self.fleet_repair(revert=False)
++        if managed:
++            self.config.task_delay(server_update=True)
++            self.config.task_stop()
+         self.delay_abyssal()
+ 
+     def os_abyssal(self):
+diff --git a/module/os_handler/storage.py b/module/os_handler/storage.py
+--- a/module/os_handler/storage.py
++++ b/module/os_handler/storage.py
+@@ -303,7 +303,17 @@
+                     semantic_adapter.click_operation_siren_storage_item(item)
+                     detail_timer.reset()
+             semantic_adapter.refresh_frame()
+-            semantic_adapter.click_operation_siren_storage_detail_checkout()
++            destination = None
++            limits = getattr(semantic_adapter, 'opsi_limits', None)
++            if item == 'ABYSSAL' and limits and limits.abyssal_cycles:
++                detail = semantic_adapter.operation_siren_storage_detail()
++                if not detail or not detail[0].startswith('塞壬坐标:'):
++                    raise SemanticGateClosed('Abyssal coordinate lost its destination')
++                destination = self.name_to_zone(detail[0].split(':', 1)[1])
++                semantic_adapter.click_operation_siren_abyssal_coordinate(
++                    destination.zone_id, destination.cn, destination.hazard_level)
++            else:
++                semantic_adapter.click_operation_siren_storage_detail_checkout()
+             transition_timer = Timer(30, count=1).start()
+             checkout_confirmed = False
+             for _ in self.loop():
+@@ -329,7 +339,15 @@
+                         f'{item} checkout did not produce an exact typed zone pin'
+                     )
+             self.zone_type_select((item,))
+-            self.globe_enter(zone=self.name_to_zone(72))
++            if destination is not None:
++                pinned = semantic_adapter.operation_siren_globe_state()
++                if (pinned.zone_name != destination.cn or pinned.zone_type != '深渊海域'
++                        or pinned.danger_level != destination.hazard_level):
++                    raise SemanticGateClosed('Abyssal coordinate pinned an unexpected zone')
++                self.globe_enter(zone=destination)
++                semantic_adapter.verify_operation_siren_abyssal_entry()
++            else:
++                self.globe_enter(zone=self.name_to_zone(72))
+             return True
+         if SCROLL_STORAGE.appear(main=self):
+             SCROLL_STORAGE.set_top(main=self)
+diff --git a/module/os/tasks/abyssal.py b/module/os/tasks/abyssal.py
+--- a/module/os/tasks/abyssal.py
++++ b/module/os/tasks/abyssal.py
+@@ -62,15 +62,14 @@
+         managed = bool(limits and limits.abyssal_cycles)
+         retained = session is not None and session.operation_siren_retained_abyssal()
+         if not retained:
++            if managed and (not session.operation_siren_coordinate_checkout_allowed()
++                            or session.operation_siren_state().action_points < 100):
++                logger.info('No daily abyssal allowance or less than 100 current AP')
++                self.config.task_delay(server_update=True)
++                self.config.task_stop()
+             self.cl1_ap_preserve()
+-            if managed:
+-                if (not session.operation_siren_coordinate_checkout_allowed()
+-                        or session.operation_siren_state().action_points < 100):
+-                    logger.info('No daily abyssal allowance or less than 100 current AP')
+-                    self.config.task_delay(server_update=True)
+-                    self.config.task_stop()
+-                if limits.abyssal_loggers:
+-                    self._activate_abyssal_logger(session)
++            if managed and limits.abyssal_loggers:
++                self._activate_abyssal_logger(session)
+             with self.config.temporary(STORY_ALLOW_SKIP=False):
+                 result = self.storage_get_next_item('ABYSSAL', use_logger=self.config.OpsiGeneral_UseLogger)
+             if not result:
+diff --git a/module/os/tasks/stronghold.py b/module/os/tasks/stronghold.py
+--- a/module/os/tasks/stronghold.py
++++ b/module/os/tasks/stronghold.py
+@@ -18,35 +18,52 @@
+             RequestHumanTakeover: If unable to clear boss, fleets exhausted.
+         """
+         logger.hr('OS clear stronghold', level=1)
+-        self.cl1_ap_preserve()
++        session = getattr(self.device, 'semantic_adapter', None)
++        limits = getattr(session, 'opsi_limits', None)
++        managed = bool(limits and limits.stronghold_cycles)
++        retained = session.operation_siren_stronghold_room(self.zone.cn) if managed else None
++        if retained is None:
++            if managed and (not session.opsi_stronghold_granted
++                            or session.operation_siren_state().action_points < 200):
++                logger.info('No daily stronghold allowance or less than 200 current AP')
++                self.config.task_delay(server_update=True)
++                self.config.task_stop()
++            self.cl1_ap_preserve()
+ 
+-        excluded_zone_ids = set()
+-        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+-        if semantic_adapter is not None:
+-            try:
+-                if semantic_adapter.operation_siren_stronghold_percentage() == 0:
+-                    excluded_zone_ids.add(self.zone.zone_id)
+-                    logger.info(
+-                        f'Exclude cleared current stronghold zone {self.zone.zone_id}'
+-                    )
+-            except SemanticGateClosed:
+-                pass
++            excluded_zone_ids = set()
++            if session is not None and not managed:
++                try:
++                    if session.operation_siren_stronghold_percentage() == 0:
++                        excluded_zone_ids.add(self.zone.zone_id)
++                        logger.info(f'Exclude cleared current stronghold zone {self.zone.zone_id}')
++                except SemanticGateClosed:
++                    pass
+ 
+-        self.os_map_goto_globe()
+-        self.globe_update()
+-        zone = self.find_siren_stronghold(excluded_zone_ids=excluded_zone_ids)
+-        if zone is None:
+-            # No siren stronghold, delay next run to tomorrow.
++            self.os_map_goto_globe()
++            self.globe_update()
++            zone = self.find_siren_stronghold(excluded_zone_ids=excluded_zone_ids)
++            if zone is None:
++                self.config.task_delay(server_update=True)
++                self.config.task_stop()
++
++            if managed:
++                session.operation_siren_select_stronghold(zone.cn)
++            self.globe_enter(zone)
++            self.zone_init()
++            if managed and (self.zone.zone_id != zone.zone_id
++                            or session.operation_siren_stronghold_room(zone.cn) != 100):
++                raise SemanticGateClosed('Unexpected new stronghold destination or progress')
++            self.os_order_execute(recon_scan=True, submarine_call=False)
++        elif managed:
++            session.operation_siren_select_stronghold(self.zone.cn, retained=retained)
++
++        cleared = self.run_stronghold()
++        self.fleet_repair(revert=False)
++        self.handle_fleet_resolve(revert=False)
++        if managed:
++            session.operation_siren_finish_stronghold(cleared)
+             self.config.task_delay(server_update=True)
+             self.config.task_stop()
+-
+-        self.globe_enter(zone)
+-        self.zone_init()
+-        self.os_order_execute(recon_scan=True, submarine_call=False)
+-        self.run_stronghold()
+-
+-        self.fleet_repair(revert=False)
+-        self.handle_fleet_resolve(revert=False)
+ 
+     def os_stronghold(self):
+         while True:
+diff --git a/module/os/map.py b/module/os/map.py
+--- a/module/os/map.py
++++ b/module/os/map.py
+@@ -170,6 +170,12 @@
+         if (semantic_adapter is not None and self.config.task.command == 'OpsiAbyssal'
+                 and semantic_adapter.operation_siren_retained_abyssal()):
+             logger.info('Resume retained Operation Siren abyssal room')
++            return
++        limits = getattr(semantic_adapter, 'opsi_limits', None)
++        if (limits and getattr(limits, 'stronghold_cycles', 0)
++                and self.config.task.command == 'OpsiStronghold'
++                and semantic_adapter.operation_siren_stronghold_room(self.zone.cn) is not None):
++            logger.info('Resume retained Operation Siren stronghold')
+             return
+         in_month_boss_room = bool(
+             semantic_adapter is not None
+diff --git a/module/os/globe_operation.py b/module/os/globe_operation.py
+--- a/module/os/globe_operation.py
++++ b/module/os/globe_operation.py
+@@ -396,6 +396,11 @@
+             # Coordinate checkout uses a placeholder zone; its typed special
+             # pin remains the authority. Normal exploration has an exact name.
+             entry_name = zone.cn if pinned in ('SAFE', 'DANGEROUS') else None
++            limits = getattr(semantic_adapter, 'opsi_limits', None)
++            managed_hold = (limits and getattr(limits, 'stronghold_cycles', 0)
++                            and self.config.task.command == 'OpsiStronghold')
++            if managed_hold:
++                entry_name = zone.cn
+             if semantic_adapter.open().oracle.operation_siren_globe_zone_locked():
+                 logger.warning(f'Zone {zone} locked, neighbouring zones may not have been explored')
+                 if pinned == 'STRONGHOLD':
+@@ -422,6 +427,8 @@
+                 if map_visible:
+                     return
+                 if self.handle_action_point(zone=zone, pinned=pinned):
++                    if managed_hold:
++                        raise OSExploreError('Unexpected AP panel during managed stronghold travel')
+                     # The AP panel dismisses the selected-zone float panel.
+                     # A special-coordinate panel is restored asynchronously;
+                     # re-prove its exact type instead of selecting the normal
+@@ -459,7 +466,7 @@
+                     continue
+                 if self.appear_then_click(AUTO_SEARCH_REWARD, offset=(50, 50), interval=3):
+                     continue
+-                if attempt and attempt % 20 == 0:
++                if not managed_hold and attempt and attempt % 20 == 0:
+                     # The client can swallow the first exact entrance click
+                     # while closing the previous special-zone transition.
+                     # Match the bounded retry semantics of the legacy path,
+diff --git a/module/os/fleet.py b/module/os/fleet.py
+--- a/module/os/fleet.py
++++ b/module/os/fleet.py
+@@ -834,6 +834,7 @@
+                     semantic_session.click_operation_siren_relative_grid(
+                         click_target,
+                         prefer_adjacent_event=prefer_adjacent_event,
++                        fleet_relative=self.config.task.command == 'OpsiMonthBoss',
+                     )
+                 except SemanticGateClosed as exc:
+                     if 'relative target grid is absent' not in str(exc):
+@@ -842,6 +843,7 @@
+                     semantic_session.click_operation_siren_relative_grid(
+                         click_target,
+                         prefer_adjacent_event=prefer_adjacent_event,
++                        fleet_relative=self.config.task.command == 'OpsiMonthBoss',
+                     )
+                 moved = Timer(12, count=30).start()
+                 while 1:
+@@ -862,6 +864,9 @@
+                         logger.info(
+                             'Typed relative click did not move the fleet'
+                         )
++                        if self.config.task.command == 'OpsiMonthBoss':
++                            from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                            raise AlasSemanticActionDeferred('Arbiter approach did not change the radar')
+                         if selected[0] == 'question':
+                             # Selecting the event cell without walking locks
+                             # later OS movement until the fleet is clicked.
+@@ -1183,13 +1188,16 @@
+                         f'move by exact grid {tuple(step)}'
+                     )
+                     semantic_session.click_operation_siren_relative_grid(
+-                        tuple(int(value) for value in step)
++                        tuple(int(value) for value in step), fleet_relative=is_month
+                     )
+                     self.wait_until_walk_stable(
+                         confirm_timer=Timer(4, count=6),
+                         walk_out_of_step=False,
+                         drop=drop,
+                     )
++                    if is_month and list(semantic_session.operation_siren_radar_targets('boss')) == grids:
++                        from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                        raise AlasSemanticActionDeferred('Monthly boss did not move relative to the fleet')
+                     continue
+                 if target == (0, 0):
+                     logger.info(
+@@ -1335,6 +1343,67 @@
+                 else:
+                     logger.info('Fleet left boss, current fleet found')
+                     break
++
++    def semantic_prepare_month_boss(self):
++        """Approach a reviewed plate or buoy until the normal Arbiter is positively visible."""
++        from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++        session = self.device.semantic_adapter
++        previous = None
++        for _ in range(5):
++            for attempt in range(12):
++                try:
++                    route = session.operation_siren_month_boss_route()
++                except SemanticGateClosed as exc:
++                    if str(exc) not in ('normal Arbiter radar and map cells disagree',
++                                        'normal Arbiter fleet position is not stable',
++                                        'normal Arbiter marker has no matching model'):
++                        raise
++                else:
++                    if route.exit_portal is not None:
++                        return True
++                    if route.boss is not None:
++                        return False
++                    if route.switch not in (None, (0, 0)) or (route.buoy and route.switch is None):
++                        break
++                self.device.sleep(0.35)
++            else:
++                raise AlasSemanticActionDeferred('Arbiter target not yet proven in the selected room')
++            if route.switch is not None:
++                grid = route.switch
++            else:
++                # Original first question leg from the buoy. Do not walk
++                # toward an unobserved boss or treat an empty radar as victory.
++                grid = np.add(route.buoy, (1, -6))
++            grid = limit_walk(point_limit(grid, area=(-4, -2, 3, 2)))
++            step = tuple(int(value) for value in grid)
++            if step == (0, 0):
++                raise AlasSemanticActionDeferred('Monthly waypoint is already occupied without a boss')
++            logger.info(f'Approach monthly waypoint via {step}')
++            previous = session.click_operation_siren_month_waypoint(route, step, previous)
++            self.wait_until_walk_stable(confirm_timer=Timer(1.5, count=4), walk_out_of_step=False)
++        raise AlasSemanticActionDeferred('Monthly waypoint limit reached without a boss')
++
++    def semantic_month_boss_rewards(self):
++        """A phase reward can mount after the fleet has returned to the local map."""
++        session = self.device.semantic_adapter
++        closed = 0
++        exposed = 0
++        for _ in range(16):
++            self.device.sleep(0.4)
++            self.device.screenshot()
++            if session.operation_siren_reward_visible():
++                if closed >= 2 or not self.handle_map_get_items():
++                    raise SemanticGateClosed('Monthly battle reward is still covering the fleet')
++                closed += 1
++                exposed = 0
++                continue
++            if session.operation_siren_map_visible():
++                exposed += 1
++                if exposed >= (2 if closed else 5):
++                    return
++            else:
++                exposed = 0
++        raise SemanticGateClosed('Monthly battle did not return to an exposed local map')
+ 
+     def boss_clear(self, has_fleet_step=True, is_month=False):
+         """
+@@ -1441,14 +1510,16 @@
+                             )
+                         return bool(self.radar.select(is_enemy=True))
+ 
+-                    if in_semantic_boss_room and not month_boss_visible():
+-                        # Compass radar still lists a live Month Boss even when
+-                        # the model is off-screen.  An empty boss set after
+-                        # rewards means the previous fleet already killed it.
+-                        logger.info('BOSS clear')
+-                        self.map_exit()
+-                        return True
+-                    while not month_boss_visible():
++                    if in_semantic_boss_room:
++                        if semantic_session.operation_siren_month_boss_room_difficulty() == 'normal':
++                            if self.semantic_prepare_month_boss():
++                                logger.info('Confirmed the completed Arbiter exit portal')
++                                self.map_exit()
++                                return True
++                        if not month_boss_visible():
++                            from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                            raise AlasSemanticActionDeferred('A missing Arbiter marker is not a victory')
++                    while not in_semantic_boss_room and not month_boss_visible():
+                         self.relative_goto(has_fleet_step=True, is_question=True, relative_position=(1, -6), index=0)
+                         try:
+                             self.relative_goto(has_fleet_step=True, is_question=True, index=1)
+@@ -1461,6 +1532,8 @@
+ 
+                 # End
+                 if in_semantic_boss_room:
++                    if is_month:
++                        self.semantic_month_boss_rewards()
+                     if not self.appear(MAP_EXIT, offset=(20, 20)):
+                         # A failed fourth attempt is the one retained-room
+                         # transition that removes MAP_EXIT: the client has
+@@ -1485,6 +1558,12 @@
+                             and not any(self.semantic_current_fleet_unavailable())
+                         )
+                     )
++                    if not boss_remaining and is_month and (
++                            semantic_session.operation_siren_month_boss_room_difficulty() == 'normal'
++                    ):
++                        if semantic_session.operation_siren_month_boss_route().exit_portal is None:
++                            from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                            raise AlasSemanticActionDeferred('Monthly clear requires the normal Arbiter exit portal')
+                     if not boss_remaining:
+                         logger.info('BOSS clear')
+                         self.map_exit()
+diff --git a/module/os/tasks/month_boss.py b/module/os/tasks/month_boss.py
+--- a/module/os/tasks/month_boss.py
++++ b/module/os/tasks/month_boss.py
+@@ -40,73 +40,100 @@
+             check_adaptability=self.config.OpsiMonthBoss_CheckAdaptability,
+             force_run=self.config.OpsiMonthBoss_ForceRun,
+         )
+-        if self.is_in_opsi_explore():
+-            logger.info('OpsiExplore is under scheduling, stop OpsiMonthBoss')
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        limits = getattr(semantic_session, 'opsi_limits', None)
++        managed = bool(limits and limits.month_boss_cycles)
++        retained = semantic_session.operation_siren_month_boss_retained() if managed else None
++        if retained == 'hard':
++            logger.info('Leave retained hard Arbiter room to its owner')
+             self.config.task_delay(server_update=True)
+             self.config.task_stop()
+-
+-        logger.hr("OS clear Month Boss", level=1)
+-        logger.hr("Month Boss precheck", level=2)
+-        self.os_mission_enter()
+-        logger.attr('OpsiMonthBoss.Mode', month_boss_config.mode)
+-        if self.appear(OS_MONTHBOSS_NORMAL, offset=(20, 20)):
+-            logger.attr('Month boss difficulty', 'normal')
++        if retained == 'normal':
+             is_normal = True
+-        elif self.appear(OS_MONTHBOSS_HARD, offset=(20, 20)):
+-            logger.attr('Month boss difficulty', 'hard')
+-            is_normal = False
++            semantic_session.operation_siren_select_month_boss(retained=True)
+         else:
+-            logger.info("No Normal/Hard boss found, stop")
+-            self.os_mission_quit()
+-            self.month_boss_delay(is_normal=False, result=False)
+-            return True
+-        self.os_mission_quit()
+-
+-        if not is_normal and month_boss_config.mode == "normal":
+-            logger.info("Attack normal boss only but having hard boss, skip")
+-            self.month_boss_delay(is_normal=False, result=True)
+-            self.config.task_stop()
+-            return True
+-
+-        if month_boss_config.check_adaptability and not month_boss_config.force_run:
+-            self.os_map_goto_globe(unpin=False)
+-            adaptability = self.get_adaptability()
+-            if (np.array(adaptability) < (203, 203, 156)).any():
+-                logger.info("Adaptability is lower than suppression level, get stronger and come back")
++            if self.is_in_opsi_explore():
++                logger.info('OpsiExplore is under scheduling, stop OpsiMonthBoss')
+                 self.config.task_delay(server_update=True)
+                 self.config.task_stop()
+-            # No need to exit, reuse
+-            # self.os_globe_goto_map()
+-        elif month_boss_config.force_run:
+-            logger.warning('ForceRun enabled, bypass Month Boss adaptability precheck')
+ 
+-        # combat
+-        logger.hr("Month Boss goto", level=2)
+-        self.globe_goto(154)
+-        semantic_session = getattr(self.device, 'semantic_adapter', None)
+-        if (
+-                semantic_session is not None
+-                and self.appear(MAP_EXIT, offset=(20, 20))
+-        ):
+-            retained = (
+-                semantic_session.operation_siren_month_boss_room_difficulty()
+-            )
+-            requested = 'normal' if is_normal else 'hard'
+-            if retained != requested:
+-                logger.info(
+-                    f'Leave retained {retained} Month Boss room before '
+-                    f'entering {requested}'
++            logger.hr("OS clear Month Boss", level=1)
++            logger.hr("Month Boss precheck", level=2)
++            self.os_mission_enter()
++            logger.attr('OpsiMonthBoss.Mode', month_boss_config.mode)
++            if self.appear(OS_MONTHBOSS_NORMAL, offset=(20, 20)):
++                logger.attr('Month boss difficulty', 'normal')
++                is_normal = True
++            elif self.appear(OS_MONTHBOSS_HARD, offset=(20, 20)):
++                logger.attr('Month boss difficulty', 'hard')
++                is_normal = False
++            else:
++                logger.info("No Normal/Hard boss found, stop")
++                self.os_mission_quit()
++                self.month_boss_delay(is_normal=False, result=False)
++                return True
++            self.os_mission_quit()
++
++            if not is_normal and month_boss_config.mode == "normal":
++                logger.info("Attack normal boss only but having hard boss, skip")
++                self.month_boss_delay(is_normal=False, result=True)
++                self.config.task_stop()
++                return True
++
++            if managed and not semantic_session.opsi_month_boss_granted:
++                logger.info('No new normal Arbiter entry available today')
++                self.config.task_delay(server_update=True)
++                self.config.task_stop()
++            if month_boss_config.check_adaptability and not month_boss_config.force_run:
++                self.os_map_goto_globe(unpin=False)
++                adaptability = self.get_adaptability()
++                if (np.array(adaptability) < (203, 203, 156)).any():
++                    logger.info("Adaptability is lower than suppression level, get stronger and come back")
++                    self.config.task_delay(server_update=True)
++                    self.config.task_stop()
++                # No need to exit, reuse
++                # self.os_globe_goto_map()
++            elif month_boss_config.force_run:
++                logger.warning('ForceRun enabled, bypass Month Boss adaptability precheck')
++
++            if managed:
++                semantic_session.operation_siren_select_month_boss(retained=False)
++            # combat
++            logger.hr("Month Boss goto", level=2)
++            self.globe_goto(154)
++            if (
++                    semantic_session is not None
++                    and self.appear(MAP_EXIT, offset=(20, 20))
++            ):
++                retained = (
++                    semantic_session.operation_siren_month_boss_room_difficulty()
+                 )
+-                self.map_exit()
+-        if not self.appear(MAP_EXIT, offset=(20, 20)):
+-            self.handle_os_map_fleet_lock(enable=False)
+-        self.go_month_boss_room(is_normal=is_normal)
++                requested = 'normal' if is_normal else 'hard'
++                if retained != requested:
++                    logger.info(
++                        f'Leave retained {retained} Month Boss room before '
++                        f'entering {requested}'
++                    )
++                    self.map_exit()
++            if not self.appear(MAP_EXIT, offset=(20, 20)):
++                self.handle_os_map_fleet_lock(enable=False)
++            self.go_month_boss_room(is_normal=is_normal)
+         result = self.boss_clear(has_fleet_step=True, is_month=True)
+ 
+         # end
+         logger.hr("Month Boss repair", level=2)
+         self.fleet_repair(revert=False)
+         self.handle_fleet_resolve(revert=False)
++        if is_normal and result and semantic_session is not None:
++            self.os_mission_enter()
++            next_stage = semantic_session.operation_siren_month_boss_mission()
++            self.os_mission_quit()
++            if next_stage != 'hard':
++                from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                raise AlasSemanticActionDeferred('Normal Arbiter completion is not confirmed by the mission list')
++        if managed and not result:
++            self.config.task_delay(server_update=True)
++            self.config.task_stop()
+         self.month_boss_delay(is_normal=is_normal, result=result)
+ 
+     def month_boss_delay(self, is_normal=True, result=True):
+diff --git a/module/os/map_fleet_selector.py b/module/os/map_fleet_selector.py
+--- a/module/os/map_fleet_selector.py
++++ b/module/os/map_fleet_selector.py
+@@ -205,6 +205,9 @@
+                             raise SemanticGateClosed(
+                                 'Operation Siren fleet changed while opening selector'
+                             )
++                    if self.main.config.task.command == 'OpsiMonthBoss':
++                        from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                        raise AlasSemanticActionDeferred('Arbiter fleet selector did not open after one input')
+                     logger.warning(
+                         f'Fleet selector open click was swallowed, retry {attempt + 1}/3'
+                     )
+@@ -224,6 +227,9 @@
+                             logger.info(f'Ensure fleet to be {index}')
+                             return True
+                         break
++                if self.main.config.task.command == 'OpsiMonthBoss':
++                    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                    raise AlasSemanticActionDeferred('Arbiter fleet selection was not confirmed')
+                 logger.warning(
+                     f'Fleet {index} selection was not confirmed, retry {attempt + 1}/3'
+                 )
+diff --git a/module/os/tasks/month_boss.py b/module/os/tasks/month_boss.py
+--- a/module/os/tasks/month_boss.py
++++ b/module/os/tasks/month_boss.py
+@@ -124,13 +124,14 @@
+         logger.hr("Month Boss repair", level=2)
+         self.fleet_repair(revert=False)
+         self.handle_fleet_resolve(revert=False)
+-        if is_normal and result and semantic_session is not None:
++        if result and semantic_session is not None:
+             self.os_mission_enter()
+             next_stage = semantic_session.operation_siren_month_boss_mission()
+             self.os_mission_quit()
+-            if next_stage != 'hard':
++            if next_stage != ('hard' if is_normal else None):
+                 from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+-                raise AlasSemanticActionDeferred('Normal Arbiter completion is not confirmed by the mission list')
++                difficulty = 'Normal' if is_normal else 'Hard'
++                raise AlasSemanticActionDeferred(f'{difficulty} Arbiter completion is not confirmed by the mission list')
+         if managed and not result:
+             self.config.task_delay(server_update=True)
+             self.config.task_stop()
+@@ -163,7 +164,10 @@
+                 self.config.task_stop()
+         else:
+             if result:
+-                logger.info('Monthly boss hard cleared, task stop')
++                if month_boss_config.mode == 'normal':
++                    logger.info('Normal Arbiter complete. Leave the hard mission available')
++                else:
++                    logger.info('Monthly boss hard cleared, task stop')
+                 next_reset = get_os_next_reset()
+                 self.config.task_delay(target=next_reset)
+                 self.config.task_stop()
+diff --git a/module/os/map.py b/module/os/map.py
+--- a/module/os/map.py
++++ b/module/os/map.py
+@@ -172,6 +172,11 @@
+             logger.info('Resume retained Operation Siren abyssal room')
+             return
+         limits = getattr(semantic_adapter, 'opsi_limits', None)
++        if (limits and getattr(limits, 'obscure_cycles', 0)
++                and self.config.task.command == 'OpsiObscure'
++                and semantic_adapter.operation_siren_retained_obscure()):
++            logger.info('Resume retained Operation Siren obscure room')
++            return
+         if (limits and getattr(limits, 'stronghold_cycles', 0)
+                 and self.config.task.command == 'OpsiStronghold'
+                 and semantic_adapter.operation_siren_stronghold_room(self.zone.cn) is not None):
+diff --git a/module/os_handler/storage.py b/module/os_handler/storage.py
+--- a/module/os_handler/storage.py
++++ b/module/os_handler/storage.py
+@@ -280,11 +280,21 @@
+                 )
+                 self.storage_quit()
+                 return False
++            limits = getattr(semantic_adapter, 'opsi_limits', None)
++            managed = bool(limits and ((item == 'OBSCURE' and limits.obscure_cycles)
++                                       or (item == 'ABYSSAL' and limits.abyssal_cycles)))
+             if item == 'ABYSSAL' and not any(
+                 entry.item_type == item and entry.actionable for entry in state.items
+             ):
+                 semantic_adapter.refresh_frame()
+                 semantic_adapter.operation_siren_storage_scroll_for_abyssal()
++            if managed:
++                visible = [entry for entry in semantic_adapter.operation_siren_storage_state().items
++                           if entry.item_type == item and entry.actionable]
++                if not visible or visible[0].count != 1:
++                    logger.info('No eligible single coordinate at the selected inventory position')
++                    self.storage_quit()
++                    return False
+             semantic_adapter.refresh_frame()
+             semantic_adapter.click_operation_siren_storage_item(item)
+             detail_timer = Timer(3, count=3).start()
+@@ -296,7 +306,7 @@
+                     raise SemanticGateClosed(
+                         f'{item} coordinate detail did not become exact and actionable'
+                     )
+-                if detail_timer.reached():
++                if not managed and detail_timer.reached():
+                     # The inventory entrance animation can swallow the first
+                     # exact card tap. Re-prove the typed card before retrying.
+                     semantic_adapter.refresh_frame()
+@@ -304,8 +314,14 @@
+                     detail_timer.reset()
+             semantic_adapter.refresh_frame()
+             destination = None
+-            limits = getattr(semantic_adapter, 'opsi_limits', None)
+-            if item == 'ABYSSAL' and limits and limits.abyssal_cycles:
++            if managed and item == 'OBSCURE':
++                detail = semantic_adapter.operation_siren_storage_detail()
++                if not detail or not detail[0].startswith('海域坐标:'):
++                    raise SemanticGateClosed('Obscure coordinate lost its destination')
++                destination = self.name_to_zone(detail[0].split(':', 1)[1])
++                semantic_adapter.click_operation_siren_obscure_coordinate(
++                    destination.zone_id, destination.cn, destination.hazard_level)
++            elif managed and item == 'ABYSSAL':
+                 detail = semantic_adapter.operation_siren_storage_detail()
+                 if not detail or not detail[0].startswith('塞壬坐标:'):
+                     raise SemanticGateClosed('Abyssal coordinate lost its destination')
+@@ -318,6 +334,10 @@
+             checkout_confirmed = False
+             for _ in self.loop():
+                 if semantic_adapter.operation_siren_storage_checkout_prompt_visible():
++                    if managed and checkout_confirmed:
++                        if transition_timer.reached():
++                            raise SemanticGateClosed('Coordinate confirmation did not close')
++                        continue
+                     semantic_adapter.click_operation_siren_storage_checkout_confirm()
+                     checkout_confirmed = True
+                     continue
+@@ -341,11 +361,15 @@
+             self.zone_type_select((item,))
+             if destination is not None:
+                 pinned = semantic_adapter.operation_siren_globe_state()
+-                if (pinned.zone_name != destination.cn or pinned.zone_type != '深渊海域'
++                expected = '隐秘海域' if item == 'OBSCURE' else '深渊海域'
++                if (pinned.zone_name != destination.cn or pinned.zone_type != expected
+                         or pinned.danger_level != destination.hazard_level):
+-                    raise SemanticGateClosed('Abyssal coordinate pinned an unexpected zone')
++                    raise SemanticGateClosed('Coordinate pinned an unexpected zone')
+                 self.globe_enter(zone=destination)
+-                semantic_adapter.verify_operation_siren_abyssal_entry()
++                if item == 'OBSCURE':
++                    semantic_adapter.verify_operation_siren_obscure_entry()
++                else:
++                    semantic_adapter.verify_operation_siren_abyssal_entry()
+             else:
+                 self.globe_enter(zone=self.name_to_zone(72))
+             return True
+diff --git a/module/os/tasks/obscure.py b/module/os/tasks/obscure.py
+--- a/module/os/tasks/obscure.py
++++ b/module/os/tasks/obscure.py
+@@ -15,12 +15,22 @@
+             force_run=self.config.OpsiObscure_ForceRun,
+         )
+         logger.hr('OS clear obscure', level=1)
+-        self.cl1_ap_preserve()
+-        if obscure_config.force_run:
+-            logger.info('OS obscure finish is under force run')
++        semantic_adapter = getattr(getattr(self, 'device', None), 'semantic_adapter', None)
++        limits = getattr(semantic_adapter, 'opsi_limits', None)
++        managed = bool(limits and limits.obscure_cycles)
++        retained = managed and semantic_adapter.operation_siren_retained_obscure()
++        if not retained:
++            if managed and (not semantic_adapter.operation_siren_coordinate_checkout_allowed()
++                            or semantic_adapter.operation_siren_state().action_points < 100):
++                logger.info('No daily obscure allowance or less than 100 current AP')
++                self.config.task_delay(server_update=True)
++                self.config.task_stop()
++            self.cl1_ap_preserve()
++            if obscure_config.force_run:
++                logger.info('OS obscure finish is under force run')
+ 
+-        result = self.storage_get_next_item('OBSCURE', use_logger=self.config.OpsiGeneral_UseLogger)
+-        if not result:
++        if not retained and not self.storage_get_next_item(
++                'OBSCURE', use_logger=self.config.OpsiGeneral_UseLogger):
+             # No obscure coordinates, delay next run to tomorrow.
+             if get_os_reset_remain() > 0:
+                 self.config.task_delay(server_update=True)
+@@ -35,12 +45,12 @@
+             STORY_OPTION=0,
+         )
+         self.zone_init()
+-        self.fleet_set(self.config.OpsiFleet_Fleet)
+-        self.os_order_execute(
+-            recon_scan=True,
+-            submarine_call=self.config.OpsiFleet_Submarine)
++        if not retained:
++            self.fleet_set(self.config.OpsiFleet_Fleet)
++            self.os_order_execute(
++                recon_scan=True,
++                submarine_call=self.config.OpsiFleet_Submarine)
+         rescan = 'current'
+-        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+         if semantic_adapter is not None:
+             if not self.is_in_special_zone():
+                 raise SemanticGateClosed(
+@@ -53,10 +63,16 @@
+             # no-rescan contract under the typed runtime.
+             logger.info('Skip Campaign map rescan in typed obscure special zone')
+             rescan = False
+-        self.run_auto_search(rescan=rescan)
++        if not retained or semantic_adapter.operation_siren_obscure_exit_passage_position() is None:
++            self.run_auto_search(rescan=rescan)
+ 
+         self.map_exit()
+         self.handle_after_auto_search()
++        if managed:
++            if semantic_adapter.operation_siren_retained_obscure():
++                raise SemanticGateClosed('Obscure coordinate has not returned to a regular map')
++            self.config.task_delay(server_update=True)
++            self.config.task_stop()
+ 
+     def os_obscure(self):
+         while True:
+diff --git a/module/os/fleet.py b/module/os/fleet.py
+--- a/module/os/fleet.py
++++ b/module/os/fleet.py
+@@ -1124,6 +1124,7 @@
+             # that HUD number must not skip the remaining fleets.
+             intended_fleet = semantic_session.operation_siren_current_fleet()
+             restores = 0
++            last_target = None
+             while 1:
+                 unavailable = False
+                 if is_month:
+@@ -1152,7 +1153,11 @@
+                                 f'move it off then restore fleet {intended_fleet}'
+                             )
+                             self.semantic_month_boss_leave_boss_cell(drop=drop)
++                            if (0, 0) in semantic_session.operation_siren_radar_targets('boss'):
++                                from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                                raise AlasSemanticActionDeferred('Covering fleet did not leave the Arbiter cell')
+                             self.fleet_set(intended_fleet)
++                            last_target = None
+                             continue
+                         unavailable = (
+                             semantic_session.operation_siren_fleet_already_defeated(
+@@ -1203,11 +1208,15 @@
+                     logger.info(
+                         f'Boss shares the fleet cell; click its exact event {location}'
+                     )
++                if is_month and last_target == target:
++                    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                    raise AlasSemanticActionDeferred('Arbiter position unchanged after the previous challenge input')
+                 semantic_session.begin_operation_siren_boss_combat()
+                 try:
+                     semantic_session.click_operation_siren_radar_boss(
+                         target
+                     )
++                    last_target = target
+                 except SemanticGateClosed as exc:
+                     if 'boss target changed before input' not in str(exc):
+                         raise
+@@ -1344,19 +1353,23 @@
+                     logger.info('Fleet left boss, current fleet found')
+                     break
+ 
+-    def semantic_prepare_month_boss(self):
+-        """Approach a reviewed plate or buoy until the normal Arbiter is positively visible."""
++    def semantic_prepare_month_boss(self, difficulty='normal'):
++        """Approach a reviewed plate or buoy until the selected Arbiter is visible."""
+         from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+         session = self.device.semantic_adapter
+         previous = None
+         for _ in range(5):
+             for attempt in range(12):
+                 try:
+-                    route = session.operation_siren_month_boss_route()
++                    route = session.operation_siren_month_boss_route(difficulty)
+                 except SemanticGateClosed as exc:
+-                    if str(exc) not in ('normal Arbiter radar and map cells disagree',
+-                                        'normal Arbiter fleet position is not stable',
+-                                        'normal Arbiter marker has no matching model'):
++                    waiting_for_switch = (
++                        previous is not None and str(exc) == 'selected Arbiter map is not fully visible'
++                    )
++                    if not waiting_for_switch and str(exc) not in (
++                            'Arbiter radar and map cells disagree',
++                            'Arbiter fleet position is not stable',
++                            'Arbiter marker has no matching model'):
+                         raise
+                 else:
+                     if route.exit_portal is not None:
+@@ -1386,20 +1399,25 @@
+     def semantic_month_boss_rewards(self):
+         """A phase reward can mount after the fleet has returned to the local map."""
+         session = self.device.semantic_adapter
+-        closed = 0
+         exposed = 0
+-        for _ in range(16):
++        for _ in range(24):
+             self.device.sleep(0.4)
+             self.device.screenshot()
++            # The hard clear can have two phase drops, a confirmation and a
++            # final mission drop. Every page is checked afresh at dispatch.
+             if session.operation_siren_reward_visible():
+-                if closed >= 2 or not self.handle_map_get_items():
++                if not self.handle_map_get_items():
+                     raise SemanticGateClosed('Monthly battle reward is still covering the fleet')
+-                closed += 1
++                exposed = 0
++                continue
++            observation = session.open()._require_frame_observation_oracle()
++            if observation.event_story_dialogue_visible():
++                self.story_skip()
+                 exposed = 0
+                 continue
+             if session.operation_siren_map_visible():
+                 exposed += 1
+-                if exposed >= (2 if closed else 5):
++                if exposed >= 5:
+                     return
+             else:
+                 exposed = 0
+@@ -1511,11 +1529,11 @@
+                         return bool(self.radar.select(is_enemy=True))
+ 
+                     if in_semantic_boss_room:
+-                        if semantic_session.operation_siren_month_boss_room_difficulty() == 'normal':
+-                            if self.semantic_prepare_month_boss():
+-                                logger.info('Confirmed the completed Arbiter exit portal')
+-                                self.map_exit()
+-                                return True
++                        difficulty = semantic_session.operation_siren_month_boss_room_difficulty()
++                        if self.semantic_prepare_month_boss(difficulty):
++                            logger.info('Confirmed the completed Arbiter exit portal')
++                            self.map_exit()
++                            return True
+                         if not month_boss_visible():
+                             from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+                             raise AlasSemanticActionDeferred('A missing Arbiter marker is not a victory')
+@@ -1558,12 +1576,10 @@
+                             and not any(self.semantic_current_fleet_unavailable())
+                         )
+                     )
+-                    if not boss_remaining and is_month and (
+-                            semantic_session.operation_siren_month_boss_room_difficulty() == 'normal'
+-                    ):
+-                        if semantic_session.operation_siren_month_boss_route().exit_portal is None:
++                    if not boss_remaining and is_month:
++                        if semantic_session.operation_siren_month_boss_route(difficulty).exit_portal is None:
+                             from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+-                            raise AlasSemanticActionDeferred('Monthly clear requires the normal Arbiter exit portal')
++                            raise AlasSemanticActionDeferred('Monthly clear requires an Arbiter exit portal')
+                     if not boss_remaining:
+                         logger.info('BOSS clear')
+                         self.map_exit()
+diff --git a/module/handler/info_handler.py b/module/handler/info_handler.py
+--- a/module/handler/info_handler.py
++++ b/module/handler/info_handler.py
+@@ -473,7 +473,13 @@
+                 return True
+             if observation.event_story_dialogue_visible():
+                 option_count = observation.event_story_option_count()
++                from alas_headless.adapter.task_lifecycle import current_semantic_task
++                arbiter = current_semantic_task() == 'opsi_month_boss'
+                 if option_count:
++                    if arbiter and observation.operation_siren_arbiter_clear_confirmation():
++                        semantic_adapter.click_operation_siren_arbiter_confirmation()
++                        self.story_popup_timeout.reset()
++                        return True
+                     logger.attr('Story_options', option_count)
+                     semantic_adapter.refresh_frame()
+                     from alas_headless import SemanticGateClosed
+@@ -492,8 +498,21 @@
+                     return True
+                 if self.config.STORY_ALLOW_SKIP:
+                     logger.info('Modern event story -> semantic skip')
++                    from alas_headless import SemanticGateClosed
++                    prior = observation.read_state() if arbiter else None
++                    dispatch_count = oracle.input_dispatch_count
+                     semantic_adapter.refresh_frame()
+-                    semantic_adapter.click_event_story_skip()
++                    try:
++                        semantic_adapter.click_event_story_skip()
++                    except SemanticGateClosed as exc:
++                        # A phase drop can replace the dialogue between the
++                        # ALAS observation and the input guard. Never retry a
++                        # submitted skip, or infer a victory from the drop.
++                        if (arbiter and str(exc) == 'event story dialogue identity is absent'
++                                and oracle.input_dispatch_count == dispatch_count
++                                and semantic_adapter.operation_siren_story_replaced_by_arbiter_award(prior)):
++                            return False
++                        raise
+                     self.story_popup_timeout.reset()
+                     return True
+                 return False
+diff --git a/module/os/fleet.py b/module/os/fleet.py
+--- a/module/os/fleet.py
++++ b/module/os/fleet.py
+@@ -1757,9 +1757,11 @@
+             if target is None:
+                 self._nearest_object_click_timer.reset()
+                 return False
+-            semantic_adapter.click_operation_siren_daemon_target(target)
++            # run_once distinguishes an accepted move from idle polling.
++            # Completion still requires observing the next map or battle.
++            receipt = semantic_adapter.click_operation_siren_daemon_target(target)
+             self._nearest_object_click_timer.reset()
+-            return
++            return receipt is not None
+ 
+         self.update_os()
+         self.view.predict()
+diff --git a/module/os/fleet.py b/module/os/fleet.py
+--- a/module/os/fleet.py
++++ b/module/os/fleet.py
+@@ -1759,7 +1759,15 @@
+                 return False
+             # run_once distinguishes an accepted move from idle polling.
+             # Completion still requires observing the next map or battle.
+-            receipt = semantic_adapter.click_operation_siren_daemon_target(target)
++            if getattr(target, 'approach_range', 0):
++                # Keep Radar.nearest_object camera limits and ALAS fleet
++                # stepping. The typed port rechecks the enemy and free cell.
++                grid = point_limit(target.source_position, area=(-4, -3, 3, 3))
++                step = self.fleet_walk_limit(np.array(grid), step=target.approach_range)
++                receipt = semantic_adapter.click_operation_siren_daemon_target(
++                    target, step=tuple(int(n) for n in step))
++            else:
++                receipt = semantic_adapter.click_operation_siren_daemon_target(target)
+             self._nearest_object_click_timer.reset()
+             return receipt is not None
+ 

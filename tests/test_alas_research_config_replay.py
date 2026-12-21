@@ -14,18 +14,19 @@ from alas_headless.alas_research_config_contract import (
 )
 from alas_headless.alas_research_config_replay import verify_research_config
 from alas_headless.semantic_oracle import SemanticGateClosed
+from tests.alas_test_source import patched_alas_root
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 
 
 class ResearchConfigReplayTests(unittest.TestCase):
     def test_contract_matches_exact_pinned_public_surface(self):
-        if not LIVE_ALAS.joinpath("module/config/argument/args.json").is_file():
+        source_root = patched_alas_root()
+        if not source_root.joinpath("module/config/argument/args.json").is_file():
             self.skipTest("local pinned ALAS verification tree is unavailable")
         args = json.loads(
-            LIVE_ALAS.joinpath("module/config/argument/args.json").read_text(
+            source_root.joinpath("module/config/argument/args.json").read_text(
                 encoding="utf-8"
             )
         )["Research"]["Research"]
@@ -100,9 +101,10 @@ class ResearchConfigReplayTests(unittest.TestCase):
                     self.assertIsNone(snapshot.custom_filter)
 
     def test_exact_live_patched_tree_when_available(self):
-        if not LIVE_ALAS.joinpath("module/research/selector.py").is_file():
+        source_root = patched_alas_root()
+        if not source_root.joinpath("module/research/selector.py").is_file():
             self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        result = verify_research_config(LIVE_ALAS)
+        result = verify_research_config(source_root)
         self.assertTrue(result["passed"])
         self.assertEqual(result["public_preset_count"], 26)
         self.assertEqual(result["resource_policy_rows"], 36)

@@ -3,6 +3,7 @@ from unittest.mock import Mock
 import pytest
 from alas_headless import AlasSemanticAdapter, AlasSemanticSession
 from tests.semantic_support.adapter_fixtures import FakeOracle, NamedButton
+from tests.semantic_support.observer_fixtures import FakeBackend, make_button, make_oracle
 
 
 @pytest.mark.parametrize('owner', ['beacon', 'assist'])
@@ -37,3 +38,34 @@ def test_meta_return_releases_only_accepted_result_on_new_proven_page(
         s._live_combat_visible.assert_not_called()
         assert s._combat_last_result_receipt is None
     assert o.click_calls == []
+
+
+@pytest.mark.parametrize("case", ["valid", "assist", "missing", "duplicate", "covered", "stale"])
+def test_own_beacon_can_return_to_preparation_only_after_an_accepted_result(case):
+    detail = "UICamera/Canvas/UIMain/WorldBossUI(Clone)/pages/CurrentWorldBossDetailUI(Clone)/"
+    prep = "OverlayCamera/Overlay/UIMain/PreCombatUI(Clone)/"
+    paths = [detail + "list_btn", detail + "btns/help_btn", detail + "btns/start_btn",
+             prep + "adapt/right/start", prep + "blur_panel/top/back_btn"]
+    buttons = [make_button(path.split("/")[-1], path, raycast_top=None) for path in paths]
+    if case == "missing":
+        buttons.pop(1)
+    if case == "duplicate":
+        buttons.append(dict(buttons[-1]))
+    if case == "covered":
+        buttons[-1]["raycast_top"] = False
+    backend = FakeBackend(buttons)
+    oracle = make_oracle(backend)
+    adapter = AlasSemanticAdapter(oracle, package_gate=lambda: None)
+    if case == "assist":
+        adapter.begin_meta_assist()
+    else:
+        adapter.begin_meta_beacon()
+    adapter._operation_siren_combat_active = True
+    session = AlasSemanticSession("emulator-test", oracle.fingerprint.driver_revision)
+    session.adapter = adapter
+    session.open = lambda: adapter
+    session._live_combat_visible = Mock(return_value=())
+    session._combat_last_result_receipt = SimpleNamespace(generation=10 if case == "stale" else 9)
+    assert session.appear(NamedButton("BATTLE_PREPARATION")) is (case == "valid")
+    assert adapter.operation_siren_combat_committed() is (case != "valid")
+    assert not backend.taps

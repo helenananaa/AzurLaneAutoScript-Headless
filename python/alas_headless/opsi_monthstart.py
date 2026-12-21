@@ -71,10 +71,48 @@ SAMPLE_RESOURCES = frozenset(('STORAGE_CHECK', 'STORAGE_USE', 'BOX_USE',
                              'GET_ADAPTABILITY'))
 
 
+_BUFF_ROOT = 'OverlayCamera/Overlay/UIMain/SVGlobalBuff(Clone)'
+
+
+def _verify_sample_buff(oracle, state, selected):
+    ui = oracle.read_ui_state()
+    if (oracle.fingerprint.package != 'com.bilibili.azurlane' or ui.generation != state.generation
+            or ui.skipped_count or ui.image_truncated or ui.snapshot['text_truncated']
+            or selected.item_id not in SAMPLE_TYPES or selected.count < 1):
+        raise SemanticGateClosed('tuning sample reward is not coherent')
+    kind = (selected.item_id - 301) % 3
+    buff = str(401 + kind)
+    label = ('攻击', '耐久', '恢复')[kind]
+    delta = 5 if selected.item_id < 304 else 10
+    base = _BUFF_ROOT + '/frame/buff_panel/'
+    before = _text(ui, base + 'info/value_before')
+    after = _text(ui, base + 'info/value')
+    if (_text(ui, base + 'info/name') != '适应性调整-' + label
+            or not re.fullmatch('[0-9]+', before) or not re.fullmatch('[0-9]+', after)
+            or int(after) - int(before) != delta):
+        raise SemanticGateClosed('tuning sample reward does not match the selected effect')
+    icons = [i for i in ui.images if _active(i) and i.path.startswith(base + 'buff_bg/')]
+    close = [i for i in ui.images if _active(i) and i.path == _BUFF_ROOT + '/frame/close']
+    if (len(icons) != 1 or icons[0].truncated or icons[0].path != base + 'buff_bg/' + buff
+            or icons[0].sprite != 'buff_' + buff or len(close) != 1
+            or close[0].truncated or close[0].sprite != 'touch_to_continue'):
+        raise SemanticGateClosed('tuning sample reward icons are ambiguous')
+    inventory = oracle.operation_siren_storage_state()
+    remaining = sum(i.count for i in inventory.items if i.item_id == selected.item_id)
+    if inventory.generation != state.generation or remaining != selected.count - 1:
+        raise SemanticGateClosed('tuning sample inventory delta is unproven')
+
+
 def sample_surface(oracle, selected):
     """Translate the current item surface, without advancing ALAS's use loop."""
     state = oracle.read_state()
     roots = [v for v in state.buttons if _active(v) and v.path.endswith('/WorldWeaknessUpgradeWindow(Clone)')]
+    buffs = [v for v in state.buttons if _active(v) and v.path == _BUFF_ROOT]
+    if buffs:
+        if len(buffs) != 1 or roots:
+            raise SemanticGateClosed('tuning sample reward owner is ambiguous')
+        _verify_sample_buff(oracle, state, selected)
+        return 'GET_ADAPTABILITY', state, buffs[0]
     if roots:
         if len(roots) != 1:
             raise SemanticGateClosed('tuning sample reward owner is ambiguous')
@@ -119,6 +157,14 @@ class SampleUse:
 
     def click(self, oracle, name):
         resource, state, target = sample_surface(oracle, self.selected)
+        if self.receipts and state.generation <= self.receipts[-1].generation:
+            raise SemanticGateClosed('tuning sample surface did not advance')
+        if (target is not None and target.path == _BUFF_ROOT
+                and (not self.receipts or self.receipts[-1].semantic_id != 'os/sample/storage_use')):
+            raise SemanticGateClosed('tuning sample reward has no preceding use')
+        expected_id = self.selected.name if name == self.selected.name else 'os/sample/' + resource.lower()
+        if any(receipt.semantic_id == expected_id for receipt in self.receipts):
+            raise SemanticGateClosed('tuning sample control did not transition')
         if name == self.selected.name and resource == 'STORAGE_CHECK':
             receipt = select_sample(oracle, self.selected)
         else:

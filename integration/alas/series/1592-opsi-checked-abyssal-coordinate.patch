@@ -1,0 +1,39 @@
+diff --git a/module/os_handler/storage.py b/module/os_handler/storage.py
+--- a/module/os_handler/storage.py
++++ b/module/os_handler/storage.py
+@@ -303,7 +303,17 @@
+                     semantic_adapter.click_operation_siren_storage_item(item)
+                     detail_timer.reset()
+             semantic_adapter.refresh_frame()
+-            semantic_adapter.click_operation_siren_storage_detail_checkout()
++            destination = None
++            limits = getattr(semantic_adapter, 'opsi_limits', None)
++            if item == 'ABYSSAL' and limits and limits.abyssal_cycles:
++                detail = semantic_adapter.operation_siren_storage_detail()
++                if not detail or not detail[0].startswith('塞壬坐标:'):
++                    raise SemanticGateClosed('Abyssal coordinate lost its destination')
++                destination = self.name_to_zone(detail[0].split(':', 1)[1])
++                semantic_adapter.click_operation_siren_abyssal_coordinate(
++                    destination.zone_id, destination.cn, destination.hazard_level)
++            else:
++                semantic_adapter.click_operation_siren_storage_detail_checkout()
+             transition_timer = Timer(30, count=1).start()
+             checkout_confirmed = False
+             for _ in self.loop():
+@@ -329,7 +339,15 @@
+                         f'{item} checkout did not produce an exact typed zone pin'
+                     )
+             self.zone_type_select((item,))
+-            self.globe_enter(zone=self.name_to_zone(72))
++            if destination is not None:
++                pinned = semantic_adapter.operation_siren_globe_state()
++                if (pinned.zone_name != destination.cn or pinned.zone_type != '深渊海域'
++                        or pinned.danger_level != destination.hazard_level):
++                    raise SemanticGateClosed('Abyssal coordinate pinned an unexpected zone')
++                self.globe_enter(zone=destination)
++                semantic_adapter.verify_operation_siren_abyssal_entry()
++            else:
++                self.globe_enter(zone=self.name_to_zone(72))
+             return True
+         if SCROLL_STORAGE.appear(main=self):
+             SCROLL_STORAGE.set_top(main=self)

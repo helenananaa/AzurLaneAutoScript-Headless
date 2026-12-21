@@ -1,0 +1,26 @@
+diff --git a/module/os/tasks/abyssal.py b/module/os/tasks/abyssal.py
+--- a/module/os/tasks/abyssal.py
++++ b/module/os/tasks/abyssal.py
+@@ -62,15 +62,14 @@
+         managed = bool(limits and limits.abyssal_cycles)
+         retained = session is not None and session.operation_siren_retained_abyssal()
+         if not retained:
++            if managed and (not session.operation_siren_coordinate_checkout_allowed()
++                            or session.operation_siren_state().action_points < 100):
++                logger.info('No daily abyssal allowance or less than 100 current AP')
++                self.config.task_delay(server_update=True)
++                self.config.task_stop()
+             self.cl1_ap_preserve()
+-            if managed:
+-                if (not session.operation_siren_coordinate_checkout_allowed()
+-                        or session.operation_siren_state().action_points < 100):
+-                    logger.info('No daily abyssal allowance or less than 100 current AP')
+-                    self.config.task_delay(server_update=True)
+-                    self.config.task_stop()
+-                if limits.abyssal_loggers:
+-                    self._activate_abyssal_logger(session)
++            if managed and limits.abyssal_loggers:
++                self._activate_abyssal_logger(session)
+             with self.config.temporary(STORY_ALLOW_SKIP=False):
+                 result = self.storage_get_next_item('ABYSSAL', use_logger=self.config.OpsiGeneral_UseLogger)
+             if not result:

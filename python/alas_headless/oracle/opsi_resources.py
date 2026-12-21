@@ -844,6 +844,30 @@ class OpsiResourcesOracle:
 
         state = self.read_state()
         ui_state = self.read_ui_state()
+        if getattr(getattr(self, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane":
+            # The home prompt is shared across scenes. Require the underlying
+            # WorldUI, stage title, back control and both exact button labels.
+            if (not state.generation <= ui_state.generation <= state.generation + 2
+                    or len(self._matches(state, "os/page/back")) != 1
+                    or len(self._matches(state, "os/exit/confirm")) != 1
+                    or len(self._matches(state, "os/exit/cancel")) != 1
+                    or ui_state.image_truncated or ui_state.skipped_count
+                    or not any(i.active_in_hierarchy and i.active_and_enabled and not i.truncated
+                               and i.path.startswith("UICamera/Canvas/UIMain/WorldUI(Clone)/")
+                               for i in ui_state.images)):
+                return None
+            root = "OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/"
+            labels = {root + "msg_panel/content": "Return to the home screen?",
+                      root + "button_container/custom_button_1(Clone)/pic": "Confirm",
+                      root + "button_container/custom_button_2(Clone)/pic": "Cancel"}
+            stage = "LevelCamera/Canvas/LevelOrigin/top/adapt/top_stage/title/name"
+            active = [t for t in ui_state.texts if t.active_in_hierarchy and t.active_and_enabled
+                      and not t.truncated and t.bounds is not None]
+            if (len([t for t in active if t.path == stage and t.text.strip()]) == 1
+                    and all([t.text.strip() for t in active if t.path == key] == [value]
+                            for key, value in labels.items())):
+                return state
+            return None
         zone_titles = tuple(
             text.text.strip()
             for text in ui_state.texts
@@ -1049,8 +1073,10 @@ class OpsiResourcesOracle:
             return len(texts) == 1 and not texts[0].truncated and texts[0].text.strip() == expected
         graphics = [image for image in ui.images if image.path == target.path
                     and image.active_in_hierarchy and image.active_and_enabled]
-        if not (label(target.path+'/pic', '离开')
-                and label(root+'/Window/Fixed/top/bg/obtain/title/title_en', 'TOTAL REWARDS')
+        en = self.fingerprint.package == 'com.YoStarEN.AzurLane'
+        title = root + '/Window/Fixed/top/bg/obtain/title'
+        if not (label(target.path+'/pic', 'Exit' if en else '离开')
+                and label(title if en else title+'/title_en', 'Total Rewards' if en else 'TOTAL REWARDS')
                 and len(graphics) == 1):
             return False
         graphic = graphics[0]

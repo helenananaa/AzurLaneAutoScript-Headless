@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Optional, Tuple
 from .contracts import (
@@ -19,7 +20,7 @@ class OpsiShopOracle:
 
     @staticmethod
     def _canonical_operation_siren_shop_name(
-        display_name: str, icon_sprite: str
+        display_name: str, icon_sprite: str, *, en: bool = False
     ) -> str:
         names = {
             "超空泡发生器": "SupercavitationGenerator",
@@ -36,8 +37,29 @@ class OpsiShopOracle:
             "Wxingdonglihuifu2": "ActionPoint50",
             "Wxingdonglihuifu3": "ActionPoint100",
         }
+        if en and icon_sprite.startswith("Wsucaixiang"):
+            # The EN container tiers run in reverse sprite order.
+            tiers = {"Wsucaixiang3": "T1", "Wsucaixiang2": "T2", "Wsucaixiang1": "T3"}
+            tier = tiers.get(icon_sprite)
+            if not tier or display_name != tier + " Developm..":
+                raise SemanticGateClosed("EN development material tier is inconsistent")
+            return "DevelopmentMaterial" + tier
         if icon_sprite in sprite_names:
             return sprite_names[icon_sprite]
+        if en:
+            # EN renders abbreviated labels. Never infer an item from a
+            # prefix alone, even for records that the filter will skip.
+            english = {
+                ("Supercavita..", "21131"): "SupercavitationGenerator",
+                ("Neuroplasti..", "21121"): "NeuroplasticProstheticArm",
+                ("Nanoceramic..", "21111"): "NanoceramicAlloy",
+                ("Crystallize..", "21101"): "CrystallizedHeatResistantSteel",
+                ("T1 META Uni..", "16031"): "METARedBook",
+                ("T2 META Uni..", "16032"): "METARedBook",
+            }
+            if (display_name, icon_sprite) in english:
+                return english[display_name, icon_sprite]
+            raise SemanticGateClosed("unreviewed EN port item")
         if display_name in names:
             return names[display_name]
         if display_name.startswith("META通用战术") and icon_sprite in (
@@ -60,6 +82,9 @@ class OpsiShopOracle:
         ):
             raise SemanticGateClosed("Operation Siren shop snapshots are not coherent")
         root = "OverlayCamera/Overlay/UIMain/blur_panel/adapt/new_shop/"
+        en = self.fingerprint.package == "com.YoStarEN.AzurLane"
+        expected_ports = (("NY City", "Liverpool", "St. Petersburg", "Gibraltar") if en else
+                          ("NY", "利维浦", "圣彼得伯格", "直布罗特"))
         currency_names = tuple(
             text
             for text in ui_state.texts
@@ -67,7 +92,7 @@ class OpsiShopOracle:
             and text.active_in_hierarchy
             and text.active_and_enabled
             and not text.truncated
-            and text.text.strip() == "特别兑换凭证"
+            and text.text.strip() == ("Special Item Tokens" if en else "特别兑换凭证")
         )
         currency_values = tuple(
             text
@@ -90,7 +115,7 @@ class OpsiShopOracle:
         if (
             len(currency_names) != 1
             or len(currency_values) != 1
-            or ports != sorted(("NY", "利维浦", "圣彼得伯格", "直布罗特"))
+            or ports != sorted(expected_ports)
         ):
             raise SemanticGateClosed(
                 "unified Operation Siren shop identity is not proven"
@@ -169,8 +194,23 @@ class OpsiShopOracle:
                 raise SemanticGateClosed("Operation Siren shop card icon is ambiguous")
             return matches[0]
 
+        if en:
+            # The unified list mounts off-screen groups, including their
+            # interactable buttons. Only expose complete cards to ALAS.
+            tracks = [i for i in ui_state.images
+                      if i.path == root + "frame/content/right/page/view/Scrollbar"
+                      and i.active_in_hierarchy and i.active_and_enabled]
+            if (len(tracks) != 1 or not tracks[0].bounds or tracks[0].truncated
+                    or tracks[0].sprite != "sroll_bg" or ui_state.image_truncated
+                    or ui_state.skipped_count or self._blocking_rules(state, "os/shop/back")):
+                raise SemanticGateClosed("EN port store viewport is not proven")
+            viewport = tracks[0].bounds
         result = []
         for index, card in enumerate(cards):
+            if en and not (0 <= card.bounds.left < card.bounds.right <= viewport.left <= self.fingerprint.width
+                           and 0 <= viewport.top <= card.bounds.top < card.bounds.bottom
+                           <= viewport.bottom <= self.fingerprint.height):
+                continue
             display_name = centered_text(card, "/name_mask/name", r".+")
             amount = int(centered_text(card, "/IconTpl/icon_bg/count", r"[0-9]+"))
             price = int(centered_text(card, "/consume/contain/Text", r"[0-9]+"))
@@ -186,13 +226,18 @@ class OpsiShopOracle:
             if currency_sprite not in currency_names:
                 raise SemanticGateClosed("Operation Siren shop currency is unknown")
             icon_sprite = centered_icon(card, "/IconTpl/icon_bg/icon")
+            if en and icon_sprite.startswith("Wsucaixiang") and (
+                amount != 1 or currency_names[currency_sprite] != "SpecialExchangeTicket"
+                or price != {"Wsucaixiang1": 20, "Wsucaixiang2": 5, "Wsucaixiang3": 1}.get(icon_sprite)
+            ):
+                raise SemanticGateClosed("EN development material quote is inconsistent")
             result.append(
                 OperationSirenShopItemState(
                     generation=ui_state.generation,
                     index=index,
                     display_name=display_name,
                     canonical_name=self._canonical_operation_siren_shop_name(
-                        display_name, icon_sprite
+                        display_name, icon_sprite, en=en
                     ),
                     amount=amount,
                     remaining=remaining,
@@ -203,6 +248,8 @@ class OpsiShopOracle:
                     bounds=card.bounds,
                 )
             )
+        if en and not result:
+            raise SemanticGateClosed("EN port store has no fully visible items")
         return tuple(result)
 
     def operation_siren_shop_currency(self) -> int:
@@ -282,7 +329,7 @@ class OpsiShopOracle:
         )
 
     @staticmethod
-    def _canonical_operation_siren_voucher_name(icon_sprite: str) -> str:
+    def _canonical_operation_siren_voucher_name(icon_sprite: str, *, en: bool = False) -> str:
         fixed = {
             "xinxizhongduan4": "LoggerUnlockT2",
             "tebiezuozhan": "HECombatPlan",
@@ -302,7 +349,7 @@ class OpsiShopOracle:
         }
         if icon_sprite in fixed:
             return fixed[icon_sprite]
-        archive = re.fullmatch(r"Wdanganluopan([2-9])", icon_sprite)
+        archive = re.fullmatch(r"Wdanganluopan([1-9]|10)" if en else r"Wdanganluopan([2-9]|10)", icon_sprite)
         if archive is not None:
             return "LoggerArchiveT" + archive.group(1)
         raise SemanticGateClosed("Operation Siren voucher item icon is unknown")
@@ -311,7 +358,9 @@ class OpsiShopOracle:
         self,
     ) -> Tuple[OperationSirenVoucherItemState, ...]:
         """Read the current WorldShopUI voucher catalog without scrolling."""
+        return self._voucher_catalog_frame()[0]
 
+    def _voucher_catalog_frame(self):
         state = self.read_state()
         back = self._unique(state, "os/voucher/back")
         if not (
@@ -328,6 +377,9 @@ class OpsiShopOracle:
                 "Operation Siren voucher snapshots are not coherent"
             )
         root = "OverlayCamera/Overlay/UIMain/WorldShopUI(Clone)/"
+        return self._voucher_catalog_view(state, ui_state, root)
+
+    def _voucher_catalog_view(self, state, ui_state, root):
         balance = tuple(
             text
             for text in ui_state.texts
@@ -426,12 +478,13 @@ class OpsiShopOracle:
                     and card.bounds.top - 20.0 <= point.y <= card.bounds.bottom + 30.0
                 ):
                     matches.append(image.sprite)
+            if not matches and en:
+                raise SemanticGateClosed("EN voucher icon not mounted")
             if len(matches) != 1:
-                raise SemanticGateClosed(
-                    "Operation Siren voucher card icon is ambiguous"
-                )
+                raise SemanticGateClosed("Operation Siren voucher card icon is ambiguous")
             return matches[0]
 
+        en = self.fingerprint.package == "com.YoStarEN.AzurLane"
         items = []
         for index, card in enumerate(cards):
             display_name = card_text(card, "/name_mask/name", r".+")
@@ -440,6 +493,13 @@ class OpsiShopOracle:
             remaining, total = map(int, counter.split("/"))
             price = int(card_text(card, "/consume/contain/Text", r"[0-9]+"))
             icon = card_image(card, "/icon_bg/icon")
+            if en and icon.startswith("Wdanganluopan"):
+                if display_name != "Classified ..":
+                    raise SemanticGateClosed("EN archive voucher label is inconsistent")
+            elif icon == "Wdanganluopan10" and not display_name.startswith("档案坐标记录"):
+                raise SemanticGateClosed("Operation Siren archive voucher label is inconsistent")
+            if en and icon == "tebiezuozhan" and display_name != "High-Effici..":
+                raise SemanticGateClosed("EN combat plan label is inconsistent")
             cost_icon = card_image(card, "/consume/contain/icon")
             currency = (
                 "Oil"
@@ -458,7 +518,7 @@ class OpsiShopOracle:
                 and text.path.endswith("/mask/tag/sellout_tag")
                 and text.active_in_hierarchy
                 and text.bounds is not None
-                and text.text.strip() == "已售罄"
+                and text.text.strip() == ("Sold out" if en else "已售罄")
                 and card.bounds.left
                 <= (text.bounds.left + text.bounds.right) / 2.0
                 <= card.bounds.right
@@ -475,7 +535,7 @@ class OpsiShopOracle:
                     generation=ui_state.generation,
                     index=index,
                     display_name=display_name,
-                    canonical_name=self._canonical_operation_siren_voucher_name(icon),
+                    canonical_name=self._canonical_operation_siren_voucher_name(icon, en=en),
                     amount=amount,
                     remaining=remaining,
                     total=total,
@@ -486,7 +546,7 @@ class OpsiShopOracle:
                     bounds=card.bounds,
                 )
             )
-        return tuple(items)
+        return tuple(items), state, ui_state
 
     def operation_siren_voucher_currency(self) -> int:
         self.operation_siren_voucher_items()
@@ -504,6 +564,92 @@ class OpsiShopOracle:
             raise SemanticGateClosed("Operation Siren voucher balance is ambiguous")
         return int(matches[0].text.strip())
 
+    def _voucher_scrollbar(self, item, state, ui):
+        if (not state.generation <= ui.generation == item.generation <= state.generation + 2
+                or ui.image_truncated or ui.skipped_count or not ui.method_mask & 8
+                or self._blocking_rules(state, "os/voucher/back")):
+            raise SemanticGateClosed("voucher viewport is not coherent")
+        root = "OverlayCamera/Overlay/UIMain/WorldShopUI(Clone)/adapt/middle/content/world_shop/"
+        cards = [b for b in state.buttons if b.path.startswith(root + "content/item_tpl")
+                 and b.name in ("item_tpl", "item_tpl(Clone)") and b.bounds == item.bounds
+                 and b.active_in_hierarchy and b.active_and_enabled and b.interactable]
+        if len(cards) != 1:
+            raise SemanticGateClosed("voucher card moved")
+
+        def control(path, sprite):
+            images = [i for i in ui.images if i.path == root + path and i.active_in_hierarchy
+                      and i.active_and_enabled]
+            if (len(images) != 1 or images[0].sprite != sprite or images[0].truncated
+                    or not images[0].raycast_target or images[0].raycast_top is False
+                    or images[0].bounds is None):
+                raise SemanticGateClosed("voucher scrollbar is ambiguous")
+            return images[0].bounds
+
+        track = control("Scrollbar", "Background")
+        handle = control("Scrollbar/Sliding Area/Handle", "slider")
+        if not (0 <= track.left <= handle.left < handle.right <= track.right <= 1280
+                and 0 <= track.top <= handle.top < handle.bottom <= track.bottom <= 720
+                and 0 <= item.bounds.left < item.bounds.right < track.left):
+            raise SemanticGateClosed("voucher scrollbar is detached")
+        return track, handle
+
+    def _en_voucher_position(self, item, state, ui):
+        return self._voucher_position(item, state, ui, bottom=False)
+
+    def _cn_tuning_card(self, item, state, ui, *, after_scroll=None):
+        if (self.fingerprint.package != "com.bilibili.azurlane"
+                or item.canonical_name not in ("TuningOffenseT2", "TuningSurvivalT2")
+                or item.display_name != "强力效能样本.." or item.amount != 1
+                or item.price != 50 or item.currency != "Voucher" or item.sold_out or item.remaining <= 0
+                or state.generation != ui.generation or ui.snapshot["text_truncated"]):
+            raise SemanticGateClosed("CN tuning sample quote is not verified")
+        return self._voucher_position(item, state, ui, bottom=True, after_scroll=after_scroll)
+
+    def _voucher_position(self, item, state, ui, *, bottom, after_scroll=None):
+        """Use the WorldShop scrollbar once, then require the same quote in view."""
+        track, handle = self._voucher_scrollbar(item, state, ui)
+        if track.top <= item.bounds.top < item.bounds.bottom <= track.bottom:
+            return item, state
+        if (self._swipe is None or (bottom and after_scroll is None)
+                or (item.bounds.bottom <= track.bottom if bottom else item.bounds.top >= track.top)):
+            raise SemanticGateClosed("unsupported voucher scroll direction")
+        x = round((handle.left + handle.right) / 2)
+        start = Point(x, round((handle.top + handle.bottom) / 2))
+        # Move the handle to an interior integral point at the requested end of the track.
+        end = Point(x, math.ceil(track.bottom) - 1 if bottom else math.ceil(track.top))
+        if (not handle.contains(start) or not track.contains(end)
+                or (start.y >= end.y if bottom else start.y <= end.y)
+                or self._foreground_component() != self.fingerprint.component):
+            raise SemanticGateClosed("voucher scrollbar is not actionable")
+        self._swipe(start.x, start.y, end.x, end.y, 450)
+        if bottom:
+            # A semantic swipe invalidates the original immutable lease.
+            reader = after_scroll()
+            items, state, ui = reader._cn_tuning_catalog_frame()
+        else:
+            reader = self
+            self._sleep(0.5)
+            items, state, ui = self._retry_transition_read(self._voucher_catalog_frame)
+        after = next((row for row in items if row.index == item.index), None)
+        if (after is None or after.generation <= item.generation or after.bounds is None
+                or any(getattr(item, key) != getattr(after, key) for key in (
+                    "display_name", "icon_sprite", "canonical_name", "currency", "price",
+                    "remaining", "total", "amount", "sold_out"))):
+            raise SemanticGateClosed("voucher quote changed after scrolling")
+        viewport, slider = reader._voucher_scrollbar(after, state, ui)
+        moved = (slider.top > handle.top and after.bounds.top < item.bounds.top if bottom
+                 else slider.top < handle.top and after.bounds.top > item.bounds.top)
+        if (viewport != track or not moved
+                or not track.top <= after.bounds.top < after.bounds.bottom <= track.bottom):
+            raise SemanticGateClosed("voucher scroll did not expose the selected card")
+        return after, state
+
+    def _cn_tuning_catalog_frame(self):
+        items, state, ui = self._voucher_catalog_frame()
+        if state.generation != ui.generation or ui.snapshot["text_truncated"]:
+            raise SemanticGateClosed("CN tuning sample catalog needs one complete frame")
+        return items, state, ui
+
     def click_operation_siren_voucher_item(
         self,
         index: int,
@@ -515,8 +661,10 @@ class OpsiShopOracle:
 
         if isinstance(index, bool) or not isinstance(index, int) or index < 0:
             raise SemanticGateClosed("Operation Siren voucher item index is invalid")
-        items = self._retry_transition_read(
-            self.operation_siren_voucher_items,
+        tuning = (self.fingerprint.package == "com.bilibili.azurlane"
+                  and expected_name in ("TuningOffenseT2", "TuningSurvivalT2"))
+        items, state, ui = self._retry_transition_read(
+            self._cn_tuning_catalog_frame if tuning else self._voucher_catalog_frame,
             attempts=8,
             interval_seconds=0.2,
         )
@@ -531,12 +679,18 @@ class OpsiShopOracle:
             raise SemanticGateClosed("Operation Siren voucher item identity changed")
         if item.sold_out or item.remaining <= 0:
             raise SemanticGateClosed("Operation Siren voucher item is sold out")
+        en = self.fingerprint.package == "com.YoStarEN.AzurLane"
+        if en:
+            item, state = self._en_voucher_position(item, state, ui)
+        elif tuning:
+            item, state = self._cn_tuning_card(item, state, ui)
         if not 0.0 <= item.bounds.left < item.bounds.right <= 1280.0 or not (
             0.0 <= item.bounds.top < item.bounds.bottom <= 720.0
         ):
             raise SemanticGateClosed("Operation Siren voucher item is outside viewport")
 
-        state = self.read_state()
+        if not en and not tuning:
+            state = self.read_state()
         root = "OverlayCamera/Overlay/UIMain/WorldShopUI(Clone)/adapt/middle/content/world_shop/content/"
         controls = tuple(
             button
@@ -548,7 +702,7 @@ class OpsiShopOracle:
             and button.interactable
             and button.bounds == item.bounds
         )
-        if len(controls) != 1:
+        if len(controls) != 1 or (tuning and controls[0].raycast_top is False):
             raise SemanticGateClosed(
                 "Operation Siren voucher item control is absent or ambiguous"
             )
@@ -740,11 +894,47 @@ class OpsiShopOracle:
             )
         return int(values[0].text.strip())
 
+    def _verify_cn_tuning_quote(self, state, before, balance):
+        """Reconcile the modal with its own still-mounted parent catalog."""
+        ui = self.read_ui_state()
+        if (before is None or type(balance) is not int or self.fingerprint.package != "com.bilibili.azurlane"
+                or state.generation != ui.generation or ui.generation <= before.generation
+                or ui.skipped_count or ui.image_truncated or ui.snapshot["text_truncated"]
+                or self._blocking_rules(state, "os/voucher/purchase/confirm")):
+            raise SemanticGateClosed("CN tuning exchange frame is not ready")
+        root = "LevelCamera/Canvas/LevelOrigin/WorldShopUI(Clone)/"
+        rows, _, _ = self._voucher_catalog_view(state, ui, root)
+        selected = [row for row in rows if row.canonical_name == before.canonical_name]
+        if len(selected) != 1 or any(getattr(selected[0], key) != getattr(before, key) for key in (
+                "index", "icon_sprite", "display_name", "remaining", "total", "amount", "price", "currency")):
+            raise SemanticGateClosed("CN tuning exchange parent quote changed")
+        card = selected[0]
+        names = {"TuningOffenseT2": "强力效能样本-攻击", "TuningSurvivalT2": "强力效能样本-耐久"}
+        if (card.canonical_name not in names or card.sold_out or card.price != 50 or card.currency != "Voucher"
+                or card.amount != 1 or balance < card.price):
+            raise SemanticGateClosed("CN tuning exchange price or unit is not authorized")
+        dialog = "OverlayCamera/Overlay/UIMain/ShopsUIMsgbox(Clone)/"
+        exact = {
+            root + "adapt/middle/content/res/number": str(balance),
+            dialog + "item/panel_bg/display_panel/name_container/name/Text": names[card.canonical_name],
+            dialog + "got/panel_bg/list/item/name": names[card.canonical_name],
+            dialog + "got/panel_bg/list/item/icon_bg/count": "1",
+            dialog + "item/panel_bg/left/IconTpl/icon_bg/count": "1",
+        }
+        for path, expected in exact.items():
+            values = [t for t in ui.texts if t.path == path and t.active_in_hierarchy and t.active_and_enabled]
+            if (len(values) != 1 or values[0].truncated or values[0].bounds is None
+                    or values[0].text.strip() != expected):
+                raise SemanticGateClosed("CN tuning exchange item, quantity or balance changed")
+
     def click_operation_siren_voucher_purchase_confirm(
         self,
         expected_display_name: str,
         expected_icon_sprite: str,
         expected_quantity: int,
+        *,
+        tuning_offer=None,
+        tuning_balance=None,
     ) -> ActionReceipt:
         quantity = self.operation_siren_voucher_purchase_dialog_quantity(
             expected_display_name, expected_icon_sprite
@@ -752,6 +942,12 @@ class OpsiShopOracle:
         if quantity != expected_quantity:
             raise SemanticGateClosed("Operation Siren voucher quantity changed")
         state = self.read_state()
+        if tuning_offer is not None or (self.fingerprint.package == "com.bilibili.azurlane"
+                                        and expected_icon_sprite in ("Wyangben2", "Wyangben4")):
+            if (expected_quantity != 1 or tuning_offer is None or tuning_offer.icon_sprite != expected_icon_sprite
+                    or tuning_offer.display_name != expected_display_name):
+                raise SemanticGateClosed("missing selected CN tuning quote")
+            self._verify_cn_tuning_quote(state, tuning_offer, tuning_balance)
         paths = (
             "OverlayCamera/Overlay/UIMain/ShopsUIMsgbox(Clone)/actions/confirm_button",
             "OverlayCamera/Overlay/UIMain/ShopsUISinglebox(Clone)/window/actions/confirm_btn",

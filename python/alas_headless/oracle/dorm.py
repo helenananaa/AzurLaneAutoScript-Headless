@@ -1057,9 +1057,10 @@ class DormOracle:
             raise SemanticGateClosed("dorm feed capacity is inconsistent")
 
         items = []
+        food_prefix = "Snacks" if self.fingerprint.package == "com.YoStarEN.AzurLane" else "食物"
         for item_id in range(50001, 50007):
             root = "BackYardFeedUI(Clone)/frame/food_{0}/".format(item_id)
-            value_match = re.fullmatch(r"食物([1-9][0-9]*)", exact_text(root + "Text"))
+            value_match = re.fullmatch(food_prefix + r"([1-9][0-9]*)", exact_text(root + "Text"))
             count_text = exact_text(root + "icon_bg/count")
             if value_match is None or re.fullmatch(r"[0-9]+", count_text) is None:
                 raise SemanticGateClosed("dorm feed inventory is malformed")
@@ -1323,7 +1324,8 @@ class DormOracle:
             return False
         by_path = {value.path: value.text for value in labels}
         if (
-            by_path.get(feed_root + "/label") != "食量"
+            by_path.get(feed_root + "/label") != (
+                "Supplies" if self.fingerprint.package == "com.YoStarEN.AzurLane" else "食量")
             or re.fullmatch(r"[0-9]+/[1-9][0-9]*", by_path.get(feed_root + "/Text", ""))
             is None
         ):

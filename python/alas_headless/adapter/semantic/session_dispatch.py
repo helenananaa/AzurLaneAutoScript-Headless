@@ -312,8 +312,12 @@ class SessionDispatchPorts:
                 and observation_oracle.read_state().generation > result_receipt.generation
                 and not observation_oracle.daily_battle_result_visible()
                 and not observation_oracle.daily_combat_visible()
-                and observation_oracle.meta_page_visible()):
-            # The accepted result has returned to a reviewed META page.
+                and (observation_oracle.meta_page_visible()
+                     or (name == 'BATTLE_PREPARATION' and adapter._meta_beacon_active
+                         and getattr(observation_oracle, 'meta_beacon_precombat_return_visible',
+                                     lambda: False)()))):
+            # The own-beacon result may restore its fleet overlay. ALAS'
+            # expected_end checks BATTLE_PREPARATION before returning to META.
             # Release the old combat observation owner before probing optional
             # combat controls; ALAS still decides its expected_end and next step.
             adapter._operation_siren_combat_active = False
@@ -623,11 +627,7 @@ class SessionDispatchPorts:
         if isinstance(button, StorageBoxCandidate):
             receipt = self.inspect_storage_material_item(button.slot,
                 expected_label=button.display_label, expected_icon=button.icon_sprite)
-            self.open()._storage_box_candidate = button
-            self.open()._storage_box_use_receipt = None
-            self.open()._storage_box_use_quantity = None
-            self.open()._storage_box_equipment_receipt = None
-            self.open()._storage_box_destroy_receipt = None
+            self.open()._reset_storage_box(button)
             return receipt
         if AlasSemanticAdapter._operation_siren_camera_grid(button):
             self.refresh_frame()
@@ -802,7 +802,7 @@ class SessionDispatchPorts:
             self.refresh_frame()
             adapter = self.open()
             adapter._package_gate()
-            receipt = sample_use.click(adapter.oracle, name)
+            receipt = sample_use.click(adapter._require_frame_observation_oracle(), name)
             adapter.begin_operation_siren_page_remount(20.0)
             return receipt
         if name in ("RESET_FLEET_PREPARATION", "RESET_TICKET_POPUP"):
@@ -1126,7 +1126,8 @@ class SessionDispatchPorts:
             and name != "DAILY_ENTER"
             and not name.startswith("DAILY_MISSION_")
             and name not in ("DAILY_NORMAL_RUN", "DAILY_SKIP")
-            and name not in ("MISSION_FINISH", "MISSION_CHECKOUT")
+            and name not in ("MISSION_FINISH", "MISSION_CHECKOUT", "MISSION_OVERVIEW_ACCEPT",
+                             "MISSION_OVERVIEW_ACCEPT_SINGLE")
             and not (name == 'CLICK_SAFE_AREA' and self.adapter is not None
                      and (self.adapter._meta_beacon_active or self.adapter._meta_assist_active)
                      and (self.adapter.oracle.award_info_page_visible()

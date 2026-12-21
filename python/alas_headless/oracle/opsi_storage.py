@@ -19,6 +19,132 @@ from .errors import SemanticGateClosed, SemanticTargetMissing
 class OpsiStorageOracle:
     """Opsi storage operations sharing the oracle frame and input boundary."""
 
+    def click_operation_siren_abyssal_logger_card(self) -> ActionReceipt:
+        """Open the single CN logger's detail without activating it."""
+        state = self.read_state()
+        inventory = self.operation_siren_survey_inventory()
+        path = ("OverlayCamera/Overlay/UIMain/WorldInventoryUI(Clone)/adapt/"
+                "item_scrollview/Viewport/item_grid/2100003")
+        targets = [b for b in state.buttons if b.path == path]
+        if (len(targets) != 1 or inventory.loggers != 1 or inventory.generation != state.generation
+                or self._blocking_rules(state, "os/storage/abyssal-logger/card")):
+            raise SemanticGateClosed("single abyssal logger is not proven")
+        target = targets[0]
+        if (not target.interactable or not target.active_in_hierarchy or not target.active_and_enabled
+                or target.name != "2100003" or target.raycast_top is False or not target.point or not target.bounds
+                or not target.bounds.contains(target.point) or not 80 <= target.bounds.top < target.bounds.bottom <= 602
+                or not 0 <= target.bounds.left < target.bounds.right <= 1230
+                or any(b is not target and b.active_in_hierarchy and b.active_and_enabled and b.interactable
+                       and b.bounds and b.bounds.contains(target.point) for b in state.buttons)
+                or self._foreground_component() != self.fingerprint.component):
+            raise SemanticGateClosed("abyssal logger card is not actionable")
+        self._tap(round(target.point.x), round(target.point.y))
+        return ActionReceipt("os/storage/abyssal-logger/card", state.generation,
+                             target.point, target.bounds, target.path)
+
+    def click_operation_siren_abyssal_logger_use(self, card: ActionReceipt, *, pid: int) -> ActionReceipt:
+        """Activate one logger only in the detail view opened from its inventory card."""
+        state = self.read_state()
+        ui = self.read_ui_state()
+        action = "os/storage/abyssal-logger/use"
+        path = "WorldInventoryUI(Clone)/adapt/item_scrollview/Viewport/item_grid/2100003"
+        panel = "OverlayCamera/Overlay/UIMain/item_usage_panel/"
+        window = panel + "window/"
+        use = window + "actions/use_button"
+        owner = "LevelCamera/Canvas/LevelOrigin/" + path
+        if (self.fingerprint.package != "com.bilibili.azurlane" or not pid
+                or pid != state.snapshot.get("pid") or pid != self.fingerprint.expected_pid
+                or card.semantic_id != "os/storage/abyssal-logger/card"
+                or card.path != "OverlayCamera/Overlay/UIMain/" + path
+                or not card.generation < state.generation == ui.generation
+                or ui.skipped_count or ui.image_truncated or ui.snapshot.get("text_truncated") is not False
+                or not self.operation_siren_storage_visible() or self._blocking_rules(state, action)):
+            raise SemanticGateClosed("abyssal logger detail has no fresh inventory owner")
+
+        def one(values, expected):
+            matches = [v for v in values if v.active_in_hierarchy and v.active_and_enabled and v.path == expected]
+            if len(matches) != 1 or not matches[0].bounds or getattr(matches[0], "truncated", False):
+                raise SemanticGateClosed("abyssal logger detail field is incomplete")
+            return matches[0]
+
+        one(state.buttons, owner)
+        for suffix, label in (
+            ("item/left/IconTpl/icon_bg/count", "1"),
+            ("item/display_panel/name_container/name/Text", "塞壬坐标记录仪"),
+            ("actions/use_button/text", "1"),
+            ("actions/use_button/pic", "使用个"),
+        ):
+            if "".join(one(ui.texts, window + suffix).text.split()) != label:
+                raise SemanticGateClosed("abyssal logger detail item or quantity changed")
+        if (one(ui.images, window + "item/left/IconTpl/icon_bg/icon").sprite != "Wsairenluopanputong"
+                or one(ui.images, owner + "/bg/icon_bg/icon").sprite != "Wsairenluopanputong"
+                or one(ui.texts, owner + "/bg/icon_bg/count").text != "1"):
+            raise SemanticGateClosed("abyssal logger detail and source card disagree")
+        target = one(state.buttons, use)
+        graphic = one(ui.images, use)
+        if (not target.interactable or target.name != "use_button" or target.raycast_top is False
+                or target.point is None or not target.bounds.contains(target.point)
+                or not 0 <= round(target.point.x) < self.fingerprint.width
+                or not 0 <= round(target.point.y) < self.fingerprint.height
+                or graphic.sprite != "btn_big_blue" or graphic.bounds != target.bounds
+                or not graphic.raycast_target or graphic.raycast_top is False or graphic.color[3] != 1):
+            raise SemanticGateClosed("abyssal logger use button is not actionable")
+        backdrop = one(state.buttons, panel + "bg")
+        parents = {(panel + "bg", ""), (panel + "bg/bg", "add"), (panel + "window", "msg_bg")}
+        if (backdrop.raycast_top is not None or any(
+                v is not target and v is not backdrop and v.active_in_hierarchy and v.active_and_enabled
+                and v.interactable and v.bounds and v.bounds.contains(target.point) for v in state.buttons)
+                or any(v is not graphic and v.active_in_hierarchy and v.active_and_enabled and v.raycast_target
+                       and v.path.startswith("OverlayCamera/") and v.bounds and v.bounds.contains(target.point)
+                       and (v.path, v.sprite) not in parents for v in ui.images)
+                or self._foreground_component() != self.fingerprint.component):
+            raise SemanticGateClosed("abyssal logger use control is covered")
+        self._tap(round(target.point.x), round(target.point.y))
+        return ActionReceipt(action, state.generation, target.point, target.bounds, target.path)
+
+    def click_operation_siren_abyssal_logger_reward(self, used: ActionReceipt, *, pid: int) -> ActionReceipt:
+        """Close only the newly created coordinate over its matching inventory record."""
+        state = self.read_state()
+        ui = self.read_ui_state()
+        action = "os/storage/abyssal-logger/reward"
+        if (self.fingerprint.package != "com.bilibili.azurlane" or not pid
+                or pid != self.fingerprint.expected_pid or pid != state.snapshot.get("pid")
+                or used.semantic_id != "os/storage/abyssal-logger/use"
+                or used.capability_id != "operation_siren.coordinate_checkout"
+                or not used.generation < state.generation == ui.generation
+                or ui.skipped_count or ui.image_truncated or ui.snapshot.get("text_truncated") is not False
+                or self._blocking_rules(state, action) or not self.award_info_page_visible()):
+            raise SemanticGateClosed("abyssal logger award provenance is incomplete")
+        award = "OverlayCamera/Overlay/UIMain/AwardInfoUI(Clone)/items/items_scroll/content/"
+        inventory = ("LevelCamera/Canvas/LevelOrigin/WorldInventoryUI(Clone)/adapt/"
+                     "item_scrollview/Viewport/item_grid/")
+        if any(v.active_in_hierarchy and v.path == inventory + "2100003" for v in state.buttons):
+            raise SemanticGateClosed("abyssal logger is still present")
+        texts = [v for v in ui.texts if v.active_in_hierarchy and v.active_and_enabled]
+        for suffix, pattern in (("name_mask/name", r"塞壬坐标:[^.:\s]+"), ("icon_bg/count", "1")):
+            values = [v for v in texts if v.path.startswith(award) and v.path.endswith("/bg/" + suffix)]
+            if (len(values) != 1 or values[0].truncated or not values[0].bounds
+                    or not re.fullmatch(pattern, values[0].text)):
+                raise SemanticGateClosed("unexpected abyssal logger award name or quantity")
+        icons = [i for i in ui.images if i.active_in_hierarchy and i.active_and_enabled
+                 and i.path.endswith("/icon_bg/icon")]
+        drops = [i for i in icons if i.path.startswith(award)]
+        if (len(drops) != 1 or drops[0].truncated or not drops[0].bounds
+                or not re.fullmatch(r"Wsairenluopanjihuo[456]", drops[0].sprite)):
+            raise SemanticGateClosed("abyssal logger award icon is unsupported")
+        cards = [i for i in icons if i.sprite == drops[0].sprite and not i.truncated and i.bounds
+                 and re.fullmatch(re.escape(inventory) + r"110[0-9]{3}/bg/icon_bg/icon", i.path)]
+        if (len(cards) != 1 or [v.text for v in texts if not v.truncated and v.bounds
+                and v.path == cards[0].path.removesuffix("icon") + "count"] != ["1"]):
+            raise SemanticGateClosed("activated coordinate is not proven in the inventory")
+        target = self._unique(state, "reward/award-info/close")
+        if (not target.actionable or not 0 <= round(target.point.x) < self.fingerprint.width
+                or not 0 <= round(target.point.y) < self.fingerprint.height
+                or self._foreground_component() != self.fingerprint.component):
+            raise SemanticGateClosed("abyssal logger award is covered")
+        self._tap(round(target.point.x), round(target.point.y))
+        return ActionReceipt(action, state.generation, target.point, target.bounds, target.path)
+
     def operation_siren_storage_loggers_absent(self) -> bool:
         """Prove the complete current inventory contains only reviewed non-loggers."""
 
@@ -487,6 +613,7 @@ class OpsiStorageOracle:
             target.active_in_hierarchy
             and target.active_and_enabled
             and target.interactable
+            and target.raycast_top is not False
             and target.bounds is not None
             and not self._blocking_rules(state, "os/storage/detail/checkout")
         ):
@@ -497,6 +624,9 @@ class OpsiStorageOracle:
             (target.bounds.left + target.bounds.right) / 2.0,
             (target.bounds.top + target.bounds.bottom) / 2.0,
         )
+        if (not 0 <= round(point.x) < self.fingerprint.width or not 0 <= round(point.y) < self.fingerprint.height
+                or self._foreground_component() != self.fingerprint.component):
+            raise SemanticGateClosed("operation siren checkout target or foreground changed")
         self._tap(int(round(point.x)), int(round(point.y)))
         return ActionReceipt(
             semantic_id="os/storage/detail/checkout",

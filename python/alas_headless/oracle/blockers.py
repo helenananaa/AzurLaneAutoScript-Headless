@@ -30,7 +30,8 @@ DEFAULT_BLOCKERS: Tuple[BlockerRule, ...] = (
     BlockerRule(
         "award-info",
         "/AwardInfoUI(Clone)/",
-        ("reward/award-info/close", "retirement/reward/close", "reward/item-info/close",
+        ("reward/award-info/close", "os/storage/abyssal-logger/reward",
+         "retirement/reward/close", "reward/item-info/close",
          "enhancement/equipment/reward/close", "retirement/equipment/reward/close"),
     ),
     BlockerRule(
@@ -318,11 +319,16 @@ DEFAULT_BLOCKERS: Tuple[BlockerRule, ...] = (
             "os/map/mission-list",
             "os/map/storage",
             "os/storage/back",
+            "os/storage/abyssal-logger/card",
+            "os/storage/abyssal-logger/use",
+            "os/storage/abyssal-logger/reward",
             "os/storage/detail/close",
             "os/storage/detail/checkout",
             "os/sample/storage_use",
             "os/sample/get_adaptability",
             "os/mission-list/close",
+            "os/mission-list/survey-offer",
+            "os/mission-list/survey-confirm",
             "os/map/auto-search/off",
             "os/map/auto-search/on",
             "os/map/strategic-search/off",
@@ -383,13 +389,16 @@ DEFAULT_BLOCKERS: Tuple[BlockerRule, ...] = (
     BlockerRule(
         "operation-siren-voucher",
         "/WorldShopUI(Clone)/",
-        ("os/voucher/back",),
+        ("os/voucher/back", "os/voucher/purchase/confirm"),
     ),
     BlockerRule(
         "operation-siren-storage",
         "/WorldInventoryUI(Clone)/",
         (
             "os/storage/back",
+            "os/storage/abyssal-logger/card",
+            "os/storage/abyssal-logger/use",
+            "os/storage/abyssal-logger/reward",
             "os/storage/detail/close",
             "os/storage/detail/checkout",
             "os/sample/storage_use",
@@ -399,7 +408,8 @@ DEFAULT_BLOCKERS: Tuple[BlockerRule, ...] = (
     BlockerRule(
         "operation-siren-storage-detail",
         "/item_usage_panel/",
-        ("os/storage/detail/close", "os/storage/detail/checkout", "os/sample/storage_use"),
+        ("os/storage/detail/close", "os/storage/detail/checkout", "os/sample/storage_use",
+         "os/storage/abyssal-logger/use"),
     ),
     BlockerRule(
         "operation-siren-adaptability-reward",
@@ -788,6 +798,7 @@ DEFAULT_BLOCKERS: Tuple[BlockerRule, ...] = (
         "tactical-continue",
         "/Msgbox(Clone)/",
         (
+            "os/mission-list/survey-confirm",
             "storage/equipment-full/close",
             "combat/low-emotion/cancel",
             "combat/low-emotion/confirm",

@@ -1292,7 +1292,7 @@ class SessionRuntimeHandleTests(unittest.TestCase):
             "ALAS_SEMANTIC_DRIVER_REVISION": REVISION,
             "ALAS_SEMANTIC_ADB_SERVER_PORT": "5043",
         }
-        with mock.patch.dict("os.environ", environment, clear=True):
+        with mock.patch("os.environ", dict(environment)):
             session = AlasSemanticSession.from_environment("device-1")
         factory = session._runtime_handle_factory
         self.assertIsNotNone(factory)

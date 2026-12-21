@@ -396,6 +396,8 @@ class AdbObserverBridge:
             return "file-find"
         return "other"
 
+    _SOCKET_PREFIX = "localabstract:alas.g3."
+
     def open(self) -> "AdbObserverBridge":
         if self.transport is not None:
             return self
@@ -412,7 +414,7 @@ class AdbObserverBridge:
             (
                 "forward",
                 "tcp:0",
-                "localabstract:alas.g3.{0}".format(self.pid),
+                self._SOCKET_PREFIX + str(self.pid),
             )
         )
         if not port_text.isdigit():
@@ -563,7 +565,7 @@ class AdbObserverBridge:
         if current_pid != str(self.pid):
             raise ObserverTransportError("game PID changed while restoring observer forward")
         port_text = self._run((
-            "forward", "tcp:0", "localabstract:alas.g3.{0}".format(self.pid),
+            "forward", "tcp:0", self._SOCKET_PREFIX + str(self.pid),
         ))
         if not port_text.isdigit():
             raise ObserverTransportError("ADB did not return a forwarding port")

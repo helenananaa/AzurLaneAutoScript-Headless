@@ -135,7 +135,13 @@ class DockAdapterPorts:
         )
         self._require_action_grant('enhancement.execute')
         self._package_gate()
-        self.oracle._enhancement_dock_records()
+        if getattr(getattr(self.oracle, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane":
+            from ..en_capacity import dock_capacity
+            capacity = dock_capacity(self.oracle)
+            if capacity["used"] < capacity["total"]:
+                raise AlasSemanticActionDeferred("EN enhancement requires a full dock")
+        else:
+            self.oracle._enhancement_dock_records()
         self._enhancement_receipts = []
         self._enhancement_current_candidate = None
         self._enhancement_no_material_cards = set()
@@ -190,6 +196,11 @@ class DockAdapterPorts:
             raise SemanticGateClosed("enhancement flow is not active")
         if isinstance(ship_count, bool) or not isinstance(ship_count, int):
             raise TypeError("enhancement ship count must be an integer")
+        if (getattr(getattr(self.oracle, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane"
+                and any(isinstance(r, EnhancementExecutionReceipt) for r in self._enhancement_receipts)):
+            # A confirmed batch may have freed the last required slot. Let
+            # native ALAS leave the dock and re-evaluate its full prompt.
+            return False, ship_count
         while ship_count > 0 and self.enhancement_allowed():
             candidate = self._enhancement_current_candidate
             if candidate is None:

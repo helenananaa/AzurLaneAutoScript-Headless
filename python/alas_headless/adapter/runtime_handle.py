@@ -232,6 +232,7 @@ class AdbRuntimeHandleFactory:
     adb_server_port: int = 5037
     process_lease: Optional[AlasPackageProcessLease] = None
     trace: Optional[RuntimeTraceRecorder] = None
+    bridge_factory: Optional[Callable[..., AdbObserverBridge]] = None
     _bridge: AdbObserverBridge = field(init=False, repr=False)
     _preverified_restart_pid: Optional[int] = field(
         default=None,
@@ -250,7 +251,7 @@ class AdbRuntimeHandleFactory:
             or not self.required_primary_abi
         ):
             raise ValueError("required primary ABI is missing")
-        self._bridge = AdbObserverBridge(
+        self._bridge = (self.bridge_factory or AdbObserverBridge)(
             self.serial,
             self.package,
             adb=self.adb,

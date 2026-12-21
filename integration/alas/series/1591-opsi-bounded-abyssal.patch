@@ -1,0 +1,78 @@
+diff --git a/module/os/tasks/abyssal.py b/module/os/tasks/abyssal.py
+--- a/module/os/tasks/abyssal.py
++++ b/module/os/tasks/abyssal.py
+@@ -18,6 +18,33 @@
+             self.config.task_delay(server_update=True)
+             self.config.task_stop()
+ 
++    def _activate_abyssal_logger(self, session):
++        from alas_headless import SemanticGateClosed
++        self.storage_enter()
++        card = session.click_operation_siren_abyssal_logger_card()
++        if card is None:
++            self.storage_quit()
++            return
++        for _ in self.loop(timeout=10):
++            if session.operation_siren_logger_detail_visible():
++                break
++        else:
++            raise SemanticGateClosed('Selected logger detail did not appear')
++        used = session.click_operation_siren_abyssal_logger_use(card)
++        for _ in self.loop(timeout=15):
++            if session.operation_siren_reward_visible():
++                session.click_operation_siren_abyssal_logger_reward(used)
++                break
++        else:
++            raise SemanticGateClosed('No coordinate reward after logger activation')
++        for _ in self.loop(timeout=10):
++            if not session.operation_siren_reward_visible() and self.is_in_storage():
++                break
++        else:
++            raise SemanticGateClosed('Inventory did not return after logger activation')
++        session.verify_operation_siren_logger()
++        self.storage_quit()
++
+     def clear_abyssal(self):
+         """
+         Get one abyssal logger in storage,
+@@ -30,12 +57,24 @@
+             RequestHumanTakeover: If unable to clear boss, fleets exhausted.
+         """
+         logger.hr('OS clear abyssal', level=1)
+-        self.cl1_ap_preserve()
+-
+-        with self.config.temporary(STORY_ALLOW_SKIP=False):
+-            result = self.storage_get_next_item('ABYSSAL', use_logger=self.config.OpsiGeneral_UseLogger)
+-        if not result:
+-            self.delay_abyssal(result=False)
++        session = getattr(self.device, 'semantic_adapter', None)
++        limits = getattr(session, 'opsi_limits', None)
++        managed = bool(limits and limits.abyssal_cycles)
++        retained = session is not None and session.operation_siren_retained_abyssal()
++        if not retained:
++            self.cl1_ap_preserve()
++            if managed:
++                if (not session.operation_siren_coordinate_checkout_allowed()
++                        or session.operation_siren_state().action_points < 100):
++                    logger.info('No daily abyssal allowance or less than 100 current AP')
++                    self.config.task_delay(server_update=True)
++                    self.config.task_stop()
++                if limits.abyssal_loggers:
++                    self._activate_abyssal_logger(session)
++            with self.config.temporary(STORY_ALLOW_SKIP=False):
++                result = self.storage_get_next_item('ABYSSAL', use_logger=self.config.OpsiGeneral_UseLogger)
++            if not result:
++                self.delay_abyssal(result=False)
+ 
+         self.config.override(
+             OpsiGeneral_DoRandomMapEvent=False,
+@@ -48,6 +87,9 @@
+             raise RequestHumanTakeover
+ 
+         self.fleet_repair(revert=False)
++        if managed:
++            self.config.task_delay(server_update=True)
++            self.config.task_stop()
+         self.delay_abyssal()
+ 
+     def os_abyssal(self):

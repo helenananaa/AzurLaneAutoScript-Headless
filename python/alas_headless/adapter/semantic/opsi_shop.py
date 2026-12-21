@@ -176,6 +176,26 @@ class OpsiShopAdapterPorts:
                 )
             time.sleep(0.25)
 
+    def _prepare_cn_tuning_card(self, before):
+        """Only a new frame can prove the end of an offscreen sample scroll."""
+        self._package_gate()
+        reader = self._fresh_input_oracle()
+        items, state, ui = reader._cn_tuning_catalog_frame()
+        selected = [item for item in items if item.canonical_name == before.canonical_name]
+        if len(selected) != 1 or any(getattr(selected[0], key) != getattr(before, key) for key in (
+                "index", "display_name", "icon_sprite", "price", "currency", "amount", "remaining", "total")):
+            raise SemanticGateClosed("tuning sample quote changed before selection")
+
+        def after_scroll():
+            nonlocal reader
+            time.sleep(0.5)
+            self._package_gate()
+            reader = self._fresh_input_oracle()
+            return reader
+
+        reader._cn_tuning_card(selected[0], state, ui, after_scroll=after_scroll)
+        return reader
+
     def purchase_operation_siren_voucher_item_once(
         self,
         index: int,
@@ -218,8 +238,11 @@ class OpsiShopAdapterPorts:
                 "Operation Siren voucher currency is insufficient"
             )
 
+        tuning = (expected_name in ("TuningOffenseT2", "TuningSurvivalT2")
+                  and self.oracle.fingerprint.package == "com.bilibili.azurlane")
+        reader = self._prepare_cn_tuning_card(before) if tuning else self.oracle
         try:
-            self.oracle.click_operation_siren_voucher_item(
+            reader.click_operation_siren_voucher_item(
                 index, expected_name, expected_price, expected_currency
             )
         except ObserverTransportError:
@@ -251,12 +274,13 @@ class OpsiShopAdapterPorts:
             raise SemanticGateClosed(
                 "Operation Siren voucher exchange did not default to one item"
             )
-        receipt = self._dispatch_mutation(
-            "shop.purchase",
-            lambda: self.oracle.click_operation_siren_voucher_purchase_confirm(
-                before.display_name, before.icon_sprite, 1
-            ),
-        )
+        def confirm():
+            if tuning:
+                return self._fresh_input_oracle().click_operation_siren_voucher_purchase_confirm(
+                    before.display_name, before.icon_sprite, 1, tuning_offer=before, tuning_balance=before_currency)
+            return self.oracle.click_operation_siren_voucher_purchase_confirm(before.display_name, before.icon_sprite, 1)
+
+        receipt = self._dispatch_mutation("shop.purchase", confirm)
         deadline = time.monotonic() + 120.0
         while True:
             try:

@@ -726,6 +726,23 @@ class OperationSirenSemanticOracleTests(OperationSirenSemanticOracleTestsSupport
         backend.ui['texts'][1]['text'] = backend.ui['texts'][0]['text']
         self.assertEqual(make_oracle(backend).operation_siren_auto_search_info_count(), 1)
 
+    def test_healthy_dock_notice_is_scoped_to_the_current_repair_panel(self):
+        path = "OverlayCamera/Overlay/UIOverlay/TipPanel(Clone)/Grid/toolTip(Clone)/Text"
+        toast = make_text("<color=white>没有舰船需要修理</color>", path)
+        owner = make_button("btn_repair_all",
+                            "OverlayCamera/Overlay/UIMain/blur_panel/world_port_panel/btn_repair_all")
+        for buttons, expected in (([], 0), ([owner], 1), ([owner, owner], 0)):
+            backend = FakeBackend(buttons)
+            backend.ui = make_ui([toast])
+            self.assertEqual(make_oracle(backend).operation_siren_auto_search_info_count(), expected)
+            self.assertFalse(backend.taps)
+        backend = FakeBackend([owner])
+        backend.ui = make_ui([toast, make_text("<color=white>当前所选舰队开始自律寻敌</color>", path)])
+        self.assertEqual(make_oracle(backend).operation_siren_auto_search_info_count(), 1)
+        backend.ui = make_ui([toast])
+        backend.ui['generation'] -= 1
+        self.assertEqual(make_oracle(backend).operation_siren_auto_search_info_count(), 0)
+
     def test_auto_search_reward_close_is_exact_and_actionable(self):
         root = "OverlayCamera/Overlay/UIMain/WorldAutoFightRewardUI(Clone)"
         path = root + "/Window/Fixed/ButtonExit"

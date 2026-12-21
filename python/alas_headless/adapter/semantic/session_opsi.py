@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import time
 from typing import Any, List, Optional, Tuple
 from ...semantic_oracle import (
@@ -16,9 +17,14 @@ from ...semantic_oracle import (
     SemanticGateClosed,
 )
 from .contracts import _OperationSirenGlobeSwipeIntent
+from .session_opsi_exchanges import SessionOpsiExchanges
+from ..task_lifecycle import current_semantic_task
 
 
-class SessionOpsiPorts:
+_CN_AZUR_PORTS = frozenset(("NY", "利维浦", "直布罗特", "圣彼得伯格"))
+
+
+class SessionOpsiPorts(SessionOpsiExchanges):
     """Session opsi on the shared immutable frame."""
 
     def operation_siren_map_swipe_owned(self):
@@ -84,7 +90,16 @@ class SessionOpsiPorts:
         )
 
     def operation_siren_voucher_items(self):
-        return self.open().oracle.operation_siren_voucher_items()
+        # On EN the card frames precede the item sprites. Only wait for
+        # absent icons during catalog observation, never retry a purchase.
+        for attempt in range(5):
+            try:
+                return self.open().oracle.operation_siren_voucher_items()
+            except SemanticGateClosed as exc:
+                if str(exc) != "EN voucher icon not mounted" or attempt == 4:
+                    raise
+                time.sleep(0.2)
+                self.refresh_frame()
 
     def operation_siren_voucher_currency(self) -> int:
         return self.open().oracle.operation_siren_voucher_currency()
@@ -113,8 +128,56 @@ class SessionOpsiPorts:
     def operation_siren_mission_entry_available(self) -> bool:
         return self.open().operation_siren_mission_entry_available()
 
+    def operation_siren_mission_overview_remaining(self) -> int:
+        return self.open().operation_siren_mission_overview_remaining()
+
     def operation_siren_stronghold_percentage(self) -> int:
+        if self._managed_stronghold():
+            attempt = self._opsi_selected_record("opsi_stronghold").get("opsi_stronghold")
+            if attempt:
+                progress = self.operation_siren_stronghold_room(attempt["zone"])
+                if progress is None:
+                    raise SemanticGateClosed("selected stronghold progress is missing")
+                attempt["remaining"] = progress
+                return progress
         return self.open().operation_siren_stronghold_percentage()
+
+    def _managed_stronghold(self):
+        return (current_semantic_task() == "opsi_stronghold"
+                and getattr(getattr(self, "opsi_limits", None), "stronghold_cycles", 0) == 1)
+
+    def operation_siren_stronghold_room(self, zone_name):
+        self._opsi_selected_record("opsi_stronghold")
+        reader = self._opsi_exchange_frame()
+        state = reader.operation_siren_state()
+        if not state.zone_name.endswith("-塞壬要塞海域"):
+            return None
+        if state.zone_name != zone_name + "-塞壬要塞海域" or not reader.operation_siren_local_map_visible():
+            raise SemanticGateClosed("stronghold map is obstructed or belongs to another zone")
+        return reader.operation_siren_stronghold_percentage()
+
+    def operation_siren_select_stronghold(self, zone_name, *, retained=None):
+        record = self._opsi_selected_record("opsi_stronghold")
+        if (not self._managed_stronghold() or not zone_name or "opsi_stronghold" in record
+                or self.action_ledger.allowed("operation_siren.action_point_use")):
+            raise SemanticGateClosed("invalid managed stronghold selection")
+        if retained is None:
+            if not self.opsi_stronghold_granted:
+                raise SemanticGateClosed("daily stronghold slot already used")
+        elif self.operation_siren_stronghold_room(zone_name) != retained:
+            raise SemanticGateClosed("retained stronghold changed before selection")
+        self.opsi_stronghold_granted = False
+        record["opsi_stronghold"] = dict(zone=zone_name, retained=retained,
+                                         remaining=retained, verified=False)
+
+    def operation_siren_finish_stronghold(self, cleared):
+        attempt = self._opsi_selected_record("opsi_stronghold")["opsi_stronghold"]
+        if cleared is not True or attempt.get("remaining") != 0:
+            raise SemanticGateClosed("daily stronghold ended without confirmed suppression")
+        state = self._opsi_exchange_frame().operation_siren_state()
+        if state.zone_name not in _CN_AZUR_PORTS:
+            raise SemanticGateClosed("stronghold repair port was not confirmed")
+        attempt.update(verified=True, port=state.zone_name, after_ap=state.action_points)
 
     def operation_siren_auto_search_state(self) -> str:
         return self.open().operation_siren_auto_search_state()
@@ -122,14 +185,63 @@ class SessionOpsiPorts:
     def operation_siren_strategic_search_state(self) -> str:
         return self.open().oracle.operation_siren_strategic_search_state()
 
+    def _en_strategic_transition(self, *, stabilize=False):
+        """Wait through an automatic encounter. Never infer search from combat."""
+        from .contracts import AlasSemanticActionDeferred
+        from ..task_lifecycle import current_semantic_task
+        ready_since = None
+        for _ in range(150):
+            oracle = self.open().oracle
+            snapshot = oracle.read_state()
+            if (current_semantic_task() == "opsi_hazard1_leveling"
+                    and oracle._daily_combat_visible(snapshot)):
+                # The client may already be fighting on arrival. ALAS's
+                # existing os_auto_search_daemon must count that first battle.
+                return "encounter"
+            if oracle._matches(snapshot, "os/auto-search/reward/close"):
+                raise AlasSemanticActionDeferred("EN strategic search reached a retained reward")
+            ready = False
+            if (oracle._matches(snapshot, "os/page/back")
+                    or oracle._matches(snapshot, "os/strategic-search/confirm")):
+                blockers = oracle._blocking_rules(snapshot, "os/map/strategic-search/off")
+                if {rule.blocker_id for rule in blockers} != {"loading"}:
+                    # The first map after zone entry may still be replaced
+                    # by CombatLoadUI. Require a continuously unblocked map.
+                    if not stabilize or not oracle._matches(snapshot, "os/map/strategic-search/off"):
+                        return oracle.operation_siren_strategic_search_state()
+                    if not blockers:
+                        ready = True
+                        if ready_since is None:
+                            ready_since = time.monotonic()
+                        if time.monotonic() - ready_since >= 3:
+                            return oracle.operation_siren_strategic_search_state()
+            if not ready:
+                ready_since = None
+            time.sleep(0.35)
+            self.refresh_frame()
+        raise AlasSemanticActionDeferred("EN strategic search still awaiting the local map")
+
     def start_operation_siren_strategic_search(self) -> Tuple[ActionReceipt, ...]:
         """Configure and start the reviewed secured-zone strategic search."""
 
         receipts: List[ActionReceipt] = []
+        en = getattr(self, "package", None) == "com.YoStarEN.AzurLane"
+
+        def adopt_encounter():
+            adapter = self.open()
+            adapter._operation_siren_combat_active = True
+            adapter._operation_siren_auto_search_active = True
+            adapter._operation_siren_startup_search_provisional = False
+            adapter._operation_siren_auto_search_completed_empty = False
+            return tuple(receipts)
+
         for _attempt in range(3):
             self.refresh_frame()
             oracle = self.open().oracle
-            state = oracle.operation_siren_strategic_search_state()
+            state = (self._en_strategic_transition(stabilize=True) if en
+                     else oracle.operation_siren_strategic_search_state())
+            if state == "encounter":
+                return adopt_encounter()
             if state == "on":
                 adapter = self.open()
                 adapter._operation_siren_strategic_search_owned = True
@@ -145,12 +257,16 @@ class SessionOpsiPorts:
             for _ in range(24):
                 time.sleep(0.25)
                 self.refresh_frame()
-                if (
-                    self.open().oracle.operation_siren_strategic_search_state()
-                    == "configuring"
-                ):
+                current = (self._en_strategic_transition() if en
+                           else self.open().oracle.operation_siren_strategic_search_state())
+                if current == "encounter":
+                    return adopt_encounter()
+                if current == "configuring":
                     break
             else:
+                if en:
+                    from .contracts import AlasSemanticActionDeferred
+                    raise AlasSemanticActionDeferred("EN strategic settings did not open after one input")
                 continue
             break
         else:
@@ -315,6 +431,84 @@ class SessionOpsiPorts:
     def operation_siren_month_boss_room_difficulty(self) -> str:
         return self.open().operation_siren_month_boss_room_difficulty()
 
+    def operation_siren_story_replaced_by_arbiter_award(self, prior):
+        """Prove a passive transition, without treating a phase reward as a win."""
+        if current_semantic_task() != "opsi_month_boss":
+            return False
+        reader = self._opsi_exchange_frame()
+        state = reader.read_state()
+        if (state.generation <= prior.generation or state.snapshot["pid"] != prior.snapshot["pid"]
+                or not reader.award_info_page_visible()):
+            return False
+        award = reader.operation_siren_arbiter_award()
+        return award.fleet == self.open()._operation_siren_combat_fleet
+
+    def click_operation_siren_arbiter_confirmation(self):
+        self._check_arbiter_owner("hard")
+        reader = self._opsi_exchange_frame()
+        adapter = self.open()
+        if (adapter._arbiter_clear_confirmed or not reader.operation_siren_arbiter_clear_confirmation()
+                or reader.operation_siren_current_fleet() != adapter._operation_siren_combat_fleet):
+            raise SemanticGateClosed("Arbiter confirmation is no longer selected or already submitted")
+        adapter._arbiter_clear_confirmed = True
+        return adapter._record_event_story_transition(reader.click_event_story_option(0))
+
+    def _check_arbiter_owner(self, difficulty):
+        if (current_semantic_task() != "opsi_month_boss" or difficulty not in ("normal", "hard")
+                or (difficulty == "hard" and getattr(getattr(self, "opsi_limits", None), "month_boss_cycles", 0))):
+            raise SemanticGateClosed("Arbiter difficulty not selected for this task")
+
+    def operation_siren_month_boss_route(self, difficulty="normal"):
+        self._check_arbiter_owner(difficulty)
+        return self._opsi_exchange_frame().operation_siren_month_boss_route(difficulty)
+
+    def click_operation_siren_month_waypoint(self, route, step, previous=None):
+        from ...oracle.opsi_navigation import MonthBossRoute
+        if (current_semantic_task() != "opsi_month_boss" or not isinstance(route, MonthBossRoute)
+                or route.boss is not None or route.exit_portal is not None or not (route.switch or route.buoy)
+                or not isinstance(step, tuple) or len(step) != 2 or not all(type(n) is int for n in step)
+                or not 1 <= sum(abs(n) for n in step) <= 3):
+            raise SemanticGateClosed("invalid monthly waypoint request")
+        self._check_arbiter_owner(route.difficulty)
+        adapter = self.open()
+        adapter._package_gate()
+        reader = adapter._fresh_input_oracle()
+        current = reader.operation_siren_month_boss_route(route.difficulty)
+        if current.generation < route.generation or current != replace(route, generation=current.generation):
+            raise SemanticGateClosed("monthly waypoint changed before input")
+        return reader.click_operation_siren_relative_grid(
+            step, prefer_adjacent_event=True, fleet_relative=True, previous_question=previous)
+
+    def operation_siren_month_boss_mission(self):
+        if current_semantic_task() != "opsi_month_boss":
+            raise SemanticGateClosed("monthly task required to verify the Arbiter mission")
+        reader = self._opsi_exchange_frame()
+        difficulty = reader.operation_siren_month_boss_difficulty()
+        if getattr(getattr(self, "opsi_limits", None), "month_boss_cycles", 0):
+            record = self._opsi_selected_record("opsi_month_boss")
+            attempt = record.get("opsi_month_boss")
+            if attempt:
+                attempt.update(mission=difficulty, mission_generation=reader.read_state().generation,
+                               verified=difficulty == "hard")
+        return difficulty
+
+    def operation_siren_month_boss_retained(self):
+        self._opsi_selected_record("opsi_month_boss")
+        reader = self._opsi_exchange_frame()
+        if not reader.exists("os/map/exit"):
+            return None
+        return reader.operation_siren_month_boss_room_difficulty()
+
+    def operation_siren_select_month_boss(self, *, retained):
+        record = self._opsi_selected_record("opsi_month_boss")
+        if ("opsi_month_boss" in record or not self.opsi_limits.month_boss_cycles
+                or self.action_ledger.allowed("operation_siren.action_point_use")
+                or (self.operation_siren_month_boss_retained() != "normal" if retained
+                    else not self.opsi_month_boss_granted)):
+            raise SemanticGateClosed("normal Arbiter is not authorized for this task")
+        self.opsi_month_boss_granted = False
+        record["opsi_month_boss"] = dict(mode="normal", retained=retained, verified=False)
+
     def click_operation_siren_radar_boss(
         self, relative_position: Tuple[int, int]
     ) -> ActionReceipt:
@@ -358,11 +552,13 @@ class SessionOpsiPorts:
         *,
         prefer_adjacent_event: bool = False,
         fleet_relative: bool = False,
+        previous_question: Optional[ActionReceipt] = None,
     ) -> ActionReceipt:
         return self.open().click_operation_siren_relative_grid(
             relative_position,
             prefer_adjacent_event=prefer_adjacent_event,
             fleet_relative=fleet_relative,
+            previous_question=previous_question,
         )
 
     def operation_siren_daemon_move_allowed(self) -> bool:
@@ -374,9 +570,16 @@ class SessionOpsiPorts:
         return self.open().operation_siren_nearest_daemon_target()
 
     def click_operation_siren_daemon_target(
-        self, expected: OperationSirenDaemonTarget
+        self, expected: OperationSirenDaemonTarget, *, step=None
     ) -> ActionReceipt:
-        return self.open().click_operation_siren_daemon_target(expected)
+        adapter = self.open()
+        if step is not None:
+            return adapter.click_operation_siren_daemon_target(expected, step=step)
+        receipt = adapter.click_operation_siren_daemon_target(expected)
+        if (isinstance(expected, OperationSirenDaemonTarget) and expected.actor
+                and expected.target_kind == "enemy" and not expected.approach_range):
+            self._reset_operation_siren_result_tracking()
+        return receipt
 
     def click_operation_siren_fleet_bar(self) -> ActionReceipt:
         return self.open().click_operation_siren_fleet_bar()
@@ -390,6 +593,39 @@ class SessionOpsiPorts:
         return self.open().click_operation_siren_fleet_selector(fleet_index)
 
     def click_operation_siren_globe_zone_enter(self, expected_zone_name=None) -> ActionReceipt:
+        command = current_semantic_task()
+        limits = getattr(self, "opsi_limits", None)
+        if limits and ((command == "opsi_abyssal" and limits.abyssal_cycles)
+                       or (command == "opsi_obscure" and limits.obscure_cycles)):
+            entry = self._opsi_selected_record(command).get("opsi_coordinate")
+            if entry and not entry["verified"]:
+                if "entry_generation" in entry or expected_zone_name not in (None, entry["zone"]):
+                    raise SemanticGateClosed("unexpected or repeated coordinate destination")
+                kind = "隐秘海域" if command == "opsi_obscure" else "深渊海域"
+                receipt = self.open().click_operation_siren_globe_zone_enter(
+                    entry["zone"], expected_pin=(kind, entry["hazard"]))
+                entry["entry_generation"] = receipt.generation
+                return receipt
+        if (current_semantic_task() == "opsi_month_boss"
+                and getattr(getattr(self, "opsi_limits", None), "month_boss_cycles", 0)):
+            record = self._opsi_selected_record("opsi_month_boss")
+            if expected_zone_name in _CN_AZUR_PORTS:
+                pin = ("普通海域", 1)
+            elif expected_zone_name == "核心区前哨站" and record.get("opsi_month_boss"):
+                pin = ("普通海域", 7)
+            else:
+                raise SemanticGateClosed("unexpected destination during a normal Arbiter run")
+            return self.open().click_operation_siren_globe_zone_enter(expected_zone_name, expected_pin=pin)
+        if self._managed_stronghold():
+            record = self._opsi_selected_record("opsi_stronghold")
+            attempt = record.get("opsi_stronghold")
+            if expected_zone_name in _CN_AZUR_PORTS:
+                pin = ("普通海域", 1)
+            elif attempt and expected_zone_name == attempt["zone"] and attempt["remaining"] != 0:
+                pin = ("塞壬要塞", 7)
+            else:
+                raise SemanticGateClosed("unselected destination during managed stronghold travel")
+            return self.open().click_operation_siren_globe_zone_enter(expected_zone_name, expected_pin=pin)
         return self.open().click_operation_siren_globe_zone_enter(expected_zone_name)
 
     def operation_siren_map_visible(self) -> bool:
@@ -425,6 +661,11 @@ class SessionOpsiPorts:
         return sample_use(self, selected)
 
     def click_operation_siren_storage_item(self, item_type: str) -> ActionReceipt:
+        command = current_semantic_task()
+        limits = getattr(self, "opsi_limits", None)
+        if limits and ((command == "opsi_abyssal" and limits.abyssal_cycles)
+                       or (command == "opsi_obscure" and limits.obscure_cycles)):
+            return self._select_daily_coordinate(command, item_type)
         return self.open().click_operation_siren_storage_item(item_type)
 
     def operation_siren_storage_scroll_for_abyssal(

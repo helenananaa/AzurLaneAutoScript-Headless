@@ -130,7 +130,7 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
                 "be80ce591a481c12d60c50d6040d40c035b40a2b"
             )
         }
-        with patch.dict("os.environ", environment, clear=True):
+        with patch("os.environ", dict(environment)):
             with self.assertRaises(SemanticGateClosed):
                 AlasSemanticSession.from_environment("emulator-test")
 
@@ -142,7 +142,7 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
             ),
             "ALAS_SEMANTIC_ALLOW_MISSION_CLAIM_ONCE": "1",
         }
-        with patch.dict("os.environ", environment, clear=True):
+        with patch("os.environ", dict(environment)):
             session = AlasSemanticSession.from_environment("emulator-test")
 
         self.assertTrue(session.allow_mission_claim_once)
@@ -155,7 +155,7 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
             ),
             "ALAS_SEMANTIC_ADB_COMMAND_TIMEOUT_SECONDS": "30",
         }
-        with patch.dict("os.environ", environment, clear=True):
+        with patch("os.environ", dict(environment)):
             session = AlasSemanticSession.from_environment("emulator-test")
         self.assertEqual(
             session._runtime_handle_factory.command_timeout_seconds,
@@ -165,7 +165,7 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
         for malformed in ("030", "0", "121"):
             environment["ALAS_SEMANTIC_ADB_COMMAND_TIMEOUT_SECONDS"] = malformed
             with self.subTest(value=malformed):
-                with patch.dict("os.environ", environment, clear=True):
+                with patch("os.environ", dict(environment)):
                     with self.assertRaises((SemanticGateClosed, ValueError)):
                         AlasSemanticSession.from_environment("emulator-test")
 
@@ -201,7 +201,7 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
             ),
             "ALAS_SEMANTIC_ALLOW_COMMISSION_REWARDS": "1",
         }
-        with patch.dict("os.environ", environment, clear=True):
+        with patch("os.environ", dict(environment)):
             with self.assertRaises(SemanticGateClosed):
                 AlasSemanticSession.from_environment("emulator-test")
 
@@ -223,7 +223,7 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
             "ALAS_SEMANTIC_CAMPAIGN_COMBAT_BUDGET": "10",
             "ALAS_SEMANTIC_CAMPAIGN_VIEWPORT_SWIPE_BUDGET": "11",
         }
-        with patch.dict("os.environ", environment, clear=True):
+        with patch("os.environ", dict(environment)):
             session = AlasSemanticSession.from_environment("emulator-test")
 
         self.assertEqual(session.tactical_assign_budget, 1)
@@ -240,6 +240,6 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
         self.assertEqual(session.campaign_camera_positioning_budget, 0)
 
         environment["ALAS_SEMANTIC_DORM_FEED_BUDGET"] = "05"
-        with patch.dict("os.environ", environment, clear=True):
+        with patch("os.environ", dict(environment)):
             with self.assertRaises(SemanticGateClosed):
                 AlasSemanticSession.from_environment("emulator-test")

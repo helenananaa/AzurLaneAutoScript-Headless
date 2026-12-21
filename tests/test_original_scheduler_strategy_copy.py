@@ -153,7 +153,8 @@ def test_oracle_rebuild_keeps_one_session_failure_diagnostic():
     harness += '\n    return bind_runtime\n'
     namespace = dict(module.__dict__)
     owners = Mock(return_value={})
-    namespace.update(presence_failure_owners=owners, presence_failure_frame=lambda _: None)
+    namespace.update(presence_failure_owners=owners, presence_failure_frame=lambda _: None,
+                     opsi_limits=None, en_profile=None)
     exec(compile(harness, '<actual runtime recording fixture>', 'exec'), namespace)
     native_appear = Mock(side_effect=RuntimeError('native observation refusal'))
     from alas_headless.semantic_oracle import ActionReceipt, Point, Bounds
@@ -323,6 +324,37 @@ def test_local_device_ownership_ends_on_exit_and_is_scoped_to_port(tmp_path):
                     pytest.fail('duplicate input owner')
     with module.scheduler_owner(tmp_path, '127.0.0.1:5588'):
         pass
+
+
+@pytest.mark.parametrize('owned, disconnect', [(True, True), (False, True), (True, False)])
+def test_only_release_owned_en_transport(owned, disconnect):
+    from unittest.mock import Mock
+    backend = Mock(serial='127.0.0.1:5599')
+    instance = {'owned': owned, 'serial': backend.serial}
+    backend.start.return_value = instance
+    backend.wait_android_ready.return_value = {'boot_completed': True}
+    record = {}
+    with module.managed_project(backend, record, disconnect_owned=disconnect):
+        backend.executor.run.assert_not_called()
+    if owned and disconnect:
+        assert backend._adb_server_spec.call_args.args[1] == ('disconnect', backend.serial)
+        assert record['transport_disconnected']
+    else:
+        backend.executor.run.assert_not_called()
+    backend.stop.assert_called_once_with(instance)
+
+
+def test_wrong_endpoint_never_disconnected():
+    from unittest.mock import Mock
+    backend = Mock(serial='127.0.0.1:5599')
+    instance = {'owned': True, 'serial': '127.0.0.1:5598'}
+    backend.start.return_value = instance
+    backend.wait_android_ready.return_value = {'boot_completed': True}
+    with pytest.raises(RuntimeError, match='endpoint'):
+        with module.managed_project(backend, {}, disconnect_owned=True):
+            pass
+    backend.executor.run.assert_not_called()
+    backend.stop.assert_called_once_with(instance)
 
 
 @pytest.mark.parametrize('owned, failure', [(True, 'boot'), (True, 'native'), (False, None)])

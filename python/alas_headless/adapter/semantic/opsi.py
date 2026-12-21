@@ -275,6 +275,12 @@ class OpsiAdapterPorts:
         self.oracle.operation_siren_state()
         return self.oracle.enabled("os/map/mission-list")
 
+    def operation_siren_mission_overview_remaining(self) -> int:
+        """Only expose a partial batch after confirming its transfer."""
+        if self._opsi_expected_missions is not None:
+            raise AlasSemanticActionDeferred("mission transfer still requires list confirmation")
+        return self._opsi_overview_remaining
+
     def operation_siren_stronghold_percentage(self) -> int:
         self._package_gate()
         return self.oracle.operation_siren_stronghold_percentage()
@@ -336,7 +342,7 @@ class OpsiAdapterPorts:
 
     def operation_siren_auto_search_info_count(self) -> int:
         self._package_gate()
-        return self.oracle.operation_siren_auto_search_info_count()
+        return self._frame_or_live_observation_oracle().operation_siren_auto_search_info_count()
 
     def operation_siren_current_fleet(self) -> int:
         self._package_gate()
@@ -458,6 +464,8 @@ class OpsiAdapterPorts:
                 "operation siren boss combat requires an exact boss target"
             )
         self._operation_siren_combat_fleet = self.oracle.operation_siren_current_fleet()
+        self._arbiter_awards.clear()
+        self._arbiter_clear_confirmed = False
         self._operation_siren_combat_active = True
 
     def mark_operation_siren_combat_fleet_defeated(self) -> None:
@@ -520,6 +528,16 @@ class OpsiAdapterPorts:
             raise SemanticGateClosed(
                 "operation siren reward close target is absent or ambiguous"
             )
+        from ..task_lifecycle import current_semantic_task
+        if (current_semantic_task() == "opsi_month_boss"
+                and not self._meta_beacon_active and not self._meta_assist_active
+                and self._operation_siren_combat_fleet is not None):
+            award = reader.operation_siren_arbiter_award()
+            if award.fleet != self._operation_siren_combat_fleet or award in self._arbiter_awards:
+                raise SemanticGateClosed("Arbiter reward fleet changed or the same page is still mounted")
+            if len(self._arbiter_awards) >= 3:
+                raise SemanticGateClosed("unexpected additional Arbiter reward page")
+            self._arbiter_awards.add(award)
         receipt = replace(
             reader.click(targets[0]),
             semantic_id="os/combat/reward/close",
@@ -562,7 +580,7 @@ class OpsiAdapterPorts:
         self, relative_position: Tuple[int, int]
     ) -> ActionReceipt:
         self._package_gate()
-        return self.oracle.click_operation_siren_radar_guidepost(
+        return self._fresh_input_oracle().click_operation_siren_radar_guidepost(
             relative_position
         )
 
@@ -570,7 +588,7 @@ class OpsiAdapterPorts:
         self, relative_position: Tuple[int, int]
     ) -> ActionReceipt:
         self._package_gate()
-        return self.oracle.click_operation_siren_radar_boss(relative_position)
+        return self._fresh_input_oracle().click_operation_siren_radar_boss(relative_position)
 
     def operation_siren_obscure_exit_passage_position(
         self,
@@ -605,12 +623,14 @@ class OpsiAdapterPorts:
         *,
         prefer_adjacent_event: bool = False,
         fleet_relative: bool = False,
+        previous_question: Optional[ActionReceipt] = None,
     ) -> ActionReceipt:
         self._package_gate()
-        return self.oracle.click_operation_siren_relative_grid(
+        return self._fresh_input_oracle().click_operation_siren_relative_grid(
             relative_position,
             prefer_adjacent_event=prefer_adjacent_event,
             fleet_relative=fleet_relative,
+            previous_question=previous_question,
         )
 
     def operation_siren_daemon_move_allowed(self) -> bool:
@@ -620,16 +640,43 @@ class OpsiAdapterPorts:
         self,
     ) -> Optional[OperationSirenDaemonTarget]:
         self._package_gate()
-        return self.oracle.operation_siren_nearest_daemon_target()
+        return self._frame_or_live_observation_oracle().operation_siren_nearest_daemon_target()
 
     def click_operation_siren_daemon_target(
-        self, expected: OperationSirenDaemonTarget
+        self, expected: OperationSirenDaemonTarget, *, step=None
     ) -> ActionReceipt:
+        from ..task_lifecycle import current_semantic_task
+
         self._package_gate()
-        return self._dispatch_mutation(
-            "operation_siren.daemon_move",
-            lambda: self._fresh_input_oracle().click_operation_siren_daemon_target(expected),
-        )
+        daemon = current_semantic_task() == "opsi_daemon"
+        typed = isinstance(expected, OperationSirenDaemonTarget)
+
+        def submit():
+            # The action ledger must classify closed or exhausted grants
+            # before any target access. The oracle owns final type validation.
+            if not daemon and (step is not None or (typed and expected.actor)):
+                raise SemanticGateClosed("only the selected Operation Siren daemon may approach an enemy")
+            if daemon:
+                if not typed:
+                    raise TypeError("operation siren daemon target is not typed")
+                if self.operation_siren_combat_committed() or self._meta_beacon_active or self._meta_assist_active:
+                    raise SemanticGateClosed("operation siren daemon cannot move during an unresolved battle")
+                if (expected.target_kind == "enemy" and not expected.approach_range
+                        and (not expected.actor or not expected.map_origin or step is not None)):
+                    raise SemanticGateClosed("operation siren daemon requires an exact enemy and fleet before battle")
+            click = self._fresh_input_oracle().click_operation_siren_daemon_target
+            return click(expected) if step is None else click(expected, step=step)
+
+        receipt = self._dispatch_mutation("operation_siren.daemon_move", submit)
+        if daemon and expected.target_kind == "enemy" and not expected.approach_range:
+            # Direct encounters can bypass the preparation button. Only an
+            # accepted click on the enemy's exact cell owns the result.
+            if (not isinstance(receipt, ActionReceipt) or receipt.generation < expected.generation
+                    or receipt.capability_id != "operation_siren.daemon_move"):
+                raise SemanticGateClosed("daemon encounter did not produce an accepted movement receipt")
+            self._operation_siren_combat_fleet = expected.map_origin[1]
+            self._operation_siren_combat_active = True
+        return receipt
 
     def click_operation_siren_fleet_bar(self) -> ActionReceipt:
         self._package_gate()
@@ -645,13 +692,15 @@ class OpsiAdapterPorts:
         self._package_gate()
         return self._fresh_input_oracle().click_operation_siren_fleet_selector(fleet_index)
 
-    def click_operation_siren_globe_zone_enter(self, expected_zone_name=None) -> ActionReceipt:
+    def click_operation_siren_globe_zone_enter(self, expected_zone_name=None, *, expected_pin=None) -> ActionReceipt:
         """Keep passive map-event probes owned after the exact zone input."""
         self._package_gate()
         for attempt in range(4):
             before_input = getattr(self.oracle, 'input_dispatch_count', None)
             try:
-                receipt = self._fresh_input_oracle().click_operation_siren_globe_zone_enter(expected_zone_name)
+                enter = self._fresh_input_oracle().click_operation_siren_globe_zone_enter
+                receipt = (enter(expected_zone_name) if expected_pin is None
+                           else enter(expected_zone_name, expected_pin=expected_pin))
                 break
             except SemanticInputBlocked as exc:
                 if (exc.semantic_id not in ('os/globe/zone-enter', 'os/globe/zone-return', 'os/globe/zone-back')
@@ -1030,6 +1079,9 @@ class OpsiAdapterPorts:
                 return False
             try:
                 self.oracle.operation_siren_state()
+                if (name == "MAP_GOTO_GLOBE_FOG"
+                        and getattr(self.oracle, "operation_siren_clear_port_transport", lambda: False)()):
+                    return False
                 return self.oracle.exists("os/map/globe")
             except SemanticGateClosed:
                 return False
@@ -1063,14 +1115,23 @@ class OpsiAdapterPorts:
         if semantic_id == "os/mission-overview/back":
             return self.oracle.operation_siren_mission_overview_visible()
         if name == "MISSION_OVERVIEW_EMPTY":
-            return self.oracle.operation_siren_mission_overview_empty()
+            if self._opsi_overview_accept_receipt is not None:
+                try:
+                    self._opsi_expected_missions = self.oracle.operation_siren_overview_removed_titles(
+                        self._opsi_overview_accept_receipt
+                    )
+                except SemanticGateClosed as exc:
+                    raise AlasSemanticActionDeferred("unconfirmed mission overview acceptance") from exc
+                self._opsi_overview_remaining = (
+                    len(self._opsi_overview_accept_receipt.titles) - len(self._opsi_expected_missions[1])
+                )
+                return True
+            done, self._opsi_overview_remaining = self.oracle.operation_siren_mission_overview_status()
+            return done
         if name == "MISSION_OVERVIEW_ACCEPT_SINGLE":
             return self.oracle.operation_siren_mission_overview_accept_available()
         if name == "MISSION_OVERVIEW_ACCEPT":
-            # The current client exposes exact per-row accept Buttons.  Do not
-            # guess that the unrelated title option is the legacy claim-all
-            # pixel asset; the row path below remains the reviewed action.
-            return False
+            return self.oracle.operation_siren_mission_overview_accept_all_available()
         if semantic_id == "os/globe/zone-enter":
             try:
                 self.oracle.operation_siren_globe_state()
@@ -1117,6 +1178,12 @@ class OpsiAdapterPorts:
             return self.oracle.operation_siren_storage_detail() is not None
         if name == "MISSION_CHECK":
             if self.oracle.operation_siren_mission_list_visible():
+                if self._opsi_expected_missions is not None:
+                    try:
+                        self.oracle.verify_operation_siren_mission_transfer(*self._opsi_expected_missions)
+                    except SemanticGateClosed as exc:
+                        raise AlasSemanticActionDeferred("accepted mission list is unconfirmed") from exc
+                    self._opsi_expected_missions = None
                 return True
         if name == "OS_MONTHBOSS_NORMAL":
             return self.oracle.operation_siren_month_boss_difficulty() == "normal"
@@ -1172,6 +1239,13 @@ class OpsiAdapterPorts:
         return UNHANDLED
 
     def _click_opsi_mission(self, name):
+        if name in ("MISSION_OVERVIEW_ACCEPT", "MISSION_OVERVIEW_ACCEPT_SINGLE"):
+            if getattr(self, "_opsi_overview_accept_receipt", None) is not None:
+                raise AlasSemanticActionDeferred("mission overview acceptance already submitted")
+        if name == "MISSION_OVERVIEW_ACCEPT":
+            receipt = self._fresh_input_oracle().click_operation_siren_mission_overview_accept_all()
+            self._opsi_overview_accept_receipt = receipt
+            return receipt
         if name == "MISSION_OVERVIEW_ACCEPT_SINGLE":
             return self.oracle.click_operation_siren_mission_overview_accept()
         if name == "MISSION_FINISH":

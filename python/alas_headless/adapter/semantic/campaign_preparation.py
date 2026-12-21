@@ -457,6 +457,13 @@ class CampaignPreparationAdapterPorts:
                 operations.append(
                     "campaign/fleet-preparation/submarine/1/clear"
                 )
+            # Hard uses the account's fixed presets. A role toggle for fleet
+            # one is allowed on EN, but never recommend ships or remove subs.
+            if operations:
+                from ..en_restart import current_profile
+                if current_profile.get() is not None:
+                    from ...oracle.errors import SemanticHardStageUnavailable
+                    raise SemanticHardStageUnavailable("EN Hard requires ready fleets and an empty submarine row")
             context.required_fleet_mutations = len(operations)
             context.expected_fleet_mutations = tuple(operations)
             remaining = self._action_ledger.remaining("campaign.fleet_mutation")

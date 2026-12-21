@@ -46,6 +46,10 @@ class TacticalOracle:
                        and '/NewNavalTacticsStudentsPage(Clone)/' in t.path
                        for t in ui.texts)
         plain = re.sub(r'<[^>]*>', '', content[0].text).strip()
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            return bool(students and label[0].text.strip() == "Confirm" and re.fullmatch(
+                r"[^<>\r\n]{1,80} has finished class! Her [^<>\r\n]{1,120} skill received "
+                r"[1-9][0-9]* EXP\.\(Skill leveled up from lv\. [1-9] to lv\. 10!\)", plain))
         return bool(students and ''.join(label[0].text.split()) == '确定'
                     and re.fullmatch(
                         r'「[^」\n]+」学习完成，「[^」\n]+」技能获得[1-9][0-9]*点经验'
@@ -830,6 +834,20 @@ class TacticalOracle:
         if parts is None:
             return None
         plain, cancel, confirm = parts
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            if (cancel == "Cancel" and confirm == "Confirm" and re.fullmatch(
+                    r"[^<>\r\n]{1,80} has finished class! Her [^<>\r\n]{1,120} skill received "
+                    r"[1-9][0-9]* EXP\.\(Skill leveled up from lv\. [1-9] to lv\. 10!\)"
+                    r"\s*Do you want to change skills and continue with the upgrade\?", plain)):
+                return plain
+            match = re.fullmatch(
+                r"[^<>\r\n]{1,80} has finished class! Her [^<>\r\n]{1,120} skill received "
+                r"[1-9][0-9]* EXP\.(?:\(Skill leveled up from lv\. ([1-9]) to lv\. ([2-9])!\))?"
+                r"\s*Would you like to upgrade this skill\?", plain)
+            if (match and (not match[1] or int(match[2]) > int(match[1]))
+                    and cancel == "Cancel" and confirm == "Confirm"):
+                return plain
+            return None
         if (
             re.fullmatch(
                 r"「[^」]+」学习完成，「[^」]+」技能获得[1-9][0-9]*点经验"
@@ -848,6 +866,35 @@ class TacticalOracle:
         if parts is None:
             return False
         plain, cancel, confirm = parts
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            match = re.fullmatch(
+                r'Are you sure you want to spend 1 "T([1-4]) (Offensive|Defensive|Support) Skill Book" '
+                r"to train [^<>\n]{1,80}?'s ([^<>\n]{1,120}) skill\?", plain)
+            if not match or (cancel, confirm) != ("Cancel", "Confirm"):
+                return False
+            ui = self._stable_msgbox_ui_state(state)
+            if ui.image_truncated or ui.skipped_count:
+                return False
+            root = "UICamera/Canvas/UIOrigin/NewNavalTacticsLessonPage(Clone)/"
+            skills = [t for t in ui.texts if t.path == root + "skill/info/name/Text/subText"
+                      and t.active_in_hierarchy and t.active_and_enabled and not t.truncated]
+            items = root + "items/scorll/content/"
+            chosen = [i for i in ui.images if i.path.startswith(items) and i.path.endswith("/selected")
+                      and not i.path.endswith("/selected/selected") and i.active_and_enabled
+                      and i.active_in_hierarchy and not i.truncated and i.bounds]
+            if len(skills) != 1 or skills[0].text.strip() != match[3] or len(chosen) != 1:
+                return False
+            def selected(record, suffix):
+                box = record.bounds
+                return (record.path.startswith(items) and record.path.endswith(suffix)
+                        and record.active_and_enabled and record.active_in_hierarchy
+                        and not record.truncated and box and chosen[0].bounds.contains(
+                            Point((box.left + box.right) / 2, (box.top + box.bottom) / 2)))
+            icons = [i.sprite for i in ui.images if selected(i, "/icon_bg/icon")]
+            counts = [t.text.strip() for t in ui.texts if selected(t, "/icon_bg/count")]
+            color = {"Offensive": "0", "Defensive": "1", "Support": "2"}[match[2]]
+            return (icons == ["160" + color + match[1]] and len(counts) == 1
+                    and bool(re.fullmatch("[1-9][0-9]*", counts[0])))
         return bool(
             re.fullmatch(
                 r"是否消耗1本「舰艇(?:攻击|防御|辅助)教材T[1-4]」，"

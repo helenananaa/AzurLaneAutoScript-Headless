@@ -274,7 +274,7 @@ class LegacyEnvironmentTranslationTests(unittest.TestCase):
     def test_environment_factory_retains_the_translated_grant_view(self):
         environment = dict(BASE_ENVIRONMENT)
         environment["ALAS_SEMANTIC_COMMISSION_START_BUDGET"] = "2"
-        with patch.dict("os.environ", environment, clear=True):
+        with patch("os.environ", dict(environment)):
             session = AlasSemanticSession.from_environment("device-1")
         self.assertEqual(session.commission_start_budget, 2)
         self.assertEqual(session.policy_grants["commission.start"], 2)

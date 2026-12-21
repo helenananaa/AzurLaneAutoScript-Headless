@@ -650,6 +650,28 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
         adapter.click(NamedButton("POPUP_CONFIRM"))
         self.assertEqual(adapter._action_ledger.remaining("research.start"), 0)
 
+    def test_research_t3_pack_needs_selected_series_and_exact_quote(self):
+        oracle = FakeOracle()
+        adapter = AlasSemanticAdapter(oracle, lambda: None, research_start_budget=1)
+        adapter.begin_research()
+        adapter._research_context.selected_code = 'E-164-MI'
+        adapter._research_context.selected_series = 8
+        adapter._fresh_input_oracle = lambda: oracle
+        quote = (('30003', 15),)
+        for series, costs in [(8, (('30003', 16),)), (8, (('30002', 15),)),
+                              (8, (('30003', 15), ('gold', 1))), (9, quote)]:
+            oracle.research_detail_identity = lambda: ('E-164-MI', series)
+            oracle.research_start_prompt_costs = lambda: costs
+            with self.assertRaises(SemanticGateClosed):
+                adapter._confirm_research_start(quote)
+            self.assertEqual(oracle.click_calls, [])
+            self.assertEqual(adapter._action_ledger.remaining('research.start'), 1)
+        oracle.research_detail_identity = lambda: ('E-164-MI', 8)
+        oracle.research_start_prompt_costs = lambda: quote
+        adapter._confirm_research_start(quote)
+        self.assertEqual(oracle.click_calls, ['research/start/confirm'])
+        self.assertEqual(adapter._action_ledger.remaining('research.start'), 0)
+
     def test_research_cost_change_at_input_frame_preserves_grant(self):
         oracle = FakeOracle()
         adapter = AlasSemanticAdapter(oracle, lambda: None, research_start_budget=1)

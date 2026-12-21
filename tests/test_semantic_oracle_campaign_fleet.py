@@ -2,6 +2,7 @@
 
 import copy
 import unittest
+from dataclasses import replace
 from alas_headless.alas_adapter import AlasSemanticAdapter
 from alas_headless.semantic_oracle import SemanticGateClosed
 from tests.semantic_support.campaign_fixtures import (
@@ -611,6 +612,48 @@ class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
 
         self.assertEqual(state.stage_code, "12-4")
         self.assertTrue(state.proceed_button.actionable)
+
+    def test_en_hard_12_2_checks_limits_names_and_cost(self):
+        fleet = "root/OverlayCamera/Overlay/UIMain/LevelFleetSelectView(Clone)/panel/"
+        chapter = "root/UICamera/Canvas/UIMain/LevelMainScene(Clone)/float/levels/items/Chapter_11202/main"
+        limits = fleet + "Fixed/limit_list/"
+        buttons = [make_button("main", chapter, raycast_top=False),
+                   make_button("btnBack", fleet + "Fixed/btnBack", 1196, 97),
+                   make_button("start_button", fleet + "Fixed/start_button", 1078, 585)]
+        texts = [make_text("Select Fleet", fleet + "Fixed/title/Image/text"),
+                 make_text("12–2", chapter + "/info/bk/title_form/title_index"),
+                 make_text("Ambush", chapter + "/info/bk/title_form/title"),
+                 make_text("Flagship(57)", limits + "cost_limit/cost_boss/Text")]
+        for i, label in enumerate(("Total AA>3500（4000）", "Average Level>106（120）", "Total TRP>2200（2500）")):
+            texts.append(make_text(label, limits + f"limit_elite/limit_list/{i}/Text"))
+        images = []
+        for i in (1, 2):
+            row = fleet + f"ShipList/fleet/{i}/"
+            buttons.extend([make_button("btn_recom", row + "btn_recom", raycast_top=None),
+                            make_button("btn_clear", row + "btn_clear")])
+            texts.append(make_text(f"Fleet {i}", row + "bg/name"))
+            for index in range(6):
+                ship = row + f"main/ship{index}/icon_bg/"
+                images.append(make_image(ship + "icon", "ship"))
+                texts.append(make_text("120", ship + "lv/Text"))
+        backend = FakeBackend(buttons)
+        backend.ui = make_ui(texts, images=images)
+        oracle = make_oracle(backend)
+        with self.assertRaises(SemanticGateClosed):
+            oracle.campaign_fleet_selection_state("12-2")
+        for snapshot in (backend.snapshot, backend.buttons, backend.ui):
+            snapshot["package"] = "com.YoStarEN.AzurLane"
+        oracle.fingerprint = replace(oracle.fingerprint, package=backend.ui["package"])
+        selection = lambda: oracle.campaign_fleet_selection_state("12-2")
+        state = selection()
+        self.assertEqual(state.boss_oil_cost, 57)
+        self.assertTrue(all(r.satisfied for r in state.hard_requirements))
+        backend.ui["texts"][4]["text"] = "Total AA>3500（3500）"
+        self.assertFalse(selection().hard_requirements[0].satisfied)
+        backend.ui["texts"][4]["text"] = "Total TRP>3500（4000）"
+        with self.assertRaises(SemanticGateClosed):
+            selection()
+        self.assertFalse(backend.taps)
 
     def test_campaign_fleet_selection_reads_exact_rows_and_summary(self):
         fleet = "root/OverlayCamera/Overlay/UIMain/LevelFleetSelectView(Clone)/panel/"

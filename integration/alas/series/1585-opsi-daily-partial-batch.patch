@@ -1,0 +1,25 @@
+diff --git a/module/os/tasks/daily.py b/module/os/tasks/daily.py
+--- a/module/os/tasks/daily.py
++++ b/module/os/tasks/daily.py
+@@ -86,11 +86,20 @@
+             # need to confirm that the animation has ended,
+             # or it will click on MAP_GOTO_GLOBE
+             self.zone_init()
+-            self.os_finish_daily_mission()
++            finished = self.os_finish_daily_mission()
+             if self.is_in_opsi_explore():
+                 self.os_port_mission()
+                 break
+             if success:
++                # A full CN list hides accept-all even when rows remain.
++                # Re-enter through the scheduler so other due tasks can run
++                # and the next batch gets a separate acceptance receipt.
++                session = getattr(self.device, 'semantic_adapter', None)
++                if finished and session is not None:
++                    remaining = session.operation_siren_mission_overview_remaining()
++                    if remaining and self.config.task_call('OpsiDaily', force_call=False):
++                        logger.info(f'Recheck {remaining} deferred mission rows after clearing the list')
++                        return
+                 break
+ 
+         self.config.task_delay(server_update=True)

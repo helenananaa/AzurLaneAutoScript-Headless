@@ -150,7 +150,8 @@ class CampaignPreparationOracle:
             raise SemanticGateClosed("campaign reentry frame is incomplete")
         labels = tuple("".join(t.text.split()) for t in ui.texts
                        if t.path == root + "ButtonGO/pic" and not t.truncated)
-        if labels != ("再次前往",):
+        expected = "Continue" if self.fingerprint.package == "com.YoStarEN.AzurLane" else "再次前往"
+        if labels != (expected,):
             raise SemanticGateClosed("campaign reentry label is not proven")
         return state, matches[0]
 
@@ -1766,6 +1767,11 @@ class CampaignPreparationOracle:
             path=target.path,
         )
 
+    def _campaign_dock_full_labels(self):
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            return {"enhance": "Enhance", "expand": "Expand", "organize": "Sort"}
+        return {"enhance": "强化", "expand": "拓展", "organize": "整理"}
+
     def _campaign_dock_full_targets(
         self, state: OracleState, stage_code: str
     ) -> Mapping[str, ButtonState]:
@@ -1852,18 +1858,19 @@ class CampaignPreparationOracle:
                 f"content={len(content)}, "
                 f"labels={len(labels)}"
             )
-        if not content[0].text.strip().startswith("船坞已满") or "整理" not in content[0].text:
+        en = self.fingerprint.package == "com.YoStarEN.AzurLane"
+        message = content[0].text.strip()
+        matches = (message == "Please sort or expand your dock!" if en
+                   else message.startswith("船坞已满") and "整理" in message)
+        if not matches:
             raise SemanticGateClosed("campaign dock-full message is not proven")
 
         normalized = {"".join(label.text.split()): label for label in labels}
-        if set(normalized) != {"强化", "拓展", "整理"}:
+        labels_by_choice = self._campaign_dock_full_labels()
+        if set(normalized) != set(labels_by_choice.values()):
             raise SemanticGateClosed("campaign dock-full labels are not exact")
         targets: dict[str, ButtonState] = {}
-        for choice, text in (
-            ("enhance", "强化"),
-            ("expand", "拓展"),
-            ("organize", "整理"),
-        ):
+        for choice, text in labels_by_choice.items():
             label = normalized[text]
             centre = Point(
                 (label.bounds.left + label.bounds.right) / 2.0,
@@ -1902,7 +1909,7 @@ class CampaignPreparationOracle:
         labels = {"".join(t.text.split()) for t in ui.texts
                   if t.path.startswith("OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/button_container/")
                   and t.path.endswith("/pic") and t.active_in_hierarchy and not t.truncated}
-        if not labels.intersection({"强化", "拓展", "整理"}):
+        if not labels.intersection(self._campaign_dock_full_labels().values()):
             return False
         self._campaign_dock_full_targets(state, stage_code)
         return True

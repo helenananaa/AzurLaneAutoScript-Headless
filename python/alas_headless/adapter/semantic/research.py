@@ -22,6 +22,15 @@ from ...oracle.input_outcome import input_result_scope
 from ...oracle.errors import SemanticNavigationPending, SemanticResearchStatusUnavailable
 
 
+def _research_start_allowed(detail, costs):
+    # Native enforce mode may append the upstream fallback filter, including
+    # equipment dismantling. The EN profile admits only free basic projects.
+    from ..en_restart import current_profile
+    return current_profile.get() is None or (
+        not costs and detail.code in ("C-153-MI", "C-185-MI", "C-038-RF")
+    )
+
+
 class ResearchAdapterPorts:
     """Research ports on the shared adapter context."""
 
@@ -48,11 +57,7 @@ class ResearchAdapterPorts:
 
     def end_research(self) -> None:
         self._research_context = None
-        self._storage_box_candidate = None
-        self._storage_box_use_receipt = None
-        self._storage_box_use_quantity = None
-        self._storage_box_equipment_receipt = None
-        self._storage_box_destroy_receipt = None
+        self._reset_storage_box()
 
     def _research_entry_completed(self) -> Optional[ActionReceipt]:
         """Acknowledge an actual entry after the destination replaces its source."""
@@ -300,6 +305,9 @@ class ResearchAdapterPorts:
         self._require_action_grant("research.start")
 
         detail_costs = _research_detail_costs(detail)
+        if not _research_start_allowed(detail, detail_costs):
+            self.oracle.click("research/detail/root")
+            return False
         expected_costs = tuple(
             (resource_id, required)
             for resource_id, _owned, required in detail_costs
@@ -398,6 +406,13 @@ class ResearchAdapterPorts:
     def _click_selected_research_target(self, target):
         oracle = self._fresh_input_oracle()
         self._require_selected_research_identity(oracle=oracle)
+        if target == "research/detail/start":
+            from ..en_restart import current_profile
+            if current_profile.get() is not None:
+                detail = oracle.research_detail_state()
+                self._require_selected_research_identity(detail=detail)
+                if not detail.can_start or not _research_start_allowed(detail, _research_detail_costs(detail)):
+                    raise SemanticGateClosed("EN research start requires a free basic project")
         if target == "research/detail/queue":
             return oracle.click_research_queue_add()
         return oracle.click(target)
@@ -621,6 +636,16 @@ class ResearchAdapterPorts:
     def research_detail_state(self) -> ResearchDetailState:
         self._package_gate()
         return self.oracle.research_detail_state()
+
+    def research_equipment_remaining(self, code: str, series: int, total: int) -> Optional[int]:
+        self._package_gate()
+        context = self._research_context
+        if (context is None or (context.selected_code, context.selected_series) != (code, series)
+                or context.selected_status not in (ResearchProjectStatus.RUNNING, ResearchProjectStatus.WAITING)
+                or context.stop_receipt is not None or context.queue_add_receipt is not None
+                or not self._action_ledger.allowed("research.start")):
+            return None
+        return self._require_frame_observation_oracle().research_equipment_remaining(code, series, total)
 
     def research_detail_available(self) -> bool:
         self._package_gate()
@@ -1112,6 +1137,10 @@ class ResearchAdapterPorts:
             if name == "RESEARCH_STOP":
                 if context.selected_code is None:
                     raise SemanticGateClosed("research stop requires an ALAS-selected project")
+                if (context.selected_code.startswith("E-") and context.start_confirm_receipt is None
+                        and context.selected_status in (ResearchProjectStatus.RUNNING, ResearchProjectStatus.WAITING)):
+                    from .contracts import AlasSemanticActionDeferred
+                    raise AlasSemanticActionDeferred("do not cancel an inherited equipment project")
                 if context.stop_receipt is not None:
                     return context.stop_receipt
                 receipt = self._click_selected_research_target("research/detail/stop")

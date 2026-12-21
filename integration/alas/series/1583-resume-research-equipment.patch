@@ -1,0 +1,52 @@
+diff --git a/module/research/research.py b/module/research/research.py
+--- a/module/research/research.py
++++ b/module/research/research.py
+@@ -8,7 +8,7 @@
+ from module.logger import logger
+ from module.ocr.ocr import Duration
+ from module.research.assets import *
+-from module.research.project import get_research_finished
++from module.research.project import ResearchProject, get_research_finished
+ from module.research.rqueue import ResearchQueue
+ from module.research.selector import RESEARCH_ENTRANCE, ResearchSelector
+ from module.storage.storage import StorageHandler
+@@ -199,14 +199,38 @@
+             # ALAS owns filtering and resource-policy selection. Once that
+             # decision names one card, use the typed selected-detail transition
+             # so the pixel list checker cannot strand this loop below it.
++            inherited_equipment = False
+             if isinstance(project, int):
+                 selected = semantic_session.research_projects()[index]
+                 selected_code, selected_series = selected.code, selected.series
++                inherited_equipment = (selected_code.startswith('E-')
++                                       and selected.status in ('running', 'waiting'))
+             else:
+                 selected_code, selected_series = project.name, project.series
+             started = semantic_session.start_research_project_code(
+-                selected_code, position=index, series=selected_series, resume_only=resume_only)
++                selected_code, position=index, series=selected_series,
++                resume_only=resume_only or inherited_equipment)
+             if started and add_queue:
++                if inherited_equipment:
++                    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                    current = ResearchProject(name=selected_code, series=selected_series)
++                    self.device.screenshot()
++                    pending = None
++                    if current.valid and current.name == selected_code and current.genre == 'E':
++                        pending = semantic_session.research_equipment_remaining(
++                            selected_code, selected_series, current.equipment_amount)
++                    if pending != 0:
++                        self.research_detail_quit()
++                        if pending is None:
++                            raise AlasSemanticActionDeferred('Inherited equipment requirement is not proven')
++                        logger.info(f'Resume {current}: disassemble remaining {pending} equipment')
++                        self.research_project_started = None
++                        self.storage_disassemble_equipment(amount=pending)
++                        self.ui_ensure(page_research)
++                        self.research_project_list_init()
++                        if not self.research_project_start(current, add_queue=True, resume_only=True):
++                            raise AlasSemanticActionDeferred('Inherited project not queued after Storage')
++                        return True
+                 started = self.research_queue_add()
+             elif started:
+                 # Match the native non-queue exit before visiting Storage

@@ -249,6 +249,42 @@ def test_sample_control_uses_typed_interior_when_pivot_is_on_border():
     assert backend.taps == [(640, 360)]
 
 
+@pytest.mark.parametrize('case', ['ok', 'duplicate', 'wrong label', 'wrong icon', 'delta', 'missing use',
+                                  'inventory', 'repeated', 'stale'])
+def test_cn_adaptability_overlay_needs_matching_stats_inventory_and_prior_use(case):
+    root = 'OverlayCamera/Overlay/UIMain/SVGlobalBuff(Clone)'
+    base = root + '/frame/buff_panel/'
+    controls = [make_button('SVGlobalBuff(Clone)', root)]
+    backend = FakeBackend(controls * (2 if case == 'duplicate' else 1))
+    backend.ui = make_ui([
+        make_text('适应性调整-耐久' if case == 'wrong label' else '适应性调整-攻击', base + 'info/name'),
+        make_text('185', base + 'info/value_before'),
+        make_text('190' if case == 'delta' else '195', base + 'info/value'),
+    ], images=[
+        make_image(base + 'buff_bg/401', 'buff_403' if case == 'wrong icon' else 'buff_401'),
+        make_image(root + '/frame/close', 'touch_to_continue'),
+    ])
+    oracle = make_oracle(backend)
+    oracle.operation_siren_storage_state = lambda: SimpleNamespace(
+        generation=10, items=[SimpleNamespace(item_id=304, count=5 if case == 'inventory' else 4)])
+    use = SimpleNamespace(semantic_id='os/sample/storage_use', generation=10 if case == 'stale' else 9)
+    transaction = SampleUse(SampleButton(304, 5), [] if case == 'missing use' else [use])
+    if case == 'ok':
+        assert transaction.appear(oracle, 'GET_ADAPTABILITY')
+        assert not transaction.appear(oracle, 'STORAGE_CHECK')
+        assert transaction.click(oracle, 'CLICK_SAFE_AREA').path == root
+        assert len(backend.taps) == 1
+    elif case == 'repeated':
+        transaction.click(oracle, 'CLICK_SAFE_AREA')
+        with pytest.raises(SemanticGateClosed):
+            transaction.click(oracle, 'CLICK_SAFE_AREA')
+        assert len(backend.taps) == 1
+    else:
+        with pytest.raises(SemanticGateClosed):
+            transaction.click(oracle, 'CLICK_SAFE_AREA')
+        assert not backend.taps
+
+
 def test_unselected_globe_is_ready_but_loading_underlay_is_not():
     back = make_button('back_button', 'OverlayCamera/Overlay/UIMain/top/adapt/top_chapter/back_button')
     backend = FakeBackend([back])

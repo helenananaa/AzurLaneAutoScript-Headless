@@ -906,7 +906,7 @@ class RuntimeBackendsTests(unittest.TestCase):
                 kvm_probe=lambda: (True, "ready", {}),
             )
             inherited = os.pathsep.join((str(root / "host-bin"), "/usr/bin"))
-            with patch.dict(os.environ, {"PATH": inherited}, clear=False):
+            with patch.object(os, "environ", {**os.environ, "PATH": inherited}):
                 backend.start({})
 
             started = backend.executor.started[0]

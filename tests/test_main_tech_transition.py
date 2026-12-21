@@ -4,6 +4,72 @@ from alas_headless import AlasSemanticAdapter, SemanticTargetMissing, SemanticGa
 from tests.semantic_support.adapter_fixtures import FakeOracle
 
 
+@pytest.mark.parametrize("back,generation,expired", [
+    ("research-menu/page/back", 11, True),
+    ("research-menu/page/back", 10, False),
+    ("research-menu/page/back", 9, False),
+    ("research/page/back", 11, False),
+    ("storage/page/back", 11, False),
+])
+def test_tech_entry_ends_only_after_a_later_menu_return(back, generation, expired):
+    adapter = AlasSemanticAdapter(FakeOracle(), package_gate=lambda: None)
+    previous = adapter._main_tech_entry_receipt = SimpleNamespace(generation=10)
+    receipt = SimpleNamespace(semantic_id=back, generation=generation)
+    assert adapter._record_mission_transition(receipt) is receipt
+    assert adapter._main_tech_entry_receipt is (None if expired else previous)
+    if expired:
+        assert adapter._research_back_receipt is receipt
+
+
+@pytest.mark.parametrize("covered", [False, True])
+@pytest.mark.parametrize("research_context", [False, True])
+def test_research_storage_round_trip_waits_for_a_new_home_entry(monkeypatch, covered, research_context):
+    from tests.test_frame_post_input_foreground import session_for_meta
+    from alas_headless.adapter.semantic import dispatch_actions
+
+    backend, session, _ = session_for_meta("main-tech-after-wait-r256.json")
+    adapter = session.open()
+    current = adapter.oracle.read_state()
+    path = adapter.oracle._unique(current, "main/tech").path
+    target = next(b for b in backend.buttons["buttons"] if b["path"] == path)
+    target["raycast_top"] = False
+    adapter._main_tech_entry_receipt = SimpleNamespace(generation=current.generation - 3)
+    if research_context:
+        adapter.begin_research()
+        adapter._research_context.navigation_receipts.update({
+            "main/tech": adapter._main_tech_entry_receipt,
+            "research-menu/research": SimpleNamespace(generation=current.generation - 3),
+        })
+    adapter._record_mission_transition(SimpleNamespace(
+        semantic_id="research-menu/page/back", generation=current.generation - 2))
+    if research_context:
+        assert not adapter._research_context.navigation_receipts
+    adapter._record_mission_transition(SimpleNamespace(
+        semantic_id="storage/page/back", generation=current.generation - 1))
+    elapsed = [0.0]
+
+    def wait(seconds):
+        assert not backend.taps
+        elapsed[0] += seconds
+        if not covered:
+            target["raycast_top"] = True
+            for state in (backend.snapshot, backend.buttons, backend.ui):
+                state["generation"] += 1
+
+    monkeypatch.setattr(dispatch_actions, "time", SimpleNamespace(
+        monotonic=lambda: elapsed[0], sleep=wait))
+    if covered:
+        with pytest.raises(SemanticGateClosed):
+            adapter._click_mapped("MAIN_GOTO_RESHMENU", "main/tech")
+        assert not backend.taps
+        assert adapter._main_tech_entry_receipt is None
+    else:
+        receipt = adapter._click_mapped("MAIN_GOTO_RESHMENU", "main/tech")
+        assert receipt.generation > current.generation
+        assert len(backend.taps) == 1
+        assert adapter._main_tech_entry_receipt is receipt
+
+
 @pytest.mark.parametrize('present,enabled,generation,reuse', [
     (True, True, 11, True), (False, True, 11, False),
     (True, False, 11, False), (True, True, 10, False),

@@ -136,6 +136,103 @@ def test_unknown_or_ready_rewards_cannot_silently_become_no_reward(progress):
     assert b.taps == []
 
 
+def ready_character_backend():
+    path = CHARACTER + 'SynBtn'
+    syn = make_button('SynBtn', path)
+    preview = make_button('PreviewBtn', CHARACTER + 'PreviewBtn')
+    b = FakeBackend([syn, preview])
+    progress = CHARACTER + 'Progress/PT/PTProgress'
+    image = make_image(path, 'ptpanel_btn_syn', bounds=syn['adb_bounds'])
+    image['raycast_target'] = True
+    b.ui = make_ui([make_text('<color=#92FC63FF>2271</color>/2000', progress + suffix)
+                    for suffix in ('Text', 'RedText')], images=[
+        image, make_image(path + '/Tag', 'menu_tag'),
+        make_image(CHARACTER + 'PreviewBtn', 'ptpanel_btn_preview')])
+    return b
+
+
+def test_meta_sync_ready_is_a_notice_and_rechecks_before_input():
+    b = ready_character_backend()
+    o = make_oracle(b)
+    a = AlasSemanticAdapter(o, package_gate=lambda: None)
+    assert a.appear(NamedButton('SYNC_REWARD_NOTICE'))
+    assert not a.appear(NamedButton('REWARD_ENTER'))
+    assert not a.appear(NamedButton('META_REWARD_NOTICE'))
+    stale = ready_character_backend()
+    stale.buttons['buttons'][0]['raycast_top'] = False
+    a._fresh_input_oracle = lambda: make_oracle(stale)
+    with pytest.raises(SemanticGateClosed):
+        a.click(NamedButton('SYNC_ENTER'))
+    assert not stale.taps and not b.taps
+    assert o.click_meta_sync_progress().path == CHARACTER + 'SynBtn'
+    assert len(b.taps) == 1
+
+
+@pytest.mark.parametrize('drift', [False, True])
+def test_cn_next_sync_milestone_requires_the_same_two_labels(drift):
+    b = ready_character_backend()
+    for label in b.ui['texts']:
+        label['text'] = '<color=#92FC63FF>2730</color>/2500'
+    if drift:
+        b.buttons['buttons'].reverse()
+        b.ui['images'].reverse()
+        b.ui['texts'].reverse()
+    oracle = make_oracle(b)
+    assert oracle.meta_sync_progress_target()[1].path == CHARACTER + 'SynBtn'
+    b.ui['texts'][1]['text'] = '<color=#92FC63FF>2730</color>/2000'
+    with pytest.raises(SemanticGateClosed, match='inconsistent'):
+        oracle.click_meta_sync_progress()
+    assert not b.taps
+
+
+@pytest.mark.parametrize('progress', ['2730/2500', '<color=#92FC63FF>2499</color>/2500',
+                                      '<color=#92FC63FF>2730</color>/02500'])
+def test_cn_unproven_next_milestone_has_no_input(progress):
+    b = ready_character_backend()
+    for label in b.ui['texts']:
+        label['text'] = progress
+    with pytest.raises(SemanticGateClosed):
+        make_oracle(b).click_meta_sync_progress()
+    assert not b.taps
+
+
+def test_unreviewed_ready_tier_defers_only_the_owning_task():
+    from alas_headless.adapter.task_lifecycle import TaskCapabilityUnavailable, semantic_task_scope
+    b = ready_character_backend()
+    for label in b.ui['texts']:
+        label['text'] = '<color=#92FC63FF>3189</color>/3000'
+    oracle = make_oracle(b)
+    session = Mock()
+    with pytest.raises(TaskCapabilityUnavailable, match='3000'):
+        with semantic_task_scope(session, 'opsi_ash_assist'):
+            oracle.click_meta_sync_progress()
+    assert session.last_task_error['semantic_id'] == 'meta/character/progress'
+    assert not b.taps
+    with semantic_task_scope(session, 'commission'):
+        pass
+
+
+@pytest.mark.parametrize('case', ['amount', 'red', 'tag', 'duplicate', 'wrong', 'truncated'])
+def test_meta_sync_progress_needs_one_complete_matching_ready_panel(case):
+    b = ready_character_backend()
+    if case == 'amount':
+        for t in b.ui['texts']:
+            t['text'] = '1999/2000'
+    elif case == 'red':
+        b.ui['texts'][1]['text'] = '2272/2000'
+    elif case == 'tag':
+        b.ui['images'][1]['sprite'] = 'other'
+    elif case == 'duplicate':
+        b.buttons = make_buttons(b.buttons['buttons'] + [b.buttons['buttons'][0]])
+    elif case == 'wrong':
+        b.ui['images'][0]['sprite'] = 'menu_syn_btn'
+    else:
+        b.ui['images'][0]['flags'] |= 0x10
+    with pytest.raises(SemanticGateClosed):
+        make_oracle(b).click_meta_sync_progress()
+    assert not b.taps
+
+
 def backend(raycast=True, sprite='btn_award'):
     b = FakeBackend([make_button('award_btn', PATH, raycast_top=raycast)])
     b.ui = make_ui([], images=[make_image(PATH, sprite)])

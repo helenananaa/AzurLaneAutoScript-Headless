@@ -4,6 +4,7 @@ import pytest
 
 from alas_headless import SemanticGateClosed
 from alas_headless.adapter.frame import _FrameBoundSemanticOracle
+from alas_headless.oracle.errors import SemanticNavigationPending
 from tests.test_frame_post_input_foreground import session_for_meta
 from tests.semantic_support.observer_fixtures import make_button, make_buttons, make_text, make_ui
 
@@ -145,3 +146,26 @@ def test_stuck_closing_detail_never_selects_next_rival(monkeypatch):
         session.exercise_opponents()
     assert waits == [.25]
     assert len(backend.taps) == session.open().oracle.input_dispatch_count == 2
+
+
+def test_fourth_rival_timeout_keeps_the_overview_without_an_extra_input(monkeypatch):
+    backend, session, _ = workflow()
+    transition = backend.on_tap
+    clock = [0.0]
+    monkeypatch.setattr('alas_headless.adapter.semantic.session_tasks.time.monotonic', lambda: clock[0])
+    monkeypatch.setattr('alas_headless.adapter.semantic.session_tasks.time.sleep',
+                        lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+
+    def fourth_stays_on_overview():
+        if len(backend.taps) != 7:
+            transition()
+            return
+        for part in (backend.snapshot, backend.buttons, backend.ui):
+            part['generation'] += 1
+
+    backend.on_tap = fourth_stays_on_overview
+    with pytest.raises(SemanticNavigationPending) as caught:
+        session.exercise_opponents()
+    assert caught.value.semantic_id == 'exercise/opponent/4'
+    assert caught.value.generation > caught.value.receipt.generation
+    assert len(backend.taps) == 7

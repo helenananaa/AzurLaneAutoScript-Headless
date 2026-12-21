@@ -1025,10 +1025,29 @@ class ShopOracle:
                 and (expected is None or "".join(text.text.split()) == expected)
             )
 
-        confirm = exact_text(controls["confirm_button"] + "/label", "兑换")
-        cancel = exact_text(controls["cancel_button"] + "/label", "取消")
+        en = self.fingerprint.package == "com.YoStarEN.AzurLane"
+        confirm = exact_text(controls["confirm_button"] + "/label", "Confirm" if en else "兑换")
+        cancel = exact_text(controls["cancel_button"] + "/label", "Cancel" if en else "取消")
         names = exact_text(name_path)
         values = exact_text(root + "/count/number_panel/value")
+        if en:
+            from ..adapter.task_lifecycle import current_semantic_task
+            tier = re.fullmatch(r"(T[123]) Developm\.\.", expected_display_name)
+            if current_semantic_task() != "opsi_shop" or not tier or ui_state.image_truncated or ui_state.skipped_count:
+                raise SemanticGateClosed("unexpected EN shop dialog")
+            sprite = {"T1": "Wsucaixiang3", "T2": "Wsucaixiang2", "T3": "Wsucaixiang1"}[tier[1]]
+            full_name = tier[1] + " Development Materials Container"
+            for path in (name_path, root + "/got/panel_bg/list/item/name"):
+                labels = exact_text(path)
+                if len(labels) != 1 or labels[0].text.strip() != full_name:
+                    raise SemanticGateClosed("EN shop reward name changed")
+            for prefix in ("/item/panel_bg/left/IconTpl", "/got/panel_bg/list/item"):
+                path = root + prefix + "/icon_bg/"
+                icons = [i for i in ui_state.images if i.path == path + "icon"
+                         and i.active_and_enabled and i.active_in_hierarchy]
+                if (len(icons) != 1 or icons[0].sprite != sprite or icons[0].truncated
+                        or not icons[0].bounds or len(exact_text(path + "count", "1")) != 1):
+                    raise SemanticGateClosed("EN shop reward icon or quantity changed")
         if (
             len(confirm) != 1
             or len(cancel) != 1

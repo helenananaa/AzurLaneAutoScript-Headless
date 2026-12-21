@@ -129,6 +129,18 @@ class MissionAdapterPorts:
 
     def _record_mission_transition(self, receipt: ActionReceipt) -> ActionReceipt:
         if receipt.semantic_id == 'research-menu/page/back':
+            # A single research task can return home, dismantle equipment
+            # and enter Tech again. A later accepted menu Back retires the
+            # old entry so the next home control can wait for its raycast.
+            entry = self._main_tech_entry_receipt
+            if entry is not None and receipt.generation > entry.generation:
+                self._main_tech_entry_receipt = None
+            if self._research_context is not None:
+                navigation = self._research_context.navigation_receipts
+                for key in ("main/tech", "research-menu/research"):
+                    prior = navigation.get(key)
+                    if prior is not None and prior.generation < receipt.generation:
+                        navigation.pop(key)
             self._research_back_receipt = receipt
         if receipt.semantic_id == "task/page/back":
             self._mission_page_return_transition_until = time.monotonic() + 15.0

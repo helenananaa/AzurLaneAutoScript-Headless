@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
@@ -9,12 +10,12 @@ from tests.semantic_support.observer_fixtures import (
 )
 
 
-def dock_records():
+def dock_records(label='船坞容量:'):
     root = 'OverlayCamera/Overlay/UIMain/blur_panel/adapt/top/'
     backend = FakeBackend([make_button('index_button', root + 'index_button')])
     backend.ui = make_ui([
         make_text('884/930', root + 'capacity/Text'),
-        make_text('船坞容量:', root + 'capacity/label'),
+        make_text(label, root + 'capacity/label'),
     ], images=[make_image(root + 'index_button', 'shaixuan_off',
                          {'left': 620, 'top': 340, 'right': 660, 'bottom': 380})])
     oracle = make_oracle(backend)
@@ -22,6 +23,21 @@ def dock_records():
     backend.ui = make_ui(backend.ui['texts'])
     incomplete = make_oracle(backend)._retirement_records()
     return backend, oracle, complete, incomplete
+
+
+@pytest.mark.parametrize("label", ["Dock capacity:", "船坞容量:", "Dock capacity"])
+def test_dock_capacity_label_is_package_specific(label):
+    backend, oracle, complete, _ = dock_records(label)
+    oracle._retirement_records = Mock(return_value=complete)
+    for package, expected in [(oracle.fingerprint.package, "船坞容量:"),
+                              ("com.YoStarEN.AzurLane", "Dock capacity:")]:
+        oracle.fingerprint = replace(oracle.fingerprint, package=package)
+        if label == expected:
+            assert oracle._enhancement_dock_records() == complete
+        else:
+            with pytest.raises(SemanticGateClosed, match='identity is incomplete'):
+                oracle._enhancement_dock_records()
+    assert backend.taps == []
 
 
 def test_immutable_partial_dock_reads_once_and_keeps_input_closed():

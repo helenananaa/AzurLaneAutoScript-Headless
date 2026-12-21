@@ -1169,6 +1169,11 @@ class OperationSirenDaemonTarget:
     target_kind: str
     source_position: Tuple[int, int]
     relative_position: Tuple[int, int]
+    pid: Optional[int] = None
+    radar_identity: Optional[Tuple[str, str]] = None
+    map_origin: Optional[Tuple[int, int, int, int]] = None
+    approach_range: int = 0
+    actor: Optional[Tuple[str, str]] = None
 
 
 @dataclass(frozen=True)
@@ -1358,6 +1363,8 @@ class CampaignHardRequirementState:
 
     @property
     def satisfied(self) -> bool:
+        if self.comparator == ">":
+            return self.actual > self.target
         if self.comparator == "大于":
             return self.actual >= self.target
         if self.comparator == "小于":

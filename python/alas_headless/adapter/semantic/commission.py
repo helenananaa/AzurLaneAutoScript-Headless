@@ -241,6 +241,23 @@ class CommissionAdapterPorts:
         )
         return context.reward_proof
 
+    def commission_reward_arrived_after_claim(self, minimum_generation: int) -> bool:
+        """Observe a distinct completion without reusing the settled claim."""
+        self._package_gate()
+        proof = self._require_commission_context().reward_proof
+        if proof is None or proof.after_finished_count != 0 or proof.before_finished_count <= 0:
+            raise SemanticGateClosed("commission reward handoff has no settled claim")
+        source = self._require_frame_observation_oracle()
+        if not source.exists("reward/commission/finish"):
+            return False
+        if (source.read_state().generation <= max(proof.generation, minimum_generation)
+                or not self._reward_sidebar_ready(source)
+                or source.exists("reward/commission/go")
+                or not source.enabled("reward/commission/finish")
+                or source.reward_summary_count("commission", "finished") <= 0):
+            raise SemanticGateClosed("new commission reward after claim is not proven")
+        return True
+
     def commission_start_allowed(self) -> bool:
         context = self._require_commission_context()
         return (

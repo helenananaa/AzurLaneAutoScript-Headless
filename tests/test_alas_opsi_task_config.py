@@ -39,20 +39,21 @@ from alas_headless.alas_opsi_task_config_contract import (
 )
 from alas_headless.alas_opsi_task_config_replay import verify_opsi_task_config
 from alas_headless.semantic_oracle import SemanticGateClosed
+from tests.alas_test_source import patched_alas_root
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 
 
 class AlasOpsiTaskConfigTests(unittest.TestCase):
     def test_exact_live_tree_replay_when_available(self):
-        if not LIVE_ALAS.joinpath("module/os/tasks/month_boss.py").is_file():
+        source_root = patched_alas_root()
+        if not source_root.joinpath("module/os/tasks/month_boss.py").is_file():
             self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        daily_source = LIVE_ALAS.joinpath("module/os/tasks/daily.py").read_text(
+        daily_source = source_root.joinpath("module/os/tasks/daily.py").read_text(
             encoding="utf-8"
         )
-        scheduler_source = LIVE_ALAS.joinpath("module/config/config.py").read_text(
+        scheduler_source = source_root.joinpath("module/config/config.py").read_text(
             encoding="utf-8"
         )
         if (
@@ -60,7 +61,7 @@ class AlasOpsiTaskConfigTests(unittest.TestCase):
             or "OpsiMonthBoss.ForceRun" not in scheduler_source
         ):
             self.skipTest("local patched ALAS tree predates current Opsi contract")
-        result = verify_opsi_task_config(LIVE_ALAS)
+        result = verify_opsi_task_config(source_root)
         self.assertTrue(result["passed"])
         self.assertEqual(result["field_count"], 31)
         self.assertEqual(result["accepted_case_count"], 170)

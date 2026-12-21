@@ -110,7 +110,7 @@ def validate(
                 "ALAS_SEMANTIC_DRIVER_REVISION": driver_revision,
                 "ALAS_SEMANTIC_ADB": "adb",
                 "ALAS_SEMANTIC_ADB_COMMAND_TIMEOUT_SECONDS": "30",
-                "ALAS_SEMANTIC_OBSERVER_MAX_AGE_MS": "60000",
+                "ALAS_SEMANTIC_OBSERVER_MAX_AGE_MS": "10000",
                 "ALAS_SEMANTIC_SHOP_PURCHASE_BUDGET": str(transaction_budget),
             }
         )
@@ -132,6 +132,9 @@ def validate(
             before_items = adapter.oracle.operation_siren_voucher_items()
             before = next(item for item in before_items if item.index == index)
             balance_before = adapter.oracle.operation_siren_voucher_currency()
+            result["last_attempt"] = {"name": name, "price": price, "currency": currency,
+                                      "balance": balance_before, "remaining": before.remaining,
+                                      "generation": before.generation}
             receipt = original_purchase(adapter, index, name, price, currency)
             after_items = adapter.oracle.operation_siren_voucher_items()
             after = next(item for item in after_items if item.index == index)
@@ -178,6 +181,8 @@ def validate(
         result["task_result"] = instance.run("opsi_archive")
         result["elapsed_seconds"] = round(time.monotonic() - started, 3)
         validation_errors = []
+        if result["task_result"] is not True:
+            validation_errors.append("original OpsiArchive did not return successfully")
         if len(result["transactions"]) != transaction_budget:
             validation_errors.append(
                 "bounded OpsiArchive run did not use its exact logger budget"

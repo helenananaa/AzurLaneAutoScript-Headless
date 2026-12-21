@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 from alas_headless import SemanticGateClosed
 from tests.semantic_support.observer_fixtures import (
@@ -24,6 +26,22 @@ def test_exact_one_choice_information_restores_precombat():
     b.on_tap = closed
     assert o.click_combat_automation_info().semantic_id == 'os/precombat/info/confirm'
     assert len(b.taps) == 1
+
+
+def test_en_automation_notice_does_not_grant_other_prompts():
+    b = backend()
+    b.ui['texts'][0]['text'] = 'The following may occur when using auto combat:'
+    b.ui['texts'][1]['text'] = 'Got it'
+    o = make_oracle(b)
+    assert not o.combat_automation_info_visible()
+    for snapshot in (b.snapshot, b.buttons, b.ui):
+        snapshot['package'] = 'com.YoStarEN.AzurLane'
+    o.fingerprint = replace(o.fingerprint, package=b.ui['package'])
+    assert o.combat_automation_info_visible()
+    b.ui['texts'][1]['text'] = 'Confirm'
+    with pytest.raises(SemanticGateClosed):
+        o.click_combat_automation_info()
+    assert not b.taps
 
 @pytest.mark.parametrize('change', ['foreign', 'choice', 'duplicate', 'raycast', 'generation', 'foreground'])
 def test_unknown_or_obscured_information_never_clicks(change):

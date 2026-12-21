@@ -82,3 +82,47 @@ def test_annotation_is_not_collapsed_without_the_same_dispatch_evidence(change):
         generation=raw.generation+1 if change == 'different-generation' else raw.generation)
     module.record_action_receipt(record, authorized, seen)
     assert len(record['actions']) == 2
+
+
+@pytest.mark.parametrize('decorated', [True, False])
+def test_research_confirmation_has_one_card_identity_even_after_cached_acknowledgement(decorated):
+    raw = replace(receipt(), semantic_id='research/queue/confirm')
+    accepted = replace(raw, policy_sha256='a' * 64, capability_id='research.start') if decorated else raw
+    add = replace(raw, semantic_id='research/detail/queue', generation=raw.generation - 1)
+    context = SimpleNamespace(selected_slot=3, selected_series=9, selected_code='E-031-MI',
+                              queue_add_receipt=add, queue_confirm_receipt=accepted)
+    session = SimpleNamespace(adapter=SimpleNamespace(_research_context=context))
+    record, seen = {'command': 'research', 'actions': [], 'native_taps': [{}]}, []
+    module.record_action_receipt(record, add, seen)
+    record['native_taps'].append({})
+    module.record_action_receipt(record, raw, seen)
+    click = module.recorded_click(lambda _: accepted, lambda: record, seen, session=session)
+    assert click('POPUP_CONFIRM') is accepted
+    context.selected_code = 'G-412-MI'
+    assert click('POPUP_CONFIRM') is accepted
+    assert len(record['actions']) == 2
+    assert record['research_queue_confirmations'] == [{
+        'action_index': 1, 'generation': raw.generation, 'queue_add_generation': add.generation,
+        'slot': 3, 'series': 9, 'code': 'E-031-MI',
+    }]
+    assert 'research_queue_recording_errors' not in record
+
+
+@pytest.mark.parametrize('case', ['foreign', 'missing', 'changed', 'same-frame', 'no-series', 'bad-slot'])
+def test_research_confirmation_never_guesses_a_project_or_replays_input(case):
+    action = replace(receipt(), semantic_id='research/queue/confirm')
+    add = replace(action, semantic_id='research/detail/queue',
+                  generation=action.generation - int(case != 'same-frame'))
+    context = SimpleNamespace(selected_slot=0 if case == 'bad-slot' else 3,
+                              selected_series=None if case == 'no-series' else 9, selected_code='E-031-MI',
+                              queue_add_receipt=add,
+                              queue_confirm_receipt=replace(action) if case == 'changed' else action)
+    session = SimpleNamespace(adapter=SimpleNamespace(_research_context=None if case == 'missing' else context))
+    record = {'command': 'daily' if case == 'foreign' else 'research', 'actions': [], 'native_taps': [{}]}
+    native = Mock(return_value=action)
+    click = module.recorded_click(native, lambda: record, [], session=session)
+    assert click('POPUP_CONFIRM') is action
+    native.assert_called_once()
+    assert len(record['actions']) == 1
+    assert 'research_queue_confirmations' not in record
+    assert bool(record.get('research_queue_recording_errors')) == (case != 'foreign')

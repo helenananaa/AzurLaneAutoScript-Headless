@@ -97,9 +97,18 @@ def test_inherited_result_is_not_hidden_without_an_accepted_continue():
 
 
 @pytest.mark.parametrize('drift', [False, True])
-def test_actual_hard_total_reward_again_button_is_budgeted_reentry(drift):
+@pytest.mark.parametrize('en', [False, True])
+def test_actual_hard_total_reward_again_button_is_budgeted_reentry(drift, en):
+    from dataclasses import replace
     from tests.test_game_tips_loading_presence import host
     backend, real_oracle, _ = host(drift, 'hard-total-reward-again-r30.json')
+    if en:
+        # Replay the native port on the retained layout with the EN label
+        # observed on ButtonGO after 12-2, not a synthetic live completion.
+        next(t for t in backend.ui['texts'] if t['path'].endswith('/ButtonGO/pic'))['text'] = 'Continue'
+        for snapshot in (backend.snapshot, backend.buttons, backend.ui):
+            snapshot['package'] = 'com.YoStarEN.AzurLane'
+        real_oracle.fingerprint = replace(real_oracle.fingerprint, package=backend.ui['package'])
     adapter, _, call, capability = campaign_port('hard_continue', budget=1)
     # Replay retains the observed state/UI generations (6480/6481). Use the
     # production immutable reader so repeated target checks share that state,

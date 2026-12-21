@@ -527,6 +527,9 @@ class TacticalAdapterPorts:
                     # An unavailable observation is not an empty classroom;
                     # it cannot later prove that an existing course is new.
                     before_slots = None
+                en = getattr(getattr(input_reader, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane"
+                if en and before_slots is None:
+                    raise SemanticGateClosed("EN course requires a complete classroom before confirmation")
                 receipt = self._dispatch_mutation(
                     "tactical.assign",
                     lambda: input_reader.click("tactical/course/confirm"),
@@ -534,6 +537,23 @@ class TacticalAdapterPorts:
                 context.tactical_confirm_before_slots = before_slots
                 context.tactical_confirm_receipt = receipt
                 context.tactical_confirmed_at = time.monotonic()
+                if en:
+                    # The modal disappears before the timer is published.
+                    # Let ALAS schedule only after the running student exists.
+                    for _ in range(20):
+                        time.sleep(.2)
+                        fresh = self._fresh_input_oracle()
+                        try:
+                            after = {(s.slot, s.ship_id) for s in fresh.tactical_slots()
+                                     if getattr(s.status, "value", s.status) == "running"
+                                     and s.remaining_seconds > 0}
+                        except SemanticGateClosed:
+                            continue
+                        if (fresh.read_state().generation > receipt.generation
+                                and before_slots < after and len(after) == len(before_slots) + 1):
+                            break
+                    else:
+                        raise SemanticGateClosed("EN course not observed after confirmation, do not replay")
                 return receipt
             raise AlasSemanticUnmapped(
                 "tactical resource requires a typed workflow helper: {0}".format(name)

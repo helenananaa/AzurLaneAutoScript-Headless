@@ -1,0 +1,16 @@
+diff --git a/module/os/map.py b/module/os/map.py
+--- a/module/os/map.py
++++ b/module/os/map.py
+@@ -165,6 +165,12 @@
+ 
+         # self.map_init()
+         self.hp_reset()
++        # A selected abyssal task can resume its own verified room. The
++        # generic startup cleanup would otherwise discard its navigation.
++        if (semantic_adapter is not None and self.config.task.command == 'OpsiAbyssal'
++                and semantic_adapter.operation_siren_retained_abyssal()):
++            logger.info('Resume retained Operation Siren abyssal room')
++            return
+         in_month_boss_room = bool(
+             semantic_adapter is not None
+             and semantic_adapter.appear(MAP_EXIT)

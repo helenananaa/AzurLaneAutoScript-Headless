@@ -45,6 +45,7 @@ def test_stronghold_recognition_survives_decorative_line_drift(sprite):
     backend, oracle = stronghold(sprite)
     state = oracle.operation_siren_globe_state()
     assert state.zone_name == '西北航道E' and state.zone_type == '塞壬要塞'
+    assert (state.offense_adaptability, state.survival_adaptability, state.tactical_adaptability) == (70, 60, 50)
     assert not backend.taps and not backend.swipes
 
 

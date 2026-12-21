@@ -1,5 +1,6 @@
 """Dorm regression cases for the oracle."""
 
+from dataclasses import replace
 import unittest
 from alas_headless.semantic_oracle import DormState, SemanticGateClosed
 from tests.semantic_support.observer_fixtures import (
@@ -162,6 +163,21 @@ class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
         self.assertEqual(state.items[0].button.name, "icon_bg")
         self.assertTrue(receipt.path.endswith("food_50001/icon_bg"))
         self.assertEqual(backend.taps, [(447, 428)])
+
+        for item in texts:
+            item["text"] = item["text"].replace("食物", "Snacks")
+        backend.ui = make_ui(texts, images=images)
+        with self.assertRaisesRegex(SemanticGateClosed, "inventory is malformed"):
+            oracle.dorm_feed_state()
+        # Only localize the inventory reader. Preserve the fixture's validated
+        # state and UI, without changing the transport's package checks.
+        state, ui = oracle.read_state(), oracle.read_ui_state()
+        oracle.read_state = lambda: state
+        oracle.read_ui_state = lambda: ui
+        oracle.fingerprint = replace(oracle.fingerprint, package="com.YoStarEN.AzurLane")
+        self.assertEqual([i.value for i in oracle.dorm_feed_state().items],
+                         [1000, 2000, 3000, 5000, 10000, 20000])
+        self.assertEqual(len(backend.taps), 1)
 
     def test_current_dorm_furniture_purchase_uses_typed_gold_controls(self):
         shop = "UICamera/Canvas/UIMain/NewBackYardShopUI(Clone)/"

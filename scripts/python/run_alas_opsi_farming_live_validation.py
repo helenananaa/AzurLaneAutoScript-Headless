@@ -14,6 +14,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Mapping
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,6 +37,55 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def record_action_points(original, calls, task, *args, **kwargs):
+    """Record only the AP values read by ALAS, including a refused refill."""
+    started = time.monotonic()
+    observations = []
+    call = {
+        "cost": kwargs.get("cost"),
+        "keep_current_ap": kwargs.get("keep_current_ap"),
+        "check_rest_ap": kwargs.get("check_rest_ap"),
+        "observations": observations,
+    }
+    calls.append(call)
+    session = task.device.semantic_adapter
+    read = session.operation_siren_action_point_state
+
+    def observed(*values, **options):
+        state = read(*values, **options)
+        observations.append({"generation": state.generation, "current": state.current})
+        return state
+
+    try:
+        with patch.object(session, "operation_siren_action_point_state", observed):
+            return original(task, *args, **kwargs)
+    finally:
+        call["elapsed_seconds"] = round(time.monotonic() - started, 3)
+
+
+def bounded_strategic_search(task, run, receipt, task_end):
+    """Let the original strategic daemon interrupt at its battle-start check."""
+    count = task.on_auto_search_battle_count_add
+    interrupt = task.interrupt_auto_search
+
+    def observed_count(*args, **kwargs):
+        value = count(*args, **kwargs)
+        receipt["battle_starts"] += 1
+        return value
+
+    def observed_interrupt():
+        try:
+            return interrupt()
+        except task_end:
+            # The native interrupt ends via task_stop only after reaching main.
+            receipt["returned_to_main"] = bool(task.is_in_main())
+            raise
+
+    with patch.object(task, "on_auto_search_battle_count_add", observed_count), \
+            patch.object(task, "interrupt_auto_search", observed_interrupt):
+        return run()
+
+
 def validate(
     alas_root: Path,
     seed_config: str,
@@ -48,7 +98,10 @@ def validate(
     action_point_preserve: int,
     hazard_level: int,
     stop_after_submarine_order: bool,
+    strategic_battle_limit: int = 10,
 ) -> Mapping[str, Any]:
+    if not 1 <= strategic_battle_limit <= 10:
+        raise ValueError("strategic battle limit must be between 1 and 10")
     seed_path = alas_root / "config" / f"{seed_config}.json"
     seed = _read(seed_path)
     serial = seed["Alas"]["Emulator"]["Serial"]
@@ -89,7 +142,7 @@ def validate(
     config_path = alas_root / "config" / f"{config_name}.json"
     _write(config_path, payload)
     result: dict[str, Any] = {
-        "schema": "alas-headless.operation-siren-farming-live-qualification/v1",
+        "schema": "alas-headless.operation-siren-farming-live-qualification/v2",
         "serial": serial,
         "package": package,
         "pid": int(pid),
@@ -111,14 +164,17 @@ def validate(
         "order_actions": [],
         "searches": [],
         "preflight_searches": [],
+        "strategic": {"battle_starts": 0, "limit": strategic_battle_limit,
+                      "returned_to_main": False},
         "post_search_calls": [],
     }
 
     def collect_validation_errors() -> list[str]:
         errors: list[str] = []
-        if not result.get("bounded_stop"):
+        interrupted = result["strategic"]["returned_to_main"]
+        if not result.get("bounded_stop") and not interrupted:
             errors.append("original task did not complete one bounded cycle")
-        if not result["action_point_calls"]:
+        if not any(call["observations"] for call in result["action_point_calls"]):
             errors.append("action-point gate was not exercised")
         if not result["fleet_actions"]:
             errors.append("fleet selection was not exercised")
@@ -131,6 +187,11 @@ def validate(
             and result["zone_visits"][-1]["requested"] != target_zone
         ):
             errors.append("final visited zone differs from explicit target zone")
+        if interrupted:
+            if (task_name != "OpsiHazard1Leveling" or result.get("task_result") is not True
+                    or result["strategic"]["battle_starts"] != strategic_battle_limit):
+                errors.append("unexpected strategic interrupt")
+            return errors
         if stop_after_submarine_order:
             submarine_orders = [
                 item for item in result["order_actions"]
@@ -170,13 +231,13 @@ def validate(
                 "ALAS_SEMANTIC_DRIVER_REVISION": driver_revision,
                 "ALAS_SEMANTIC_ADB": "adb",
                 "ALAS_SEMANTIC_ADB_COMMAND_TIMEOUT_SECONDS": "30",
-                "ALAS_SEMANTIC_OBSERVER_MAX_AGE_MS": "60000",
+                "ALAS_SEMANTIC_OBSERVER_MAX_AGE_MS": "10000",
             }
         )
         sys.path.insert(0, str(alas_root))
         os.chdir(alas_root)
         from alas import AzurLaneAutoScript
-        from module.config.config import AzurLaneConfig, name_to_function
+        from module.config.config import AzurLaneConfig, TaskEnd, name_to_function
         from module.os.map import OSMap
         from module.os.tasks.hazard_leveling import OpsiHazard1Leveling
         from module.os.tasks.meowfficer_farming import OpsiMeowfficerFarming
@@ -243,18 +304,9 @@ def validate(
                 inside_task = False
 
         def observed_action_point(task, *args, **kwargs):
-            started = time.monotonic()
-            returned = originals["action_point_set"](task, *args, **kwargs)
-            result["action_point_calls"].append(
-                {
-                    "cost": kwargs.get("cost"),
-                    "keep_current_ap": kwargs.get("keep_current_ap"),
-                    "check_rest_ap": kwargs.get("check_rest_ap"),
-                    "total": getattr(task, "_action_point_total", None),
-                    "elapsed_seconds": round(time.monotonic() - started, 3),
-                }
+            return record_action_points(
+                originals["action_point_set"], result["action_point_calls"], task, *args, **kwargs
             )
-            return returned
 
         def observed_globe(task, zone, *args, **kwargs):
             started = time.monotonic()
@@ -266,7 +318,8 @@ def validate(
                     "name": str(resolved),
                     "types": kwargs.get("types"),
                     "refresh": kwargs.get("refresh"),
-                    "entered_dangerous_zone": bool(returned),
+                    # globe_goto returns True for SAFE transitions too.
+                    "zone_switched": bool(returned),
                     "elapsed_seconds": round(time.monotonic() - started, 3),
                 }
             )
@@ -296,7 +349,13 @@ def validate(
         def observed_search(kind):
             def wrapper(task, *args, **kwargs):
                 started = time.monotonic()
-                returned = originals[kind](task, *args, **kwargs)
+                if inside_task and kind == "run_strategic_search":
+                    returned = bounded_strategic_search(
+                        task, lambda: originals[kind](task, *args, **kwargs),
+                        result["strategic"], TaskEnd,
+                    )
+                else:
+                    returned = originals[kind](task, *args, **kwargs)
                 destination = "searches" if inside_task else "preflight_searches"
                 result[destination].append(
                     {
@@ -329,10 +388,8 @@ def validate(
             return originals["check_task_switch"](_config, message)
 
         def isolated_task_switched(_config):
-            # The qualification owns exactly one bounded task cycle. Seed
-            # scheduler timestamps must not interrupt the original search
-            # before its post-search boundary is observed.
-            return False
+            # Repeating strategic search can span many zones in one cycle.
+            return result["strategic"]["battle_starts"] >= strategic_battle_limit
 
         OSMap.action_point_set = observed_action_point
         OSMap.globe_goto = observed_globe
@@ -472,6 +529,8 @@ def main() -> int:
     parser.add_argument("--stop-after-submarine-order", action="store_true")
     parser.add_argument("--action-point-preserve", type=int, default=1)
     parser.add_argument("--hazard-level", type=int, choices=(3, 4, 5), default=3)
+    parser.add_argument("--strategic-battle-limit", type=int, choices=range(1, 11), default=10,
+                        help="Request native interruption at this battle start (including that battle)")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.stop_after_submarine_order and not args.submarine:
@@ -487,6 +546,7 @@ def main() -> int:
         action_point_preserve=args.action_point_preserve,
         hazard_level=args.hazard_level,
         stop_after_submarine_order=args.stop_after_submarine_order,
+        strategic_battle_limit=args.strategic_battle_limit,
     )
     _write(args.output.resolve(), result)
     print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -1,0 +1,28 @@
+diff --git a/module/commission/commission.py b/module/commission/commission.py
+--- a/module/commission/commission.py
++++ b/module/commission/commission.py
+@@ -776,7 +776,23 @@
+                     f'{proof.after_finished_count}, '
+                     f'close={list(proof.close_semantic_ids)}',
+                 )
+-                self.ui_ensure(page_commission)
++                from alas_headless.oracle.errors import SemanticInputTargetMissing
++
++                # A second commission may complete between the proven empty
++                # counter and the next Go click. Let a new ALAS invocation
++                # acquire its own claim context and recheck the actual count.
++                self.device.screenshot()
++                if semantic_adapter.commission_reward_arrived_after_claim(proof.generation):
++                    self.config.task_stop('New commission reward after settled claim')
++                try:
++                    self.ui_ensure(page_commission)
++                except SemanticInputTargetMissing as exc:
++                    if exc.semantic_id != 'reward/commission/go':
++                        raise
++                    self.device.screenshot()
++                    if not semantic_adapter.commission_reward_arrived_after_claim(exc.generation):
++                        raise
++                    self.config.task_stop('Commission finished during sidebar navigation')
+ 
+             # info_bar appears when get ship in Launch Ceremony commissions
+             # This is a game bug, the info_bar shows get ship, will appear over and over again, until you click get_ship.

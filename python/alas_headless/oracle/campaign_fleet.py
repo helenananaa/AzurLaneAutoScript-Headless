@@ -127,7 +127,8 @@ class CampaignFleetOracle:
             item
             for item in ui_state.texts
             if item.path == fleet_root + "Fixed/title/Image/text"
-            and item.text.strip() == "舰队选择"
+            and item.text.strip() == (
+                "Select Fleet" if self.fingerprint.package == "com.YoStarEN.AzurLane" else "舰队选择")
             and item.active_in_hierarchy
             and item.active_and_enabled
             and not item.truncated
@@ -432,11 +433,13 @@ class CampaignFleetOracle:
             and not item.truncated
         )
         hard_mode = bool(hard_requirement_texts)
+        en_hard = hard_mode and self.fingerprint.package == "com.YoStarEN.AzurLane"
         hard_requirements = []
         if hard_mode:
             for item in hard_requirement_texts:
                 requirement = re.fullmatch(
-                    r"(.+?)(大于|小于)([0-9]+)[（(]([0-9]+)[）)]",
+                    (r"(AverageLevel|TotalAA|TotalTRP)(>)([0-9]+)[（(]([0-9]+)[）)]" if en_hard
+                     else r"(.+?)(大于|小于)([0-9]+)[（(]([0-9]+)[）)]"),
                     re.sub(r"\s+", "", item.text),
                 )
                 if requirement is None:
@@ -451,6 +454,9 @@ class CampaignFleetOracle:
                         actual=int(requirement.group(4)),
                     )
                 )
+            if en_hard and (len(hard_requirements) != 3 or
+                            {r.label for r in hard_requirements} != {"AverageLevel", "TotalAA", "TotalTRP"}):
+                raise SemanticGateClosed("incomplete EN Hard requirements")
             if len(hard_requirements) > 8:
                 raise SemanticGateClosed(
                     "hard campaign fleet requirements exceed reviewed bounds"
@@ -635,12 +641,19 @@ class CampaignFleetOracle:
                     if row_kind == "submarine"
                     else r"第([一二三四五六])舰队"
                 )
+                if en_hard and row_kind == "surface":
+                    pattern = r"Fleet([12])"
                 match = re.fullmatch(pattern, normalized)
                 if match is None:
                     raise SemanticGateClosed(
                         "campaign fleet row selection name is malformed: " + row_key
                     )
-                selected_fleet = numerals[match.group(1)]
+                if en_hard and row_kind == "surface":
+                    selected_fleet = int(match.group(1))
+                    if row_key != f"fleet{selected_fleet}":
+                        raise SemanticGateClosed("EN hard fleet identity changed")
+                else:
+                    selected_fleet = numerals[match.group(1)]
             if hard_submarine and available:
                 if levels and clear_button is None:
                     raise SemanticGateClosed(
@@ -712,7 +725,8 @@ class CampaignFleetOracle:
                 return int(match.group(1))
 
             mob = optional_cost(cost_root + "cost_noraml/Text", r"道中\(([0-9]+)\)")
-            boss = optional_cost(cost_root + "cost_boss/Text", r"旗舰\(([0-9]+)\)")
+            boss = optional_cost(cost_root + "cost_boss/Text",
+                                 r"Flagship\(([0-9]+)\)" if en_hard else r"旗舰\(([0-9]+)\)")
             sub_cost = optional_cost(cost_root + "cost_sub/Text", r"潜艇\(([0-9]+)\)")
             if boss is None:
                 raise SemanticGateClosed(

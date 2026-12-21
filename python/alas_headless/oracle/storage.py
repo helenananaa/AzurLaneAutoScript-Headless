@@ -7,6 +7,7 @@ import re
 
 from .contracts import ActionReceipt, Bounds, Point, ButtonState, ImageState, OracleState
 from .errors import SemanticGateClosed
+from . import en_inventory
 from .linked_scrollbar_owner import STORAGE_SCROLLBAR_OWNER, EQUIPMENT_SCROLLBAR_OWNER
 
 
@@ -205,7 +206,9 @@ class StorageOracle:
                         and not t.truncated and t.bounds is not None)
         if len(content) != 1:
             raise SemanticGateClosed('storage full prompt content is ambiguous')
-        if re.sub(r'<[^>]*>', '', content[0].text).strip() != '仓库已满，请前往整理或扩展':
+        en = en_inventory.english(ui)
+        prompt = 'Please sort or expand your storage!' if en else '仓库已满，请前往整理或扩展'
+        if re.sub(r'<[^>]*>', '', content[0].text).strip() != prompt:
             return None
         labels = tuple(t for t in ui.texts if t.path ==
                        root+'window/button_container/custom_button_1(Clone)/pic'
@@ -217,7 +220,7 @@ class StorageOracle:
         close = tuple(b for b in state.buttons if b.path == root+'window/top/btnBack'
                       and b.name == 'btnBack' and b.active_in_hierarchy and b.active_and_enabled)
         if (len(choices) != 2 or len(close) != 1
-                or sorted(''.join(t.text.split()) for t in labels) != ['拓展', '整理']
+                or sorted(''.join(t.text.split()) for t in labels) != (['Expand', 'Sort'] if en else ['拓展', '整理'])
                 # A rarity confirmation can leave this close corner uncovered;
                 # a point raycast alone does not transfer that modal's owner.
                 or any(b.active_in_hierarchy and b.active_and_enabled and
@@ -516,6 +519,9 @@ class StorageOracle:
                 raise SemanticGateClosed('storage equipment control identity is ambiguous')
             return values[0]
         def label(path,value):
+            if en_inventory.english(ui):
+                value = {'请选择要分解的装备:': 'Selectgeartorecycle:', '取消': 'Cancel',
+                         '拆解': 'Disassemble', '批量拆解': 'Disassemble'}[value]
             values=tuple(t for t in ui.texts if t.path==path and t.active_in_hierarchy
                          and t.active_and_enabled and not t.truncated)
             return len(values)==1 and ''.join(values[0].text.split())==value
@@ -616,14 +622,16 @@ class StorageOracle:
                 raise SemanticGateClosed('equipment filter control identity is incomplete or ambiguous')
             return buttons[0], images[0]
 
-        labels = ('全部', '普通', '稀有', '精锐', '超稀有', '海上传奇')
+        en = en_inventory.english(ui)
+        labels = (('All', 'Common', 'Rare', 'Elite', 'SuperRare', 'Ultra') if en
+                  else ('全部', '普通', '稀有', '精锐', '超稀有', '海上传奇'))
         options = {
             index: control(root + 'container/indexsort_rarity/bg/' + ('tpl' if index == 0 else str(index)),
                            label, ('btn_index_grey', 'btn_index_blue', 'btn_index_yellow'))
             for index, label in enumerate(labels)
         }
-        confirm = control(root + 'btns/ok', '确定', ('btn_big_blue',))[0]
-        cancel = control(root + 'btns/cancel', '取消', ('btn_big_red',))[0]
+        confirm = control(root + 'btns/ok', 'Confirm' if en else '确定', ('btn_big_blue',))[0]
+        cancel = control(root + 'btns/cancel', 'Cancel' if en else '取消', ('btn_big_red',))[0]
         return state, options, {'confirm': confirm, 'cancel': cancel}
 
     def storage_equipment_filter_color(self, index, color):
@@ -670,7 +678,7 @@ class StorageOracle:
         labels = tuple(t for t in ui.texts if t.path in tuple(root + 'label' for root in roots)
                        and t.active_in_hierarchy and t.active_and_enabled and not t.truncated)
         if (len(values) != 1 or len(labels) != 1
-                or ''.join(labels[0].text.split()) != '已选中：'
+                or ''.join(labels[0].text.split()) != ('Selected：' if en_inventory.english(ui) else '已选中：')
                 or re.fullmatch(r'[0-9]+', values[0].text.strip()) is None):
             raise SemanticGateClosed('equipment selected count is missing, ambiguous or nonnumeric')
         return int(values[0].text.strip())
@@ -822,6 +830,12 @@ class StorageOracle:
             raise SemanticGateClosed('equipment selection cell is absent')
         current = self._storage_equipment_item(state, ui, expected.slot, buttons[expected.slot],
                                                 self._storage_equipment_viewport(ui))
+        if en_inventory.english(ui):
+            from ..adapter.task_lifecycle import current_semantic_task
+            used, capacity = self._storage_equipment_capacity(ui)
+            if (current_semantic_task() != 'storage_capacity' or used < capacity
+                    or current.background_sprite != 'bg1' or current.upgrade_level != 0):
+                raise SemanticGateClosed('EN requires full storage and common +0 gear')
         target = current.button
         if (expected.selected or current.selected or not expected.fully_visible or not current.fully_visible
                 or not self._same_storage_equipment_item(expected, current)):
@@ -883,7 +897,8 @@ class StorageOracle:
                         and b.active_in_hierarchy and b.active_and_enabled)
         labels = tuple(t for t in ui.texts if t.path == path + '/Image'
                        and t.active_in_hierarchy and t.active_and_enabled and not t.truncated)
-        if len(targets) != 1 or len(labels) != 1 or ''.join(labels[0].text.split()) != '拆解':
+        action = 'Disassemble' if en_inventory.english(ui) else '拆解'
+        if len(targets) != 1 or len(labels) != 1 or ''.join(labels[0].text.split()) != action:
             raise SemanticGateClosed('equipment summary entry identity is incomplete or ambiguous')
         return state, inventory, targets[0]
 
@@ -924,9 +939,10 @@ class StorageOracle:
                 if len(values) != 1:
                     raise SemanticGateClosed('equipment summary control or label is incomplete or ambiguous')
                 return values[0]
-            for suffix, label in (('title_text/Text', '分解获得素材:'),
-                                  ('actions/confirm_btn/Image', '确定'),
-                                  ('actions/cancel_btn/Image', '取消')):
+            en = en_inventory.english(ui)
+            for suffix, label in (('title_text/Text', 'Itemsreceived:' if en else '分解获得素材:'),
+                                  ('actions/confirm_btn/Image', 'Confirm' if en else '确定'),
+                                  ('actions/cancel_btn/Image', 'Cancel' if en else '取消')):
                 if ''.join(one(ui.texts, suffix).text.split()) != label:
                     raise SemanticGateClosed('equipment summary identity is not reviewed')
             list_root = current_root + 'bg/scrollview/list/'
@@ -984,6 +1000,11 @@ class StorageOracle:
                 or summary.selected_count != intent.quantity
                 or (summary.capacity_used, summary.capacity_total) != (intent.capacity_used, intent.capacity_total)):
             raise SemanticGateClosed('equipment destruction summary does not match owned selection')
+        if getattr(getattr(self, 'fingerprint', None), 'package', None) == en_inventory.EN:
+            from ..adapter.task_lifecycle import current_semantic_task
+            if (current_semantic_task() != 'storage_capacity' or summary.capacity_used < summary.capacity_total
+                    or summary.capacity_total <= 0):
+                raise SemanticGateClosed('EN equipment storage is not full or recovery is not active')
         target = summary.confirm_button
         if (not target.actionable or not 0 <= target.point.x < self.fingerprint.width
                 or not 0 <= target.point.y < self.fingerprint.height

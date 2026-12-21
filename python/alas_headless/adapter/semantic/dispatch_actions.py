@@ -450,11 +450,17 @@ class DispatchActionsPorts:
                 and not self.oracle.observation_target_present('reward/award-info/close')
                 and not self.oracle.observation_target_present('reward/award-info1/close')
                 and (self.oracle.meta_page_visible()
-                     or getattr(self.oracle, 'meta_character_sync_page_visible', lambda: False)())
+                     or getattr(self.oracle, 'meta_character_sync_page_visible', lambda: False)()
+                     or (getattr(getattr(self.oracle, 'fingerprint', None), 'package', None)
+                         == 'com.YoStarEN.AzurLane' and self.oracle.meta_character_page_visible()))
                 and self.oracle.read_state().generation > self._meta_reward_close_receipt.generation):
             self._package_gate()
             if getattr(self.oracle, 'meta_character_sync_page_visible', lambda: False)():
                 self.oracle.meta_character_sync_rewards()
+            elif not self.oracle.meta_page_visible():
+                # EN can land directly on the next pending PT threshold.
+                # Acknowledge the prior close without issuing another tap.
+                self.oracle.meta_character_pending_sync()
             receipt = self._meta_reward_close_receipt
             self._meta_reward_close_receipt = None
             return receipt
@@ -487,6 +493,18 @@ class DispatchActionsPorts:
                 and getattr(self.oracle, 'meta_character_sync_page_visible', lambda: False)()):
             self._package_gate()
             return self.oracle.click_meta_character_sync_rewards()
+        if name == 'SYNC_ENTER':
+            self._package_gate()
+            receipt = self._fresh_input_oracle().click_meta_sync_progress()
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                if self.oracle.read_state().generation > receipt.generation and (
+                        self.oracle.meta_character_sync_page_visible()
+                        or self.oracle.award_info_page_visible()
+                        or self.oracle.meta_character_menu_visible()):
+                    return receipt
+                time.sleep(0.2)
+            raise SemanticGateClosed('META unlock did not reach a known reward page')
         if (name in ('GET_ITEMS_1', 'GET_ITEMS_2', 'CLICK_SAFE_AREA')
                 and (getattr(self.oracle, 'meta_character_sync_page_visible', lambda: False)()
                      or ((self._meta_assist_active or self._meta_beacon_active)

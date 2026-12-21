@@ -118,3 +118,66 @@ def test_original_question_flow_owns_clipping_walking_and_termination():
     session.click_operation_siren_relative_grid.assert_called_once_with(
         (0, -2), prefer_adjacent_event=True, fleet_relative=True)
     host.wait_until_walk_stable.assert_called_once()
+
+
+@pytest.mark.parametrize('action', ['relative_grid', 'radar_boss', 'radar_guidepost'])
+def test_relative_navigation_proves_target_and_blockers_on_a_single_fresh_frame(action):
+    from alas_headless.adapter.semantic.opsi import OpsiAdapterPorts
+    method_name = 'click_operation_siren_' + action
+    fresh, live = Mock(), Mock()
+    ctx = SimpleNamespace(oracle=live, _fresh_input_oracle=Mock(return_value=fresh), _package_gate=Mock())
+    assert getattr(OpsiAdapterPorts, method_name)(ctx, (0, -2)) is getattr(fresh, method_name).return_value
+    ctx._package_gate.assert_called_once_with()
+    ctx._fresh_input_oracle.assert_called_once_with()
+    getattr(live, method_name).assert_not_called()
+    assert getattr(fresh, method_name).call_count == 1
+
+
+@pytest.mark.parametrize('message,refocuses', [
+    ('operation siren camera center grid is absent or ambiguous', 1),
+    ('operation siren relative target grid is absent or ambiguous', 1),
+    ('operation siren relative grid is incoherent or covered', 0),
+    ('operation siren relative target click is not safe', 0),
+    ('observer snapshot is stale', 0),
+])
+def test_question_refocus_is_bounded_and_only_for_missing_geometry(message, refocuses):
+    session = SimpleNamespace(
+        operation_siren_radar_targets=Mock(return_value=((0, -2),)),
+        click_operation_siren_relative_grid=Mock(side_effect=SemanticGateClosed(message)),
+    )
+    run = method('module/os/fleet.py', 'OSFleet', 'question_goto',
+                 point_limit=lambda loc, area: loc, location_ensure=lambda grid: grid)
+    host = SimpleNamespace(device=SimpleNamespace(semantic_adapter=session),
+                           fleet_reset_view=Mock(side_effect=[True, False]), wait_until_camera_stable=Mock())
+    with pytest.raises(SemanticGateClosed, match=message):
+        run(host)
+    assert host.fleet_reset_view.call_count == refocuses
+    assert host.wait_until_camera_stable.call_count == refocuses
+    assert session.click_operation_siren_relative_grid.call_count == 1 + refocuses
+
+
+@pytest.mark.parametrize('advance,stale', [(False, False), (True, False), (True, True)])
+def test_equal_relative_question_offsets_require_a_new_generation_and_destination(advance, stale):
+    from dataclasses import replace
+    first, original = scene(fleet_row=8)
+    previous = original.click_operation_siren_relative_grid((0, -2), fleet_relative=True)
+    if not stale:
+        previous = replace(previous, generation=previous.generation - 1)
+    second, current = scene(fleet_row=5 if advance else 8)
+    session = SimpleNamespace(
+        operation_siren_radar_targets=Mock(side_effect=[((0, -2),), ((0, -2),), ()]),
+        click_operation_siren_relative_grid=Mock(
+            side_effect=lambda grid, **kw: current.click_operation_siren_relative_grid(grid, **kw)
+            if kw.get("previous_question") is not None else previous),
+    )
+    run = method('module/os/fleet.py', 'OSFleet', 'question_goto',
+                 point_limit=lambda loc, area: loc, location_ensure=lambda grid: grid, Timer=Mock())
+    host = SimpleNamespace(device=SimpleNamespace(semantic_adapter=session), wait_until_walk_stable=Mock())
+    if advance and not stale:
+        run(host)
+        assert len(second.taps) == 1
+    else:
+        with pytest.raises(SemanticGateClosed, match='unchanged'):
+            run(host)
+        assert not second.taps
+    assert len(first.taps) == 1

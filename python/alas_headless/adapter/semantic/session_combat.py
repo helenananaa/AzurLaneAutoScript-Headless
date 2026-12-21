@@ -45,6 +45,17 @@ class SessionCombatPorts:
                 / "combat-observer-manifest.json"
             )
             manifest = load_alas_combat_observer_manifest(path)
+            from ..en_restart import COMPONENT, PACKAGE, current_profile, require
+            en = current_profile.get()
+            if en is not None:
+                # Reuse only the selectors. Never compare the translated
+                # client's endpoint records against the retained CN identity.
+                require(self.package == PACKAGE and self.component == COMPONENT
+                        and self.driver_revision == en.revision
+                        and en.verified_pid and en.verified_pid == self.runtime_handle.pid,
+                        "live combat session identity changed")
+                manifest = replace(manifest, package=PACKAGE, game_fingerprint=(
+                    f"arm64-v8a:{en.hashes['apk']}:{en.hashes['il2cpp']}"))
             if manifest.driver_revision != self.driver_revision:
                 # The retained manifest qualifies selector evidence at its
                 # baseline. Runtime compatibility is decided by fresh endpoint
@@ -545,7 +556,10 @@ class SessionCombatPorts:
 
     def begin_operation_siren_boss_combat(self) -> None:
         self.open().begin_operation_siren_boss_combat()
-        # A previous boss's accepted result must not retire this newly
+        self._reset_operation_siren_result_tracking()
+
+    def _reset_operation_siren_result_tracking(self) -> None:
+        # A previous battle's accepted result must not retire this newly
         # proven encounter while its departing map is still observable.
         self._combat_last_result_receipt = None
         self._combat_result_observation = None

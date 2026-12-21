@@ -1294,6 +1294,146 @@
       "order": 259,
       "path": "integration/alas/series/1579-research-storage-handoff.patch",
       "sha256": "bdf85fa0e58f7118da27ee46ed1c924a71eb2c4f677c9e734edbc24f4e8bcaa1"
+    },
+    {
+      "order": 260,
+      "path": "integration/alas/series/1580-daily-opsi-limits.patch",
+      "sha256": "1769fee09e6732c4c0f027e90962cdad88ae1d89e432e890c40cc64b862bf983"
+    },
+    {
+      "order": 261,
+      "path": "integration/alas/series/1581-exercise-server-refresh-recheck.patch",
+      "sha256": "aad6dc8173082d752d7990ac007d9c384a26848ebfce3b441626aa461320bdd1"
+    },
+    {
+      "order": 262,
+      "path": "integration/alas/series/1582-commission-reward-arrival.patch",
+      "sha256": "4fbb24546d396ba5f11fe50ba16ac9d72e05ebedd655a2b03831cd39e5ce712e"
+    },
+    {
+      "order": 263,
+      "path": "integration/alas/series/1583-resume-research-equipment.patch",
+      "sha256": "b071f264422db5cd8f0cc82e99d9c112bd720e48df72254c751f681f80686ee5"
+    },
+    {
+      "order": 264,
+      "path": "integration/alas/series/1584-opsi-search-reward-boundary.patch",
+      "sha256": "6f6754781e71c6d53bb90d705f472b152c14b3a75d3abf6445db845569b58871"
+    },
+    {
+      "order": 265,
+      "path": "integration/alas/series/1585-opsi-daily-partial-batch.patch",
+      "sha256": "171be862b6be6d941a9263765059b1cb8eb9931ee47d387528147cdc2188f3ef"
+    },
+    {
+      "order": 266,
+      "path": "integration/alas/series/1586-opsi-beacon-creation-limit.patch",
+      "sha256": "c466ec9b9cd930df56af74794be3cdcdace46c15a14447e8609eea6c10485c8e"
+    },
+    {
+      "order": 267,
+      "path": "integration/alas/series/1587-opsi-question-refocus-limit.patch",
+      "sha256": "e1846613209f3c7b84f065d130e33bb100ea73734520ab559b3dd4410f11767c"
+    },
+    {
+      "order": 268,
+      "path": "integration/alas/series/1588-opsi-question-event-progress.patch",
+      "sha256": "03e4477d17a79c91b0260dcf1634de0ec5cabcffc5ef294d6c0b4f7fa547be6e"
+    },
+    {
+      "order": 269,
+      "path": "integration/alas/series/1589-opsi-survey-exchange.patch",
+      "sha256": "e4fbeaf0180a7e217f304fc92dc7bed2e4827d3f4d2a889ac5fb34243f477257"
+    },
+    {
+      "order": 270,
+      "path": "integration/alas/series/1590-opsi-retained-abyssal.patch",
+      "sha256": "fb819dd6896e13a5242210d6b0929f7671697610ce86a361dd979fce912c41ee"
+    },
+    {
+      "order": 271,
+      "path": "integration/alas/series/1591-opsi-bounded-abyssal.patch",
+      "sha256": "1456a3d577bd4c65612ab070dddec83c1910881ee66f8632ef19bc0778015e71"
+    },
+    {
+      "order": 272,
+      "path": "integration/alas/series/1592-opsi-checked-abyssal-coordinate.patch",
+      "sha256": "6998007d5fa133db0342eb692190d655d5d83de934f4afe05f30d29dc741a65c"
+    },
+    {
+      "order": 273,
+      "path": "integration/alas/series/1593-opsi-abyssal-defer-before-cl1-preserve.patch",
+      "sha256": "109a0f86c712e1fc0d87e993dbb6b530a91a4fa9825aa80c390ef89685fd6781"
+    },
+    {
+      "order": 274,
+      "path": "integration/alas/series/1594-opsi-bound-daily-stronghold.patch",
+      "sha256": "6a524edba27c3379528b7573ce27d7163649ab8c2181e91621434c53e770d23e"
+    },
+    {
+      "order": 275,
+      "path": "integration/alas/series/1595-opsi-preserve-selected-stronghold-room.patch",
+      "sha256": "6e37ffef0c909bf0f7afec7a6d442a266a739a952af9497f775c614117c06a2b"
+    },
+    {
+      "order": 276,
+      "path": "integration/alas/series/1596-opsi-guard-managed-stronghold-travel.patch",
+      "sha256": "e52d27071c6d6be186ac2e68a5506578de10fdfc7c3e7dceaba612f510166daa"
+    },
+    {
+      "order": 277,
+      "path": "integration/alas/series/1597-opsi-normal-arbiter-approach-and-exit.patch",
+      "sha256": "38c772dfb12ea8837f698fa26a3d0f465e35ff7efa641ab9a15708731fee9797"
+    },
+    {
+      "order": 278,
+      "path": "integration/alas/series/1598-opsi-verify-normal-arbiter-mission.patch",
+      "sha256": "f998b6253f45b2fbbc4d9efb56839f2edc849c25b3235cc7d38e2630e6c1e650"
+    },
+    {
+      "order": 279,
+      "path": "integration/alas/series/1599-opsi-halt-on-unchanged-arbiter-selector.patch",
+      "sha256": "2db2a2483d6d73618e04d3241aa31508424d84f49b125e3dbfec04ef08ef6d86"
+    },
+    {
+      "order": 280,
+      "path": "integration/alas/series/1600-opsi-leave-hard-mission-available.patch",
+      "sha256": "fd176b8430ba0751248eec47cb795b690efa2db8c2e536daae33e6ef519f33d7"
+    },
+    {
+      "order": 281,
+      "path": "integration/alas/series/1601-opsi-preserve-obscure-room.patch",
+      "sha256": "6536e20a0a83ca191f1667bc72d5c19f2f0c1ce367a83938ddac2b1921740185"
+    },
+    {
+      "order": 282,
+      "path": "integration/alas/series/1602-opsi-check-one-obscure-coordinate.patch",
+      "sha256": "2c4a49c9300516c7e8a3fe89b065cc829d5ff956aa8b0bab14d6fc96f7d2008b"
+    },
+    {
+      "order": 283,
+      "path": "integration/alas/series/1603-opsi-bound-daily-obscure.patch",
+      "sha256": "8837ec673a622eeed302e31a036c9fc4b9c3bbfbbb25f524ad75ce8b9aee1c81"
+    },
+    {
+      "order": 284,
+      "path": "integration/alas/series/1604-opsi-hard-arbiter-route-and-settlement.patch",
+      "sha256": "4c67df1bef41c82977a84f87a4112e084b2e4094ce0f6df7b5145b998bc2865d"
+    },
+    {
+      "order": 285,
+      "path": "integration/alas/series/1605-opsi-recognize-arbiter-story-reward-transition.patch",
+      "sha256": "390a612cb52a4829c9ce94039502b4018eae902fcd167535d6fdaa5aac0e4873"
+    },
+    {
+      "order": 286,
+      "path": "integration/alas/series/1606-opsi-report-accepted-daemon-move.patch",
+      "sha256": "acfdb0a630c207a899bb5531a8d6c778037363f74b6bdb49f3dd3be1b1293024"
+    },
+    {
+      "order": 287,
+      "path": "integration/alas/series/1607-opsi-native-daemon-approach-step.patch",
+      "sha256": "f3b992a5950b52f6173f83664d33a37a55f7eb71ee097df071fb694fcc713707"
     }
   ],
   "schema": "alas-headless.alas-patch-series/v1",

@@ -902,7 +902,8 @@ class CommissionOracle:
                 or self.parse_countdown_seconds(text('/labelTime$/Text')) != expected[3]
                 or types[0].sprite != expected[5]
                 or pending[0].sprite != 'kongxian_bg'
-                or text('/maskDetail/detailPanel/btn/start/text') != '开始'
+                or text('/maskDetail/detailPanel/btn/start/text') != (
+                    'Start' if self.fingerprint.package == 'com.YoStarEN.AzurLane' else '开始')
                 or text('/maskDetail/detailPanel/consume/Text') != str(expected_oil_cost)):
             raise SemanticGateClosed('pending commission detail identity changed')
         return state.generation
@@ -986,7 +987,7 @@ class CommissionOracle:
                 actual_name != name
                 or actual_level != str(level)
                 or actual_type != type_sprite
-                or cancel_label != "取消"
+                or cancel_label != ("Cancel" if self.fingerprint.package == "com.YoStarEN.AzurLane" else "取消")
                 or after_status != "tag_ongoing"
             ):
                 raise SemanticGateClosed("running commission detail identity changed")

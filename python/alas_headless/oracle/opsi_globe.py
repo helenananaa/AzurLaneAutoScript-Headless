@@ -19,8 +19,48 @@ from .errors import SemanticGateClosed, SemanticTargetMissing, SemanticViewportR
 class OpsiGlobeOracle:
     """Opsi globe operations sharing the oracle frame and input boundary."""
 
+    def _en_exploration(self):
+        if getattr(getattr(self, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane":
+            from ..adapter.en_restart import current_profile
+            from ..adapter.task_lifecycle import current_semantic_task
+            profile = current_profile.get()
+            if (profile and profile.active_command == current_semantic_task() == "opsi_explore"
+                    and profile.verified_pid and profile.verified_pid == self.fingerprint.expected_pid):
+                return profile
+        return None
+
+    def _en_file_overlay(self, ui, expected, area_pos):
+        """A zero-cost File Zones pin can cover the ordinary Caribbean D pin.
+
+        Retain the original intent for ALAS' zone_has_safe selector. This
+        overlay proves neither the name of the underlying zone nor entry.
+        """
+        profile = self._en_exploration()
+        if not profile or expected != "卡利比安海D" or tuple(area_pos) != (378, 77):
+            return False
+        root = "SVFloatPanel(Clone)/point/line/bg/"
+
+        def texts(path):
+            return [re.sub(r"<[^>]*>", "", t.text).strip() for t in ui.texts
+                    if t.path.endswith(root + path) and t.active_in_hierarchy and t.active_and_enabled
+                    and not t.truncated and t.bounds is not None]
+
+        cost = texts("enter/cost/Text")
+        if (profile.pending_file_pin is not None or ui.skipped_count or ui.image_truncated
+                or texts("title/name/subText") != ["File Zones"]
+                or texts("icon/marking/Text") != ["File Zones"]
+                or len(cost) != 1 or not re.fullmatch(r"[0-9]+/0", cost[0])):
+            return False
+        profile.pending_file_pin = (expected, ui.generation)
+        return True
+
     @staticmethod
-    def _globe_reset_days(text: str) -> int:
+    def _globe_reset_days(text: str, *, en=False) -> int:
+        if en:
+            days = re.fullmatch(r"Operation Siren resets in\s+([0-9]+)\s+day\(s\)", text)
+            if days is not None:
+                return int(days.group(1))
+            raise SemanticGateClosed("operation siren globe reset text is malformed")
         days = re.fullmatch(r"距离大型作战重置\s*([0-9]+)\s*天", text)
         if days is not None:
             return int(days.group(1))
@@ -30,6 +70,15 @@ class OpsiGlobeOracle:
             # do not infer a duration or synthesize it from the host clock.
             return 1
         raise SemanticGateClosed("operation siren globe reset text is malformed")
+
+    def _globe_zone_label(self, text):
+        if self.fingerprint.package != "com.YoStarEN.AzurLane":
+            return text
+        # ALAS' shared globe ports use the CN labels for the zone type.
+        labels = {"Secured": "安全海域", "Explorable": "普通海域", "File Zones": "档案海域"}
+        if text not in labels:
+            raise SemanticGateClosed("unreviewed EN zone type: " + text)
+        return labels[text]
 
     def click_operation_siren_globe(self) -> ActionReceipt:
         """Open the world map from a proven Operation Siren local map."""
@@ -79,8 +128,7 @@ class OpsiGlobeOracle:
             path=target.path,
         )
 
-    @staticmethod
-    def _operation_siren_globe_zone_name_from_ui(ui_state: UiState) -> str:
+    def _operation_siren_globe_zone_name_from_ui(self, ui_state: UiState) -> str:
         path = "SVFloatPanel(Clone)/point/line/bg/title/name/subText"
         matches = tuple(
             text
@@ -99,6 +147,17 @@ class OpsiGlobeOracle:
         zone_name = re.split(r"\s*[-—–－]\s*", decorated, maxsplit=1)[0].strip()
         if not zone_name:
             raise SemanticGateClosed("operation siren selected-zone title is empty")
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            if decorated == "File Zones":
+                return "档案海域"
+            # Native globe selection passes zone.cn as the expected identity,
+            # even when the local map reader uses the English zone title.
+            from module.os.map_data import DIC_OS_MAP
+            matches = [row["cn"] for row in DIC_OS_MAP.values()
+                       if row["en"] == zone_name.replace("é", "e")]
+            if len(matches) != 1:
+                raise SemanticGateClosed("unrecognized EN globe zone: " + zone_name)
+            return matches[0]
         return zone_name
 
     def operation_siren_globe_state(self) -> OperationSirenGlobeState:
@@ -149,7 +208,15 @@ class OpsiGlobeOracle:
         # zone resolution and its Zone table contains the undecorated name,
         # just like the local-map OCR path after it removes the same suffix.
         # Keep the typed boundary equivalent by exposing only that base name.
-        zone_type = suffix("SVFloatPanel(Clone)/point/line/bg/icon/marking/Text")
+        zone_type = self._globe_zone_label(suffix("SVFloatPanel(Clone)/point/line/bg/icon/marking/Text"))
+        if self.fingerprint.package == "com.YoStarEN.AzurLane" and "档案海域" in (zone_name, zone_type):
+            from ..adapter.task_lifecycle import current_semantic_task
+            profile = self._en_exploration()
+            switching = (profile and profile.pending_file_pin
+                         and ui_state.generation >= profile.pending_file_pin[1])
+            if (zone_name != zone_type or not (current_semantic_task() == "opsi_archive" or switching)
+                    or not re.fullmatch(r"[0-9]+/0", suffix("SVFloatPanel(Clone)/point/line/bg/enter/cost/Text"))):
+                raise SemanticGateClosed("unverified EN file zone or nonzero entry cost")
         danger = suffix("SVFloatPanel(Clone)/point/line/bg/danger_text")
         zone_progress = suffix(
             "SVFloatPanel(Clone)/point/line/bg/title/achievement/number"
@@ -159,9 +226,11 @@ class OpsiGlobeOracle:
         suppression = suffix(world_root + "explore/pressing/number")
         mileage = suffix(world_root + "explore/mileage/number")
         fleet_power = suffix(world_root + "power/bg/Number")
-        offense = suffix(world_root + "buff/buff_damage/Text")
+        # Global buff 401 raises buff_attack. buff_damage is the third
+        # adaptability value used by ALAS's monthly boss check.
+        offense = suffix(world_root + "buff/buff_attack/Text")
         survival = suffix(world_root + "buff/buff_health/Text")
-        tactical = suffix(world_root + "buff/buff_attack/Text")
+        tactical = suffix(world_root + "buff/buff_damage/Text")
         reset = suffix("top/adapt/top_chapter/reset_coutdown/Text")
 
         def fraction(value: str, label: str) -> Tuple[int, int]:
@@ -177,7 +246,7 @@ class OpsiGlobeOracle:
 
         zone_actual, zone_capacity = fraction(zone_progress, "zone progress")
         world_actual, world_capacity = fraction(world_progress, "world progress")
-        reset_days = self._globe_reset_days(reset)
+        reset_days = self._globe_reset_days(reset, en=self.fingerprint.package == "com.YoStarEN.AzurLane")
         integer_values = (
             danger,
             suppression,
@@ -582,6 +651,9 @@ class OpsiGlobeOracle:
                 name = self._operation_siren_globe_zone_name_from_ui(candidate)
             except SemanticGateClosed:
                 continue
+            if name == "档案海域" and self._en_file_overlay(candidate, expected_zone_name, area_pos):
+                return ActionReceipt('os/globe/zone/file-overlay', ui.generation,
+                                     Point(x, y), Bounds(x, y, x, y), record['path'])
             if name != expected_zone_name:
                 raise SemanticGateClosed('native zone selection resolved a different zone: ' + name)
             return ActionReceipt('os/globe/zone/select', ui.generation,
@@ -915,12 +987,17 @@ class OpsiGlobeOracle:
             duration_ms=duration_ms,
         )
 
-    def click_operation_siren_globe_zone_enter(self, expected_zone_name=None) -> ActionReceipt:
+    def click_operation_siren_globe_zone_enter(self, expected_zone_name=None, *, expected_pin=None) -> ActionReceipt:
         """Enter the exact currently pinned Operation Siren zone."""
 
         pinned = self.operation_siren_globe_state()
+        profile = self._en_exploration()
+        if profile and (pinned.zone_type == "档案海域" or profile.pending_file_pin):
+            raise SemanticGateClosed("EN exploration cannot enter an unresolved file overlay")
         if expected_zone_name is not None and pinned.zone_name != expected_zone_name:
             raise SemanticGateClosed('operation siren pinned zone changed before entrance')
+        if expected_pin is not None and (pinned.zone_type, pinned.danger_level) != expected_pin:
+            raise SemanticGateClosed('operation siren pinned type or hazard changed before entrance')
         state = self.read_state()
         targets = tuple(
             semantic_id
@@ -981,9 +1058,14 @@ class OpsiGlobeOracle:
     def click_operation_siren_globe_zone_switch(self) -> ActionReceipt:
         """Open the exact zone-type selector on the currently pinned zone."""
 
-        self.operation_siren_globe_state()
+        pinned = self.operation_siren_globe_state()
         state = self.read_state()
         target = self._unique(state, "os/globe/zone-switch")
+        profile = self._en_exploration()
+        if profile and profile.pending_file_pin:
+            if (pinned.zone_type != "档案海域" or target.raycast_top is False
+                    or self._blocking_rules(state, "os/globe/zone-switch")):
+                raise SemanticGateClosed("EN file overlay switch is covered or changed")
         if not (
             target.active_in_hierarchy
             and target.active_and_enabled
@@ -1040,9 +1122,10 @@ class OpsiGlobeOracle:
             and not text.truncated
             and text.bounds is not None
         )
-        if not labels or any(text.text.strip() not in display_to_type for text in labels):
+        names = tuple(self._globe_zone_label(t.text.strip()) for t in labels)
+        if not names or any(name not in display_to_type for name in names):
             raise SemanticGateClosed("operation siren zone-type label is unknown")
-        normalized = tuple(display_to_type[text.text.strip()] for text in labels)
+        normalized = tuple(display_to_type[name] for name in names)
         if len(set(normalized)) != len(normalized):
             raise SemanticGateClosed("operation siren zone-type selector is ambiguous")
         return normalized
@@ -1052,13 +1135,26 @@ class OpsiGlobeOracle:
     ) -> ActionReceipt:
         """Select one exact typed alternative from the open zone selector."""
 
+        profile = self._en_exploration()
+        pending = profile.pending_file_pin if profile else None
+        if pending and expected_type not in ("SAFE", "DANGEROUS"):
+            raise SemanticGateClosed("EN file overlay requires an ordinary zone")
         if expected_type not in {
             "DANGEROUS", "SAFE", "OBSCURE", "ABYSSAL", "STRONGHOLD", "ARCHIVE"
         }:
             raise SemanticGateClosed("operation siren zone type is malformed")
         if expected_type not in self.operation_siren_globe_zone_types():
             raise SemanticGateClosed("operation siren zone type is unavailable")
-        ui_state = self.read_ui_state()
+        if pending:
+            # The selector can animate while foreground checks run. Bind the
+            # mask, label, toggle and blockers to one fresh EN projection.
+            reader, state, ui_state = profile.bridge.frame()
+            if (ui_state.generation <= pending[1] or state.generation != ui_state.generation
+                    or expected_type not in reader.operation_siren_globe_zone_types()
+                    or reader._blocking_rules(state, "os/globe/zone-switch")):
+                raise SemanticGateClosed("EN file selector is blocked or stale")
+        else:
+            ui_state = self.read_ui_state()
         type_to_labels = {
             "DANGEROUS": {"普通海域", "危险海域"},
             "SAFE": {"安全海域"},
@@ -1073,11 +1169,11 @@ class OpsiGlobeOracle:
             for text in ui_state.texts
             if root in text.path
             and text.path.endswith("/Text")
-            and text.text.strip() in type_to_labels[expected_type]
             and text.active_in_hierarchy
             and text.active_and_enabled
             and not text.truncated
             and text.bounds is not None
+            and self._globe_zone_label(text.text.strip()) in type_to_labels[expected_type]
         )
         if len(targets) != 1:
             raise SemanticGateClosed("operation siren zone-type target is ambiguous")
@@ -1087,6 +1183,14 @@ class OpsiGlobeOracle:
             (target.bounds.left + target.bounds.right) / 2.0,
             (target.bounds.top + target.bounds.bottom) / 2.0,
         )
+        if pending:
+            controls = [toggle for toggle in ui_state.toggles
+                        if toggle.path == target.path.removesuffix("/Text")
+                        and toggle.active_in_hierarchy and toggle.active_and_enabled
+                        and toggle.bounds and toggle.bounds.contains(point)]
+            if (len(controls) != 1 or not controls[0].interactable or controls[0].checked
+                    or controls[0].raycast_top is False):
+                raise SemanticGateClosed("EN file selector lacks an available matching toggle")
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("game activity changed before zone-type input")
         self._tap(int(round(point.x)), int(round(point.y)))
@@ -1097,6 +1201,10 @@ class OpsiGlobeOracle:
             except SemanticGateClosed:
                 continue
             if after.zone_type in type_to_labels[expected_type]:
+                if pending:
+                    if after.zone_name != pending[0] or self.read_state().generation <= ui_state.generation:
+                        raise SemanticGateClosed("EN file selector resolved another zone")
+                    profile.pending_file_pin = None
                 break
         else:
             raise SemanticGateClosed(

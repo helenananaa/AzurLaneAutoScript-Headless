@@ -109,6 +109,7 @@ class AlasSemanticSession(SessionRetirementPorts, SessionTasksPorts, SessionComb
         capability_inventory: Optional[CapabilityInventory] = None,
         adb_server_port: int = 5037,
         required_primary_abi: str = "x86_64",
+        bridge_factory: Optional[Callable] = None,
     ) -> None:
         if runtime_handle is None and not serial:
             raise ValueError(
@@ -354,6 +355,7 @@ class AlasSemanticSession(SessionRetirementPorts, SessionTasksPorts, SessionComb
                 driver_revision=driver_revision,
                 required_primary_abi=required_primary_abi,
                 process_lease=package_process_lease,
+                bridge_factory=bridge_factory,
                 trace=trace,
             )
         self.adapter: Optional[AlasSemanticAdapter] = None
@@ -478,9 +480,14 @@ class AlasSemanticSession(SessionRetirementPorts, SessionTasksPorts, SessionComb
             explicit_policy=run_policy,
             trace=trace,
         )
+        from ..en_restart import current_profile
+        arguments = dict(translation.session_arguments)
+        profile = current_profile.get()
+        if profile is not None:
+            arguments.update(profile.session_arguments(serial, arguments))
         return cls(
             serial=serial,
-            **translation.session_arguments,
+            **arguments,
             trace=trace,
             run_policy=run_policy,
             policy_grants=translation.grants,

@@ -24,6 +24,7 @@ from .contracts import (
 from .errors import ObserverTransportError, SemanticGateClosed, SemanticOracleError
 from .retirement_scroll import RetirementScrollOracle
 from .retirement_cv import RetirementCvOracle, RetirementCvDeselectionReceipt
+from . import en_inventory
 
 
 def _selection_path(path: str) -> str:
@@ -129,6 +130,9 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
         path_suffix: str,
         expected: Optional[str] = None,
     ) -> Tuple[TextState, ...]:
+        en = en_inventory.english(ui_state)
+        if en:
+            expected = en_inventory.RETIRE.get(expected, expected)
         return tuple(
             item
             for item in ui_state.texts
@@ -136,7 +140,7 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
             and item.active_in_hierarchy
             and item.active_and_enabled
             and not item.truncated
-            and (expected is None or item.text == expected)
+            and (expected is None or (item.text.strip() if en else item.text) == expected)
         )
 
     @staticmethod
@@ -253,6 +257,9 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
             selected_count=selected,
         )
 
+    def _dock_capacity_label(self) -> str:
+        return "Dock capacity:" if self.fingerprint.package == "com.YoStarEN.AzurLane" else "船坞容量:"
+
     def click_dock_page_back(self) -> ActionReceipt:
         """Leave the ordinary dock, never an active selection dialog."""
         state, ui = self._retirement_records()
@@ -263,7 +270,7 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
         return self._click_retirement_button(
             "dock/page/back", "/Overlay/UIMain/blur_panel/adapt/top/back",
             identity_text_suffix="/blur_panel/adapt/top/capacity/label",
-            identity_text="船坞容量:",
+            identity_text=self._dock_capacity_label(),
         )
 
     def retirement_selection_visible(self) -> bool:
@@ -384,6 +391,15 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
                 "保留几艘<color=#92fc63>符合退役条件</color>的同名舰船"
             ),
         }
+        if en_inventory.english(ui_state):
+            expected_labels.update({
+                4: ("If you <color=#92fc63>own a ship</color> that has been "
+                    "<color=#92fc63>fully Limit Broken</color>, this option determines what you want "
+                    "to do with the corresponding duplicate ships."),
+                5: ("If you <color=#ff5c5c>own multiple copies of a ship</color> that "
+                    "<color=#92fc63>has not been fully Limit Broken</color>, this option determines "
+                    "what you want to do with those copies."),
+            })
         for group, text in expected_labels.items():
             if (
                 len(
@@ -492,6 +508,10 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
             4: "keep_none",
             5: "keep_needed" if keep_limit_break else "keep_none",
         }
+        if getattr(getattr(self, "fingerprint", None), "package", None) == en_inventory.EN:
+            if not keep_limit_break:
+                raise SemanticGateClosed("EN retirement must retain limit break copies")
+            desired = {0: "on", 3: "empty", 1: "n", 2: "r", 4: "keep_one", 5: "keep_needed"}
         receipts: List[ActionReceipt] = []
         for group, option in desired.items():
             current = self.retirement_settings_state()
@@ -522,9 +542,9 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
         expected_state = RetirementSettingsState(
             generation=final.generation,
             unique_ship_protection=True,
-            priority=("R", "SR", "N"),
-            full_star_policy="keep_none",
-            no_full_star_policy=("keep_needed" if keep_limit_break else "keep_none"),
+            priority=tuple(desired[i].upper() for i in (1, 2, 3)),
+            full_star_policy=desired[4],
+            no_full_star_policy=desired[5],
         )
         if final != expected_state:
             raise SemanticGateClosed("official retirement settings are not exact")
@@ -626,10 +646,9 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
         )
         if not messages:
             return None
-        if (
-            len(messages) != 1
-            or messages[0].text != "<color=white>没找到符合条件的舰船</color>"
-        ):
+        expected = ("<color=white>No ships fit the specified conditions for quick retire. </color>"
+                    if en_inventory.english(ui_state) else "<color=white>没找到符合条件的舰船</color>")
+        if len(messages) != 1 or messages[0].text != expected:
             raise SemanticGateClosed("official retirement no-candidate tip changed")
         return messages[0].text
 
@@ -919,6 +938,9 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
         if timeout_seconds <= 0:
             raise ValueError("retirement timeout must be positive")
         before = self.retirement_selection_state()
+        en = getattr(getattr(self, "fingerprint", None), "package", None) == en_inventory.EN
+        if en and (not preserve_equipment or not keep_limit_break or before.capacity_used < before.capacity_total):
+            raise SemanticGateClosed("EN retirement requires a full dock and protected settings")
         if before.selected_count:
             raise SemanticGateClosed("retirement transaction requires empty selection")
         actions: List[ActionReceipt] = [self.open_retirement_settings()]
@@ -1039,6 +1061,14 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
                         or (selected.capacity_used, selected.capacity_total, selected.selected_count)
                         != (before.capacity_used, before.capacity_total, selected_count)):
                     raise SemanticGateClosed('protected retirement batch changed before ship submission')
+        if en:
+            prior_validation = validate_preserved
+
+            def validate_preserved(current, current_ui):
+                if prior_validation is not None:
+                    prior_validation(current, current_ui)
+                en_inventory.validate_retirement_batch(self, current, current_ui, before, selected_count)
+
         actions.append(
             self._click_retirement_button(
                 "retirement/ships/confirm",
@@ -1078,6 +1108,8 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
                 self._sleep(0.2)
                 continue
             if kind == "rarity-warning":
+                if getattr(getattr(self, "fingerprint", None), "package", None) == en_inventory.EN:
+                    raise SemanticGateClosed("EN retirement cannot confirm a rarity warning")
                 state, ui_state = self._retirement_records()
                 warning = self._active_retirement_texts(
                     ui_state,

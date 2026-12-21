@@ -1,0 +1,15 @@
+diff --git a/module/os_handler/map_event.py b/module/os_handler/map_event.py
+--- a/module/os_handler/map_event.py
++++ b/module/os_handler/map_event.py
+@@ -335,6 +335,11 @@
+         if self.appear(AUTO_SEARCH_REWARD, offset=(50, 50)):
+             self.device.screenshot_interval_set()
+             if self.os_auto_search_quit(drop=drop):
++                # A short fight can reach rewards before ALAS observes ON.
++                # The completed search must not own the next map's OFF switch.
++                if semantic_adapter is not None:
++                    self._semantic_auto_search_enable_attempted = False
++                    self._semantic_auto_search_off_timer = None
+                 # No more items on current map
+                 raise CampaignEnd
+             else:

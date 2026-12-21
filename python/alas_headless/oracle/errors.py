@@ -105,6 +105,10 @@ class SemanticGlobeSelectionMissed(SemanticGateClosed):
     """One selection input was sent; fresh complete globe frames prove no pin."""
 
 
+class SemanticHardStageUnavailable(SemanticGateClosed):
+    """Hard auto-search prerequisites are missing before sortie."""
+
+
 class SemanticStrongholdEntryLocked(SemanticGateClosed):
     """No entrance input: the game reports neighbouring zones uncleared."""
 

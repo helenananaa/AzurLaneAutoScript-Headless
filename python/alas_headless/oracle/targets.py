@@ -463,6 +463,13 @@ class TargetsOracle:
     def _blocking_rules(
         self, state: OracleState, semantic_id: str
     ) -> Tuple[BlockerRule, ...]:
+        # The map's information button stays mounted under WorldInformationUI.
+        # An unreadable or still-mounting panel must not expose that button.
+        if semantic_id == 'os/map/mission-list' and any(
+            button.active_in_hierarchy and '/WorldInformationUI(Clone)/' in button.path
+            for button in state.buttons
+        ):
+            return (BlockerRule('os-mission-list', '/WorldInformationUI(Clone)/'),)
         if semantic_id in (
             "overlay/network-reconnect/cancel",
             "overlay/network-reconnect/confirm",

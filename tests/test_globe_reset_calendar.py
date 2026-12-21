@@ -6,6 +6,15 @@ from alas_headless.semantic_oracle import SemanticGateClosed
 def test_pinned_and_calendar_countdown_labels(text, days):
     assert OpsiGlobeOracle._globe_reset_days(text) == days
 
+
+def test_english_globe_countdown_is_scoped():
+    label = "Operation Siren resets in   11   day(s)"
+    assert OpsiGlobeOracle._globe_reset_days(label, en=True) == 11
+    with pytest.raises(SemanticGateClosed):
+        OpsiGlobeOracle._globe_reset_days(label)
+    with pytest.raises(SemanticGateClosed):
+        OpsiGlobeOracle._globe_reset_days("Operation Siren resets in -1 day(s)", en=True)
+
 @pytest.mark.parametrize("text", ["大型作战将于明日24点重置", "大型作战将于明日-1点重置", "大型作战将于明日0点", "未知明日0点重置", "距离大型作战重置?天"])
 def test_unknown_or_malformed_countdown_is_closed(text):
     with pytest.raises(SemanticGateClosed):

@@ -48,3 +48,49 @@ def test_uncovered_map_keeps_existing_switch_path(monkeypatch):
     assert method()(host,enable=None) is False
     semantic.operation_siren_map_visible.assert_called_once_with()
     host.os_auto_search_quit.assert_not_called()
+
+
+def test_settled_reward_releases_only_the_last_enable_attempt(monkeypatch):
+    """A short fight may go straight from the OFF tap to rewards without a visible ON."""
+    import alas_headless
+    session = SimpleNamespace(
+        operation_siren_map_visible=Mock(return_value=True),
+        operation_siren_auto_search_state=Mock(return_value='off'),
+        operation_siren_auto_search_transition_active=Mock(return_value=False),
+        mark_operation_siren_auto_search_completed_empty=Mock(),
+    )
+    monkeypatch.setattr(alas_headless, 'current_semantic_session', lambda: session)
+    host = SimpleNamespace(
+        device=SimpleNamespace(semantic_adapter=session, screenshot_interval_set=Mock(), click=Mock()),
+        appear=lambda button, **kw: button == 'AUTO_SEARCH_REWARD',
+        match_template_color=Mock(return_value=False), info_bar_count=Mock(return_value=0),
+        os_auto_search_quit=Mock(return_value=True), _semantic_auto_search_enable_attempted=True,
+        _semantic_auto_search_off_timer=SimpleNamespace(reached=lambda: True),
+    )
+    handle = method()
+    timer = Mock()
+    timer.return_value.start.return_value.reached.return_value = False
+    handle.__globals__['Timer'] = timer
+    with pytest.raises(CampaignEnd):
+        handle(host)
+    assert not host._semantic_auto_search_enable_attempted
+    assert host._semantic_auto_search_off_timer is None
+    host.device.click.assert_not_called()
+    host.appear = Mock(return_value=False)
+    assert handle(host)
+    assert not handle(host)
+    host.device.click.assert_called_once_with('AUTO_SEARCH_OS_MAP_OPTION_OFF')
+    session.mark_operation_siren_auto_search_completed_empty.assert_not_called()
+
+
+def test_unsettled_reward_keeps_the_pending_enable_attempt():
+    timer = object()
+    host = SimpleNamespace(
+        device=SimpleNamespace(semantic_adapter=object(), screenshot_interval_set=Mock()),
+        appear=lambda button, **kw: button == 'AUTO_SEARCH_REWARD',
+        match_template_color=Mock(return_value=False), os_auto_search_quit=Mock(return_value=False),
+        _semantic_auto_search_enable_attempted=True, _semantic_auto_search_off_timer=timer,
+    )
+    assert method()(host)
+    assert host._semantic_auto_search_enable_attempted
+    assert host._semantic_auto_search_off_timer is timer

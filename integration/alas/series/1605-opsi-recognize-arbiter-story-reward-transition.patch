@@ -1,0 +1,40 @@
+diff --git a/module/handler/info_handler.py b/module/handler/info_handler.py
+--- a/module/handler/info_handler.py
++++ b/module/handler/info_handler.py
+@@ -473,7 +473,13 @@
+                 return True
+             if observation.event_story_dialogue_visible():
+                 option_count = observation.event_story_option_count()
++                from alas_headless.adapter.task_lifecycle import current_semantic_task
++                arbiter = current_semantic_task() == 'opsi_month_boss'
+                 if option_count:
++                    if arbiter and observation.operation_siren_arbiter_clear_confirmation():
++                        semantic_adapter.click_operation_siren_arbiter_confirmation()
++                        self.story_popup_timeout.reset()
++                        return True
+                     logger.attr('Story_options', option_count)
+                     semantic_adapter.refresh_frame()
+                     from alas_headless import SemanticGateClosed
+@@ -492,8 +498,21 @@
+                     return True
+                 if self.config.STORY_ALLOW_SKIP:
+                     logger.info('Modern event story -> semantic skip')
++                    from alas_headless import SemanticGateClosed
++                    prior = observation.read_state() if arbiter else None
++                    dispatch_count = oracle.input_dispatch_count
+                     semantic_adapter.refresh_frame()
+-                    semantic_adapter.click_event_story_skip()
++                    try:
++                        semantic_adapter.click_event_story_skip()
++                    except SemanticGateClosed as exc:
++                        # A phase drop can replace the dialogue between the
++                        # ALAS observation and the input guard. Never retry a
++                        # submitted skip, or infer a victory from the drop.
++                        if (arbiter and str(exc) == 'event story dialogue identity is absent'
++                                and oracle.input_dispatch_count == dispatch_count
++                                and semantic_adapter.operation_siren_story_replaced_by_arbiter_award(prior)):
++                            return False
++                        raise
+                     self.story_popup_timeout.reset()
+                     return True
+                 return False
