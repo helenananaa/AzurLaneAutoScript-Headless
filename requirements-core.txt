@@ -1,0 +1,3 @@
+# Install from the local wheelhouse using --find-links. No public index lookup.
+--no-index
+autoscript-core==0.1.0 --hash=sha256:5161289d2e3f18269c6bb9f41c72e3cb34ae4079a98f3bc1b396310d28cef586

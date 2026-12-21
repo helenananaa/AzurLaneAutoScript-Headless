@@ -6,7 +6,7 @@ async function request<T>(path: string, signal?: AbortSignal, session?: string, 
     headers.set('X-ALAS-Session', session)
     headers.set('Content-Type', 'application/json')
   }
-  const res = await fetch('/api/' + path, {
+  const res = await fetch('./api/' + path, {
     method: body ? 'POST' : 'GET',
     mode: 'same-origin',
     cache: 'no-store',

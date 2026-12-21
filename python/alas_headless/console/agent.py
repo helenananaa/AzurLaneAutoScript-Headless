@@ -132,9 +132,10 @@ class QueuedInstance:
 
 
 class AgentEndpoint:
-    def __init__(self, agent, *, demo=False):
+    def __init__(self, agent, *, demo=False, names=None):
         self.node = agent
-        self.instances = [QueuedInstance(agent, name, demo=demo) for name in agent.profiles]
+        keys = agent.profiles if names is None else names
+        self.instances = [QueuedInstance(agent, name, demo=demo) for name in keys]
 
     def status(self):
         return self.node.status()

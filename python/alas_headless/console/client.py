@@ -13,9 +13,10 @@ from .service import Snapshot
 
 
 class Client:
-    def __init__(self, port: int):
+    def __init__(self, port: int, *, shared=False):
         check(1024 <= port <= 65535, "WebUI 端口无效")
         self.port = port
+        self.prefix = "/alas" if shared else ""
         self.session = ""
 
     def request(self, path: str, command=None):
@@ -26,7 +27,7 @@ class Client:
                 headers.update({"Content-Type": "application/json", "X-ALAS-Session": self.session})
             connection.request(
                 "POST" if command else "GET",
-                "/api/" + path,
+                self.prefix + "/api/" + path,
                 json.dumps(command) if command else None,
                 headers,
             )
@@ -144,8 +145,8 @@ class ConnectedInstance:
         return self._command(view, "save", changes)
 
 
-def connect(port: int, control: bool):
-    client = Client(port)
+def connect(port: int, control: bool, *, shared=False):
+    client = Client(port, shared=shared)
     bootstrap = client.request("bootstrap")
     check(bootstrap.get("version") == 1, "WebUI 协议版本不兼容")
     client.session = bootstrap["session"]

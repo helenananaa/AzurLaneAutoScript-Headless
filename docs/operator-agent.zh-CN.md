@@ -1,5 +1,7 @@
 # 一台机器托管多个账号
 
+> **统一入口**　此分支使用 [AutoScriptCore 0.1.0](../requirements-core.txt)。先在同级 AutoScriptCore 工作树运行 `pwsh -File tools/setup-local.ps1`，安装固定版本并构建两个前端。运行该工作树的 `AutoScript.cmd` 与 `AutoScript-TUI.cmd` 可共用一个本机节点与 25570 端口。旧版独立入口继续可用。原生调度器仍使用自己的 Python，统一安装脚本会在 ALAS 工作树的 Python 模块目录单独放置已核验的公共库。
+
 目标是在同一台机器上为多个游戏实例分配有限的并发位置。把 `slots` 设为 1，两个账号可以轮流使用一个位置。设为 2，就允许两个独立实例同时运行。浏览器或连接到服务的终端断开后，主机上的服务继续管理队列。
 
 这版实现 P0 到 P3 的本机部分。Web 服务只监听主机回环地址。远程手机接入、跨主机账号互斥和生产 Linux 游戏执行器仍待实现。当前 ALAS 执行器使用 Windows 上已配置好的 WSL Redroid Project。排队器不能开通新的游戏任务或授权消费。

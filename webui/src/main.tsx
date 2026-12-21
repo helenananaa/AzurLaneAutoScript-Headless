@@ -9,7 +9,7 @@ import './styles/console.css'
 import './styles/pages.css'
 
 try {
-  const preference = localStorage.getItem('alas.theme')
+  const preference = localStorage.getItem(location.pathname.startsWith('/alas/') ? 'autoscript.theme' : 'alas.theme')
   const dark = preference ? preference === 'modern-dark' : matchMedia('(prefers-color-scheme: dark)').matches
   document.documentElement.dataset.theme = dark ? 'modern-dark' : 'modern-light'
 } catch {

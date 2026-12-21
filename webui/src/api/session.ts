@@ -47,7 +47,9 @@ export function useSession(index: number) {
           return
         }
         if (info.version !== 1) throw Error('版本不兼容')
-        const ws = (socket = new WebSocket('ws://' + location.host + '/api/live/' + index, [
+        const endpoint = new URL('./api/live/' + index, location.href)
+        endpoint.protocol = 'ws:'
+        const ws = (socket = new WebSocket(endpoint, [
           'alas.v1',
           info.session,
         ]))

@@ -49,7 +49,7 @@ function Connected({ index }: { index: number }) {
   if (!packet)
     return (
       <main className="loading">
-        <img src="/mark.svg" alt="" width="44" />
+        <img src="./mark.svg" alt="" width="44" />
         <strong>ALAS Headless</strong>
         {failure ? (
           <>
@@ -93,7 +93,7 @@ function Shell({
     document.documentElement.dataset.theme = next
     setDark(!dark)
     try {
-      localStorage.setItem('alas.theme', next)
+      localStorage.setItem(location.pathname.startsWith('/alas/') ? 'autoscript.theme' : 'alas.theme', next)
     } catch {
       /* session only */
     }
@@ -129,10 +129,11 @@ function Shell({
           >
             <Menu size={20} />
           </button>
-          <img src="/mark.svg" alt="" width="32" height="32" />
-          <b>
-            ALAS <span>Headless</span>
-          </b>
+          {location.pathname.startsWith('/alas/') ? (
+            <a href="/" className="host-home" aria-label="返回本机总览">← 总览 · ALAS</a>
+          ) : (
+            <><img src="./mark.svg" alt="" width="32" height="32" /><b>ALAS <span>Headless</span></b></>
+          )}
           <button
             className="icon-button desktop-only collapse"
             title="切换侧栏"
