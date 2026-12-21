@@ -8,6 +8,7 @@ from autoscript_host.sdk import Console, GamePlugin, Group
 from .agent.config import alas_factory
 from .console.agent import AgentEndpoint
 from .console.cli import instances_from_args
+from .console.files import ConsoleError
 from .console.hub import ConsoleHub
 from .console.service import ROOT
 from .webui import server
@@ -59,7 +60,16 @@ def console(channel, demo):
         view = channel.state(-1)
         if not view["backend"]:
             return {"writable": False, "panels": [], "note": "运行包不可用"}
-        doc = channel.settings(view["revision"])
+        try:
+            doc = channel.settings(view["revision"])
+        except ConsoleError:
+            # A queue transition may invalidate the short-lived state cache between reads.
+            # Only retry the read when verification observed a newer revision. Never retry writes.
+            current = channel.state(-1)
+            if current["revision"] == view["revision"]:
+                raise
+            view = current
+            doc = channel.settings(view["revision"])
         categories = {
             task: cat["title"] for cat in view["catalog"]["menu"].values() for task in cat["tasks"]
         }
