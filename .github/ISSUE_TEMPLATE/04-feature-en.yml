@@ -1,0 +1,38 @@
+# Based on the request structure in LmeSzinc/AzurLaneAutoScript and wess09/AzurPilot.
+name: Feature or platform request
+description: Suggest a feature, a new device or platform, or a workflow improvement
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [existing requests](https://github.com/helenananaa/AzurLaneAutoScript-Headless/issues) first. For a failure in an existing feature, use the bug report form.
+        Reports are public. Remove account details, device identifiers, host addresses and secrets.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do and what gets in the way?
+      placeholder: Describe your use case, current workflow and limitations.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome
+      description: Give an example that would show the feature meets your needs. No implementation plan is necessary.
+      placeholder: Under what conditions should a particular action produce which result?
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Target environment
+      description: Include as much as you know for a platform request. Skip this for general features.
+      placeholder: |
+        Host OS, CPU architecture, emulator or image version, Android version
+        Game client, region, task and any known working combinations
+  - type: textarea
+    id: additional
+    attributes:
+      label: Alternatives and collaboration
+      description: Share workarounds, documentation, redacted screenshots or a PR. Let us know if you can test changes on the target platform.

@@ -1,0 +1,38 @@
+# Based on the request structure in LmeSzinc/AzurLaneAutoScript and wess09/AzurPilot.
+name: 功能建议与新环境适配
+description: 建议新功能、支持新设备或改进现有操作流程
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先[搜索相关建议](https://github.com/helenananaa/AzurLaneAutoScript-Headless/issues)。已有功能报错时请用「故障与兼容性问题」表单。
+        内容会公开，请隐去账号、设备标识、主机地址和密钥。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你想完成什么，目前有什么困难？
+      placeholder: 说明使用场景、当前做法和遇到的限制。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 期望的效果
+      description: 举一个能判断功能是否满足需求的例子。无需提供技术方案。
+      placeholder: 在什么条件下，执行什么操作，应该看到什么结果？
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 目标环境
+      description: 申请设备适配时请尽量填写。通用功能可留空。
+      placeholder: |
+        运行主机系统、CPU 架构、模拟器或镜像版本、Android 版本
+        游戏客户端、区服、任务、已知能正常运行的组合
+  - type: textarea
+    id: additional
+    attributes:
+      label: 替代方案与协作
+      description: 可附已有办法、相关文档、脱敏截图或 PR。如果你能在目标环境验证改动，也欢迎说明。

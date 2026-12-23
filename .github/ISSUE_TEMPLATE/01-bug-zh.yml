@@ -1,0 +1,79 @@
+# Based on the report structure in LmeSzinc/AzurLaneAutoScript and wess09/AzurPilot.
+name: 故障与兼容性问题
+description: 安装失败、设备连接、无渲染、游戏任务或控制台异常
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先[搜索已有问题](https://github.com/helenananaa/AzurLaneAutoScript-Headless/issues)或查阅[排障记录](https://github.com/helenananaa/AzurLaneAutoScript-Headless/tree/main/docs)。同一问题可以直接在原帖补充你的环境。
+
+        **这里的内容会公开。** 请删除账号、角色名、设备标识、主机地址、密钥和通知凭据。不要上传完整配置、原始日志包或设备数据。
+  - type: dropdown
+    id: area
+    attributes:
+      label: 最先在哪一步出问题？
+      options:
+        - 安装、更新或启动控制台
+        - 创建或连接模拟器、部署远程主机
+        - 安装游戏、切换渲染模式或读取游戏状态
+        - 登录、选区或进入母港
+        - 任务调度、游戏操作或异常恢复
+        - WebUI、终端或配置保存
+        - 其他或暂时无法判断
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ALAS Headless 版本
+      description: 填发布版本或提交号。源码版可在仓库根目录运行 `git rev-parse --short HEAD`。查不到时请写下载来源和日期。
+      placeholder: 例如从 main 下载的源码 ZIP、下载日期，或 Release 标签
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: 运行主机的系统与 CPU 架构
+      description: 远程或 WSL 部署请同时注明桌面端和实际运行游戏的主机。无需填写地址。
+      placeholder: 例如 Windows 11 x86_64 → WSL2 Ubuntu 22.04 x86_64
+    validations:
+      required: true
+  - type: textarea
+    id: runtime
+    attributes:
+      label: 模拟器、游戏与任务
+      description: 请填与问题有关的部分。尚未创建设备时写卡在哪一步。只涉及界面时请填浏览器或终端版本。
+      placeholder: |
+        模拟器或镜像、版本、Android 版本（如 MuMu 6.8.21.0 / Android 15）
+        Root、ARM64 转译、无渲染组件及版本（如适用）
+        国服或美服、客户端版本、ALAS 版本、任务名和关卡
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤、预期结果与实际现象
+      description: 如果偶发，请说明出现频率和最后一次正常运行的环境。无需为复现再次购买、重置或重装。
+      placeholder: |
+        1. 从哪个页面或命令开始，做了什么？
+        2. 预期发生什么？实际停在哪一步？
+        3. 如果游戏黑屏，「游戏状态」显示什么？状态序号是否变化？
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志或错误信息
+      description: |
+        从「运行总览 → 日志 → 导出」中摘取第一条错误及前后几行，保留时间和错误码。导出只包含当前筛选结果，请手动脱敏。
+        控制台未启动时可贴启动窗口的报错。Linux 可查运行主机 `~/.local/share/alas-headless/` 下的 `install.log` 或 `agent.log`。
+        没有日志时，请写最后一条可见提示或环境检测结果。
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: additional
+    attributes:
+      label: 已尝试的办法或补充材料
+      description: 可附脱敏的 WebUI 截图、正常与异常环境的差异或关联 PR。无需提供黑屏截图。能协助复测也请告诉我们。

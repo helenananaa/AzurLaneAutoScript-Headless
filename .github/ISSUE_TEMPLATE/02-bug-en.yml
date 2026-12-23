@@ -1,0 +1,79 @@
+# Based on the report structure in LmeSzinc/AzurLaneAutoScript and wess09/AzurPilot.
+name: Bug or compatibility issue
+description: Report a setup, device, rendering, task or console problem
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [existing issues](https://github.com/helenananaa/AzurLaneAutoScript-Headless/issues) and [troubleshooting notes](https://github.com/helenananaa/AzurLaneAutoScript-Headless/tree/main/docs). If the same problem is already open, add your environment to that thread.
+
+        **Reports are public.** Remove account details, player names, device identifiers, host addresses, keys and notification credentials. Do not upload full configurations, raw log archives or device data.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did the problem first appear?
+      options:
+        - Installing, updating or starting the console
+        - Creating or connecting an emulator, or deploying a remote host
+        - Installing the game, switching rendering modes or reading game state
+        - Signing in, selecting a server or reaching port
+        - Scheduling, in-game actions or recovery
+        - WebUI, terminal or saving settings
+        - Other or unsure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ALAS Headless version
+      description: Enter the release tag or commit. For a Git checkout, run `git rev-parse --short HEAD` in the repository root. If unknown, give the download source and date.
+      placeholder: Release tag, commit, or main branch ZIP and download date
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Host OS and CPU architecture
+      description: For remote or WSL deployments, include both the desktop and the host running the game. Omit addresses.
+      placeholder: Windows 11 x86_64 → WSL2 Ubuntu 22.04 x86_64
+    validations:
+      required: true
+  - type: textarea
+    id: runtime
+    attributes:
+      label: Emulator, game and task
+      description: Include what applies. If setup failed before you created a device, say where it stopped. For UI issues, give the browser or terminal version.
+      placeholder: |
+        Emulator or image, version and Android release (e.g. MuMu 6.8.21.0 / Android 15)
+        Root, ARM64 translation, headless components and versions if applicable
+        CN or EN client, game version, ALAS version, task and stage
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce, expected result and actual behavior
+      description: For intermittent issues, include frequency and the last working setup. No need to repeat a purchase, reset or reinstall.
+      placeholder: |
+        1. Which page or command did you start from? What did you do?
+        2. What did you expect? Where did it stop?
+        3. For a black game window, what does Game status show? Is the state number advancing?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted log excerpt or error message
+      description: |
+        Use Overview → Logs → Export (运行总览 → 日志 → 导出). Paste the first error and a few lines around it, including timestamps and error codes. Export respects active filters. Redact the excerpt manually.
+        If the console never opened, check the launcher output. On Linux, check `install.log` or `agent.log` under `~/.local/share/alas-headless/` on the execution host.
+        If no logs exist, describe the last visible message or environment check result.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: additional
+    attributes:
+      label: Workarounds or additional evidence
+      description: Optional additions include redacted WebUI screenshots, differences from a working setup or a related PR. Skip screenshots of a black game window. Let us know if you can retest a fix.
