@@ -8,7 +8,6 @@ pytest==7.4.4
 PyYAML==6.0.1
 
 # Real ALAS grid/config classes used by native-method regression tests.
-# No OCR engines, device drivers or game execution are needed.
 setuptools==75.1.0
 opencv-python-headless==5.0.0.93
 Pillow==12.3.0
@@ -18,3 +17,11 @@ pywebio==1.6.2
 cached-property==1.5.2
 imageio==2.33.1
 inflection==0.5.1
+
+# Native daemon, exercise and Web task replays import ALAS device and
+# island modules. The tests run offline without connecting to a device.
+lxml==6.2.1
+adbutils==0.11.0
+uiautomator2==2.16.17
+uiautomator2cache==0.3.0.1
+jellyfish==0.11.2
