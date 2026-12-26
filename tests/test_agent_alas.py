@@ -28,17 +28,20 @@ from tests.test_scheduler_failure_screenshot import load_runner
 
 def complete(instance, *, project="queue", port=53901):
     path = instance.directory / "runtime-config.json"
+    base = read(path)
+    linux = base["container_engine"] == "linux-docker"
     runtime = dict(
-        read(path),
+        base,
         schema="alas-headless.runtime-config/v1",
         component="test.package/.Activity",
         project_instance=project,
-        host_class="windows-wsl2-x86_64-redroid",
+        host_class="linux-docker" if linux else "windows-wsl2-x86_64-redroid",
+        distro="Linux" if linux else "Ubuntu-22.04",
         image_manifest_digest="sha256:" + "b" * 64,
         serial=f"127.0.0.1:{port}",
-        container_id="alas-redroid-wsl-" + project,
+        container_id=("alas-redroid-linux-" if linux else "alas-redroid-wsl-") + project,
         userdata_path=f"/home/test/{project}-data",
-        manager_script=str(instance.directory / "not-a-real-manager.ps1"),
+        manager_script=str(instance.directory / ("not-a-real-manager.sh" if linux else "not-a-real-manager.ps1")),
         project_artifact_directory=str(instance.directory),
     )
     write(path, runtime)
@@ -178,7 +181,10 @@ def test_reject_wrong_target_and_dirty_managed_config(instance):
         AlasDriver("B", bundle).start(uuid4().hex)
 
 
-def test_different_config_files_still_reject_shared_adb_or_project(instance, tmp_path):
+@pytest.mark.parametrize("engine", ["wsl-docker", "linux-docker"])
+def test_different_config_files_still_reject_shared_adb_or_project(instance, tmp_path, engine):
+    path = instance.directory / "runtime-config.json"
+    write(path, {**read(path), "container_engine": engine})
     complete(instance)
     a = AlasDriver("A", instance.directory)
     directory = tmp_path / "other"
