@@ -1,84 +1,194 @@
-# AzurLaneAutoScript Headless
+<div align="center">
+
+<img src="webui/public/observer-zero.png" width="148" height="148" alt="闭眼抱着玩偶的观察者零">
+
+# ALAS Headless
+
+**无需睁眼，亦能观测一切。**
+
+干掉图像渲染，让《碧蓝航线》跑到更多设备上。
+
+[![ANGLE NULL](https://img.shields.io/badge/ANGLE-NULL-0078D4?style=flat-square)](docs/architecture.md)
+![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square)
+[![GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-2452A3?style=flat-square)](LICENSE)
 
 **简体中文** · [English](README.en.md)
 
-让 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 在黑屏下跑《碧蓝航线》。游戏照常运行，ANGLE NULL 跳过画面绘制，ALAS 直接从 Unity 读取按钮、文字、地图和战斗状态。选任务、走地图、战斗和重试都沿用 ALAS 的原有逻辑。
+[快速开始](#快速开始) · [版本下载](https://github.com/helenananaa/AzurLaneAutoScript-Headless/releases) · [任务支持](#任务支持) · [使用指南](docs/operator-webui.zh-CN.md) · [常见问题](#常见问题)
 
-即使机器一次只能跑一个实例，也可以让多个账号轮流用。比如账号 A 派完委托，下一项任务还要等半小时。这时队列可以让 A 休眠，确认容器退出后再启动 B。快到 A 的任务时间时，队列会提前安排它启动。
+</div>
 
-[先看演示](#先看演示) · [本机运行](docs/local-runtime-entry.zh-CN.md) · [多账号队列](docs/operator-agent.zh-CN.md) · [任务支持表](docs/alas-config-support-matrix.md) · [验证记录](docs/status.md)
+ALAS Headless 通过 ANGLE NULL 跳过画面绘制，让《碧蓝航线》客户端在黑屏下照常运行。[AzurLaneAutoScript（ALAS）](https://github.com/LmeSzinc/AzurLaneAutoScript) 直接从 Unity 读取按钮、文字、地图和战斗状态，沿用原有的任务调度、导航和战斗逻辑。
 
-## 现在能跑什么
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/overview-dark.png">
+  <img src="docs/images/readme/overview-light.png" width="100%" alt="ALAS 运行总览，左侧是任务计划，右侧显示科研队列剩余时间、资源和 ANGLE NULL 运行模式">
+</picture>
 
-实机日常验证主要在 **Windows + WSL2 + Redroid** 上进行。已有运行包的用户可以直接从[日用入口](docs/local-runtime-entry.zh-CN.md#日用入口)开始。第一次接触项目，建议先试下面的模拟队列。
+*上图用留存数据回放「运行总览 → 游戏状态」中的科研倒计时和资源读数。下方截图来自离线配置、模拟设备和终端演示，均未连接真实账号。*
 
-| 场景 | 最近的结果 |
-| --- | --- |
-| 国服日常 | 12 月 21 日的配置启用了 24 类日常，其中 13 类属于大世界。实测中断后接着完成了同一个科研项目，最后一段在 22:30 到点后 3 秒退出。[日用接续记录](docs/managed-opsi-20261221.zh-CN.md) |
-| 美服日常 | Washington 服使用独立的配置、计时和运行锁。实测完成了委托派遣、科研入队、战术学院开课和困难 12-2 三次出击。[日常任务](docs/en-daily-20261220.zh-CN.md) · [出击与科研](docs/en-commission-research-guild-hard-20261220.zh-CN.md) · [战术学院与仓库](docs/en-capacity-tactical-20261220.zh-CN.md) |
-| 大世界 | 国服分段完成了深渊、要塞和普通仲裁。困难仲裁单独测试。美服验证了重启后继续探索、档案战斗和港口兑换。[国服进展](docs/managed-opsi-20261221.zh-CN.md#大世界与原有日常) · [美服进展](docs/en-opsi-20261220.zh-CN.md) |
-| 主线出击 | Windows AVD 和 WSL Redroid 都用同一套适配代码跑完了普通 12-4，路线由 ALAS 原生地图逻辑决定。[查看过程](docs/campaign-camera-refresh-20261022.zh-CN.md) |
-| 多账号排队 | 支持常驻、弹性和轮换三种模式。离线测试模拟了 10 个实例运行 24 小时，期间重启节点 23 次。[查看规则](docs/operator-agent.zh-CN.md) |
-| 统一工作台 | AutoScriptCore 的 Web 和终端可以查看任务、额度、运行记录和实例状态。固定模板下有 50 个调度任务、60 个配置面板、861 个可见字段，其中 19 个允许编辑。[查看接入说明](docs/autoscript-host-v2.zh-CN.md) |
+## 控制台里能做什么
 
-实机记录来自分段测试。国服的 24 类任务是当天启用的范围，美服也只执行了当时到期的任务。完整日程、失败和恢复过程见[验证记录](docs/status.md#december-2026-field-notes)。
+| [实例管理](docs/operator-webui.zh-CN.md#第一次使用) | [任务管理](docs/operator-webui.zh-CN.md#使用真实任务) |
+| :--- | :--- |
+| [![实例管理中的 MuMu 和 WSL Redroid 设备](docs/images/readme/instances.png)](docs/images/readme/instances.png) | [![按分类、启用状态和到期时间筛选 ALAS 任务](docs/images/readme/tasks.png)](docs/images/readme/tasks.png) |
+| 连接已有模拟器，或新建独立 Android 实例。国服和美服分别管理安装与无渲染状态。 | 导入 ALAS 配置，查看下次运行时间，调整优先级，或让一批任务立即到期。 |
+| **[科研与任务设置](docs/web-task-validation.zh-CN.md)** | **[终端控制台](docs/operator-tui.zh-CN.md)** |
+| [![科研资源开关和自定义过滤器](docs/images/readme/research.png)](docs/images/readme/research.png) | [![终端里的模拟任务、排期和战斗日志](docs/images/readme/terminal.png)](docs/images/readme/terminal.png) |
+| 沿用 ALAS 的科研过滤器、舰队和出击条件。Web 自动保存任务参数，ALAS 下次读取时生效。 | 用键盘查看任务队列和日志。终端可以独立运行，也可以连接本机 Web 服务。 |
 
-## 先看演示
+## 快速开始
 
-准备 Windows、PowerShell 7、Python 3.11 和 [uv](https://github.com/astral-sh/uv)。把本仓库和 [AutoScriptCore](https://github.com/helenananaa/AutoScriptCore) 放在同一个新目录下，保留两个仓库的原名。以下命令从 **AutoScriptCore 目录**执行，使用支持 `-Games alas` 的宿主版本。
+> [!IMPORTANT]
+> **一键安装能简化部署，但不能保证游戏在每台设备上都能跑起来。** 我们在同一台电脑上测试 MuMu 6.8.21.0 时，Android 12 实例无法持续读取游戏状态，换到 Android 15 副本后就能进入母港、收取奖励。[查看实测记录](docs/mumu-system-angle-20261223.zh-CN.md)
+>
+> 如果你的环境和[已测试的组合](#选择运行环境)不同，请预留一些时间看日志、查文档，必要时调整配置。已经装过但跑不起来？可以[让 AI 帮你排障](#排障与反馈)。
 
-```powershell
-uv build --wheel --out-dir dist
-pwsh -File tools/setup-local.ps1 -Games alas
-.\AutoScript.cmd --demo --sdk-v2 alas --open
+### 让 AI 帮你安装
+
+把下面这段话复制给能操作本机终端和浏览器的 AI 助手。已有下载包就把目录告诉它，知道要用哪个模拟器和区服也可以一起说。登录时请自己在游戏里操作。
+
+```text
+请按以下指南在这台电脑上安装并配置 ALAS Headless。
+https://github.com/helenananaa/AzurLaneAutoScript-Headless/blob/main/docs/ai-setup.md
+先检查环境，优先复用已有安装并保留数据。需要登录时让我接手。
+请验证无渲染模式下能否读到母港状态，不要启动调度。如果失败，请排查原因并说明还缺什么。
 ```
 
-打开[本机工作台](http://127.0.0.1:25570/)，选择「碧蓝航线 · 日用」。先看「运行额度」里的出击上限，再打开「执行记录」看模拟任务。另开一个终端运行 `.\AutoScript-TUI.cmd`，可以看到同一个队列。演示全程使用模拟数据，无需游戏账号或 Android 设备。
+[查看 AI 安装指南](docs/ai-setup.md) · [不接设备先试用](#不接设备先试用) · [连接游戏](#连接游戏) · [Linux 与远程主机](#linux-与远程主机)
 
-只想看账号怎么轮换？完成上面的环境准备后，在本仓库根目录执行下面的命令。
+手动安装可在 [Releases](https://github.com/helenananaa/AzurLaneAutoScript-Headless/releases) 选择版本，或在仓库首页点 **Code → Download ZIP** 获取源码并解压。
+
+### 不接设备先试用
+
+Windows 源码版需要 Git、PowerShell 7、[uv](https://docs.astral.sh/uv/) 和 Node.js 22.12+（含 npm）。在仓库根目录打开 PowerShell，运行下面两条命令。首次运行需要联网。
 
 ```powershell
-..\.venv\Scripts\python.exe scripts/python/run_alas_agent.py --demo --slots 1 --seconds 210
+uv run --no-project --python 3.11 scripts/python/bootstrap_alas_webui.py
+.\.venv\Scripts\python.exe scripts/python/run_alas_webui.py --demo --open
 ```
 
-模拟时钟会快进。第 22 秒，A 休眠、B 启动。第 76 秒，三个实例都在等待，槽位占用降到 `0/1`。第 190 秒，A 再次启动。
+浏览器会打开[本机演示](http://127.0.0.1:25550/)。可以试着停止调度、编辑任务，再重新启动。演示无需游戏、模拟器或账号，关闭演示服务后修改即丢弃。也可以[只试用终端](docs/operator-tui.zh-CN.md#安装与试用)。
 
-## 接入已有运行包
+### 连接游戏
 
-| 你想做什么 | 从哪里开始 |
+Windows 启动器需要 Git、PowerShell 7、uv 或 Python 3.11。构建前端需要 Node.js 22.12+ 和 npm，已有预构建 WebUI 时可跳过。
+
+**源码不含游戏、无渲染组件或 Redroid 镜像。** 实机运行前，在「软件设置」中检查与设备架构和客户端匹配的组件。
+
+1. **打开控制台。** 双击 [ALAS-Web.cmd](ALAS-Web.cmd)，等待[本机控制台](http://127.0.0.1:25551/)打开。新建配置或导入原有的 ALAS `config/*.json`。打开控制台不会启动任务。
+2. **准备设备。** 在「实例管理」连接已有模拟器，或按环境检测结果新建实例。选择目标客户端，安装或复用游戏，再点「启用无渲染」。切换过程中可能重启模拟器。
+3. **选择区服。** 在「ALAS 设置」选好模拟器、客户端和区服，点击「保存连接」。需要登录时，用「实例管理 → 临时登录」在官方客户端完成授权，结束后恢复无渲染。
+4. **测试连接。** 在「实例管理」启动游戏，必要时点击「ALAS 继续登录」。核对账号和区服，回到「ALAS 设置」点「测试连接」。此时「游戏状态」显示的是单次读数，标为「上次检测」。
+5. **启动调度。** 在「任务管理」核对已启用的任务、关卡和停止条件，点击「启动调度」。任务运行时查看「游戏状态」是否显示「持续更新」。要结束运行，点击「请求停止」并等待当前任务交接。
+
+> [!WARNING]
+> 启动前请检查购买和资源消耗设置。ALAS 会按配置自动消费游戏资源。支持不限次数的任务设为 `RunCount=0` 时不会按次数停止。
+
+[完整安装与登录步骤](docs/operator-webui.zh-CN.md) · [接入已有运行包](docs/local-runtime-entry.zh-CN.md#日用入口) · [配置美服](docs/en-restart-20261220.zh-CN.md)
+
+### 选择运行环境
+
+| 环境 | 准备条件与实测范围 |
 | --- | --- |
-| 查看一个账号的排期和最近一次运行 | [独立终端](docs/operator-tui.zh-CN.md) 或 [独立 Web 控制台](docs/operator-webui.zh-CN.md)，默认只读 |
-| 配置美服独立实例 | 从 [Washington 登录与重启验证](docs/en-restart-20261220.zh-CN.md)开始。切换到日常配置前，先核对区服、任务和资源额度。 |
-| 调整日常任务和收取偏好 | 在工作台暂停托管，等当前任务交接完成，再修改并保存。[可编辑项](docs/operator-tui.zh-CN.md#可编辑范围) |
-| 让多个账号共用一台机器 | 给每个账号准备独立的运行包、配置和用户数据，先用 `--plan` 检查冲突。[节点配置与恢复](docs/operator-agent.zh-CN.md) |
-| 从头准备 Android 环境 | [WSL2 Redroid 教程](docs/local-wsl-redroid-dev.zh-CN.md) · [镜像构建与回滚](docs/android-image-foundation-runbook.zh-CN.md) · [ALAS 集成](integration/alas/README.md) |
+| MuMu | Android 15 需要 Root，美服另需 ARM64 转发组件。国服、美服分别在独立副本上验证了启动、收取奖励、返回母港和恢复渲染。[双服记录](docs/mumu-system-angle-20261223.zh-CN.md) |
+| Windows AVD | 需要 WHPX 和匹配的 Android 镜像。已跑通[国服普通 12-4](docs/campaign-camera-refresh-20261022.zh-CN.md)。 |
+| WSL2 Redroid | 需要支持 Binder 的内核、Docker 和匹配镜像。在 x86_64 上运行实测的美服客户端还需要 ARM64 转译。这是国服、美服日常和大世界的主要实测环境。[环境准备](docs/local-wsl-redroid-dev.zh-CN.md) |
+| Linux / WSL KVM | 主机需可读写 `/dev/kvm`。按[运行环境支持表](docs/runtime-support-matrix.md)检查主机和镜像兼容性。 |
+| Apple Silicon | [M1 验证](docs/mac-apple-silicon-hvf-login-validation-report.md)仅覆盖登录页、游戏恢复、Android 重启和实例清理。 |
 
-实机启动前，请核对账号、区服、关卡、动作额度和本地截止时间。日用配置里的额度是每个任务可执行的上限。到达截止时间后，ALAS 会在安全位置退出，正在进行的战斗可能需要多等一会儿。确认容器已经退出、`project.cleanup_completed` 为真后，再把设备交给其他实例。
+### Linux 与远程主机
 
-### 黑屏时怎么看进度
+在 x86_64 主机上准备 Bash、Git、Python 3、uv、Node.js 22.12+ 和 npm。在仓库根目录执行 `bash ALAS-Linux.sh`。本机交互登录需要图形桌面和 scrcpy。
 
-黑屏是 ANGLE NULL 的正常表现。看工作台中的当前任务、日志和执行记录就能跟踪进度。排查卡顿时，先看 Unity 快照的 `generation` 是否持续递增，再检查当前页面有没有弹窗挡住目标。
+无桌面的服务器可从 Windows「实例管理 → 添加主机」通过 SSH 连接，先核对主机指纹。断开桌面连接不会向远端调度器发送停止请求。[Linux、WSL 与远程部署](docs/remote-linux.zh-CN.md)
 
-例如领取委托奖励时，适配层会核对前台进程、页面、按钮是否可用，以及实际接收点击的对象。点击后再读一份新快照确认结果。目标有歧义、快照过期或结果无法确认时，这一步会停下，避免重复领取。整个过程无需截图、OCR 或预设坐标。
+## 任务支持
 
-## 平台与任务覆盖
+下面是不同实机测试中完成过的操作。具体结果取决于客户端版本、设备和任务分支。
 
-- **Windows / WSL2 Redroid** 是目前多账号托管使用的环境。Windows AVD 也有主线出击记录。
-- **Linux KVM、原生 Redroid、QEMU TCG 和 ARM 设备**的验证进度各有差异，选型时可按设备架构查[运行环境支持表](docs/runtime-support-matrix.md)。
-- **Apple Silicon Mac** 已在 M1 上验证登录页、游戏恢复、Android 重启和实例清理。[Mac / HVF 报告](docs/mac-apple-silicon-hvf-login-validation-report.md)
+| 场景 | 已验证的例子 |
+| --- | --- |
+| 国服日常 | [科研中断后接续同一项目、港口商店兑换](docs/managed-opsi-20261221.zh-CN.md) |
+| 美服日常 | Washington 服的[委托派遣、科研入队、困难 12-2](docs/en-commission-research-guild-hard-20261220.zh-CN.md)和[战术学院开课](docs/en-capacity-tactical-20261220.zh-CN.md) |
+| 主线出击 | [Windows AVD 与 WSL Redroid 普通 12-4](docs/campaign-camera-refresh-20261022.zh-CN.md)，由 ALAS 选择路线和处理战斗 |
+| 大世界 | [国服深渊、要塞、普通仲裁](docs/managed-opsi-20261221.zh-CN.md)及[美服探索、档案战斗、港口兑换](docs/en-opsi-20261220.zh-CN.md) |
 
-在 60 个配置面板中，9 个已完成全部验证，31 个已跑通实机主要流程。其余 20 个面板的进展和待测条件见[字段支持表](docs/alas-config-support-matrix.md)。长期跨日运行和真实多账号并发仍在验证中。
+菜单和字段来自已安装的 ALAS。能编辑某项配置，只能说明控制台能读写它。判断某个任务能否在游戏里完成，请查[配置项支持表](docs/alas-config-support-matrix.md)和[实机记录](docs/status.md#december-2026-field-notes)。长期无人值守和真实多账号并发仍在验证中。
+
+## 常见问题
+
+**黑屏是卡死了吗？**
+
+启用 ANGLE NULL 后黑屏是正常现象。先看「游戏状态」是否显示「持续更新」，再看任务日志。如果只显示「上次观测」或序号不再变化，请检查前台游戏、登录状态及无渲染组件，重新检测连接。
+
+**已有 MuMu Android 12，能直接用吗？**
+
+实测的 MuMu 6.8.21.0 Android 12 未能持续读取游戏状态。可以在设备卡上选择「复制到 Android 15」，验证副本后再切换配置。副本可能包含登录数据，请勿同时运行同一角色。[迁移与恢复](docs/operator-webui.zh-CN.md#mumu-原地切换)
+
+**能管理多个账号吗？**
+
+独立模式可以保存多份配置，每次调度一个账号。先停止调度再切换配置。需要自动轮换时，将各账号的运行包接入 [AutoScriptCore](docs/autoscript-host-v2.zh-CN.md)。
+
+**使用自动化有账号风险吗？**
+
+有。请自行评估账号风险，遵守游戏服务条款。登录凭据只在官方客户端输入，反馈问题时请隐去账号、设备标识和密钥。
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    U["Unity 游戏状态"] --> S["读取页面与可用控件"]
+    S --> A["ALAS 选择操作"]
+    A --> T["核对目标并操作"]
+    T --> U
+```
+
+| 环节 | 常规 ALAS | ALAS Headless |
+| --- | --- | --- |
+| 获取画面信息 | 从游戏截图识别按钮、文字和地图 | ANGLE NULL 跳过场景绘制，从 Unity 读取结构化状态 |
+| 领取委托奖励 | 从画面定位领取按钮，操作后再次识别 | 核对当前页面、遮挡和实际接收点击的控件，操作后读取新状态确认结果 |
+| 决定下一步 | ALAS 调度、导航、战斗和重试 | 仍由 ALAS 执行相同的任务逻辑 |
+
+如果状态过期、目标不唯一或操作结果无法确认，适配层会停下这一步。没有截图、OCR 或猜坐标的后备路径。
+
+## 排障与反馈
+
+已有安装遇到问题时，把失败步骤和下面这段话一起发给 AI 助手。
+
+```text
+请按以下指南排查我现有的 ALAS Headless 安装。
+https://github.com/helenananaa/AzurLaneAutoScript-Headless/blob/main/docs/ai-setup.md
+从最早失败的步骤查起，对照本机环境、项目文档和脱敏日志。
+先保留现场，不要重装、重置、改绑或启动调度。修复后复测原问题。
+如果仍未解决，请按仓库的中文故障表单整理一份脱敏 Issue 草稿，不要代发。
+```
+
+我们在 [docs](docs/) 里保留了不同设备的实测记录、失败原因和修复过程。排查时，先按 CPU 架构、系统版本和日志里的第一条报错缩小范围。例如，同样是 Redroid，两次测试遇到的问题就很不同。
+
+- 在 [x86_64 上运行美服客户端](docs/en-opsi-20261220.zh-CN.md)时，镜像需要支持 ARM64 转译。
+- 在一台 [ARM64 服务器](docs/arm64-redroid-end-to-end-runbook.zh-CN.md#48-bit-va-与旧-luajit)上，系统把游戏库映射到了内置旧版 LuaJIT 无法表示的高地址，游戏报 `bad light userdata pointer` 后退出。
+
+**欢迎[提交 Issue](https://github.com/helenananaa/AzurLaneAutoScript-Headless/issues/new/choose)，即使还没有找到解决办法。** 可以先[搜索已有问题](https://github.com/helenananaa/AzurLaneAutoScript-Headless/issues)。报告故障时，请按表单填写环境和复现步骤，从「运行总览 → 日志 → 导出」中摘取首条错误及前后几行。若控制台打不开，贴启动窗口的报错即可。请移除账号信息、设备标识、主机地址和密钥。
+
+维护者手头的设备有限，有些问题只能在特定环境下复现，无法承诺修复时间。如果你在自己的设备上解决了问题，尤其欢迎提交关联该 Issue 的 [Pull Request](https://github.com/helenananaa/AzurLaneAutoScript-Headless/pulls)，说明改了什么、如何验证。暂时无法复现的问题可能会标记为 `help wanted`，欢迎有相同环境的用户帮忙复测、补充文档或修复代码。
 
 ## 参与开发
 
-| 模块 | 代码与文档 |
-| --- | --- |
-| Android 渲染与 Unity 状态读取 | [ANGLE 补丁](patches/angle) · [观察器源码](overlays/angle-g3) · [Unity 验证项目](unity/HeadlessContract) · [验证步骤](docs/g3-validation-report.md) |
-| ALAS 适配 | [Python 源码](python/alas_headless) · [锁定的上游版本](integration/alas/upstream-lock.json) · [架构](docs/architecture.md) · [适配任务表](docs/alas-adaptation-task-board.zh-CN.md) |
-| 宿主与测试 | [SDK v2 入口](python/alas_headless/core_plugin_v2.py) · [插件测试](tests/test_core_plugin_v2.py) · [离线验收](docs/autoscript-host-v2.zh-CN.md#独立离线验收) · [验收标准](docs/acceptance-gates.md) |
+- [架构](docs/architecture.md) · [Python 适配层](python/alas_headless) · [ANGLE 补丁](patches/angle) · [Unity 观察器](overlays/angle-g3) · [验证项目](unity/HeadlessContract)
+- [ALAS 接入](integration/alas/README.md) · [上游版本](integration/alas/upstream-lock.json) · [适配任务表](docs/alas-adaptation-task-board.zh-CN.md) · [Web 配置核验](docs/web-task-validation.zh-CN.md)
+- [WebUI 构建和测试](docs/operator-webui.zh-CN.md#开发验证) · [Core 插件](python/alas_headless/core_plugin_v2.py) · [验收标准](docs/acceptance-gates.md)
 
-## 许可
+## 致谢与许可
 
-本项目是独立的研究项目，与《碧蓝航线》权利方、ALAS 维护者、Google/ANGLE 和 Unity 均无隶属或背书关系。
+感谢 [ALAS](https://github.com/LmeSzinc/AzurLaneAutoScript) 提供任务与调度逻辑，[AzurPilot](https://github.com/wess09/AzurPilot) 提供 Web 和终端界面基础，以及 [ANGLE](https://chromium.googlesource.com/angle/angle) 提供图形后端。
 
-除单独标注的文件外，项目采用 [GPL-3.0-only](LICENSE)。ALAS 集成补丁沿用 GPL，ANGLE 补丁及新增源码保留其 BSD 风格许可。仓库仅分发源码和文档，游戏资源、APK、Android 镜像和账号数据由使用者自行准备。分发二进制文件前请查阅[第三方许可与署名](THIRD_PARTY_NOTICES.md)。
+本项目为独立研究项目，与《碧蓝航线》权利方、ALAS 维护者、Google/ANGLE 和 Unity 均无隶属或背书关系。除另有标注外，项目采用 [GPL-3.0-only](LICENSE)。ANGLE 相关文件保留原有 BSD 风格许可。观察者零为非官方同人形象。分发前请查阅[第三方许可与署名](THIRD_PARTY_NOTICES.md)。
+
+<div align="center">
+
+**观测结束，实验仍在继续。**
+
+[返回顶部](#alas-headless) · [Star History](https://www.star-history.com/#helenananaa/AzurLaneAutoScript-Headless&Date)
+
+</div>

@@ -2,7 +2,29 @@
 
 ## December 2026 field notes
 
-### Local queue and shared workspace
+### Standalone task manager
+
+The deployed CN configuration exposed 50 scheduled tasks and 60 panels.
+The standalone [Web task editor](operator-webui.zh-CN.md) round-tripped 801
+editable fields across 58 panels in memory. Of 50 scheduled commands,
+46 had native switches. Enabling all 46 in a copy preserved the original
+unlimited run count. Continuous plans omit qualification budgets. The managed launcher produced a
+non-executing plan. The Web API tests write only temporary configurations.
+Exchange tests use a simulated transaction ledger and retained semantic
+observations. These checks did not launch the game or purchase anything.
+The SDK v2 counts below are historical results from before the editor change.
+
+### Single-account operation and Core ownership
+
+The standalone WebUI and TUI accept one bundle. AutoScriptCore loads node
+configurations and schedules accounts. The [ALAS driver](../python/alas_headless/core_driver.py)
+reports the native wait time and verifies session cleanup. The
+[handoff tests](../tests/test_agent_alas.py) exercise the pinned ALAS wait
+method and a simulated runtime. The [migration checks](../tests/test_core_plugin_v2.py)
+cover read-only preflight and independent account settings. These are offline
+checks. Live reports below predate this change.
+
+### Core integration and shared workspace
 
 On December 21 the ALAS adapter passed the [SDK 2.0.0 contract](autoscript-host-v2.zh-CN.md#独立离线验收).
 The pinned ALAS template exposed 50 scheduled tasks, 60 configuration panels,
@@ -15,7 +37,7 @@ AutoScriptCore `3078780`. The managed HTTP confirmation test requires the
 later host extension. All 17 tests passed on `3aa792a` and `4c7c7fb`, including resuming
 and pausing a simulated profile, rejecting a ticket for another profile and
 rejecting a second use of the same ticket. All runs used simulated drivers.
-The [queue tests](../tests/test_agent_queue.py)
+The [Core queue tests](https://github.com/helenananaa/AutoScriptCore/blob/4764d715ea7c6b9477c1c26c55e13f2fe94009a2/tests/test_agent_queue.py)
 also cover a simulated day with ten profiles and 23 node reopens.
 
 ### Live runs on Windows / WSL2 Redroid

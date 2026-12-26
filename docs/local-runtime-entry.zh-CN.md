@@ -192,12 +192,16 @@ adb devices -l
 - 本地 KVM：[开发入口](local-wsl-kvm-dev.zh-CN.md)与[生命周期记录](kvm-local-lifecycle-20260907.zh-CN.md)。
 - Mac/HVF：[登录前与恢复验证](mac-apple-silicon-hvf-login-validation-report.md)。
 
-最终离线回归使用 `PYTHONPATH=python` 和 `python -m pytest -q tests`。
-新电脑使用独立 Python 环境；进入仓库后先运行
-`& 'D:\Runtime\ALAS\venv-host\Scripts\Activate.ps1'`，再设置 `$env:PYTHONPATH = 'python'`。
-运行包入口会自行使用 manifest 中的同一 Python，不需要修改系统默认 Python。
-需要原 ALAS 的测试使用相邻只读 checkout `AzurLaneAutoScript-upstream-readonly`，
-锁定提交见 `integration/alas/upstream-lock.json`。原生方法测试自动创建临时 checkout，
-应用当前正式补丁，并在进程结束时清理该临时树。也可以设置 `ALAS_TEST_ROOT` 复用
-已验证的 patched ALAS 运行树，本机为 `D:/Runtime/ALAS/redroid-live-20261022`。
-不要用裸仓库根目录 `pytest -q` 收集 artifacts 中的保留树。
+开发验证使用项目 Python 和独立的临时目录。在本机 Windows 上运行以下命令。
+
+```powershell
+$env:PYTHONPATH = 'python'
+& 'D:\Runtime\ALAS\venv-host\Scripts\python.exe' "$HOME\.codex\run-pytest.py" -q tests
+```
+
+上游版本见 [upstream-lock.json](../integration/alas/upstream-lock.json)。原生方法测试优先读取
+`ALAS_PINNED_ROOT` 指定的干净 Git 工作树，再查找仓库内的 `artifacts/alas-upstream/<提交号>`
+和相邻的 `AzurLaneAutoScript-upstream-readonly`。默认在临时工作树应用补丁并于进程结束时清理。
+完整回归还应将 `ALAS_TEST_ROOT` 设为已核验的当前补丁树，`ALAS_V2_UPSTREAM` 指向同版干净上游。
+历史运行包可能包含旧版补丁，避免直接用作当前测试源码。
+详见[重建及回归步骤](alas-upstream-20261223.zh-CN.md)。限定收集范围为 `tests`，避免收集历史运行树。
