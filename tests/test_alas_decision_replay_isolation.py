@@ -2,6 +2,8 @@
 
 from importlib.abc import MetaPathFinder
 from pathlib import Path
+
+from tests.alas_test_source import pinned_alas_root
 import sys
 
 import pytest
@@ -25,7 +27,7 @@ class _RejectDeviceImports(MetaPathFinder):
     verify_hp_control_config, verify_submarine_config, verify_event_general_config,
 ], ids=["hp", "submarine", "event"])
 def test_original_decisions_run_without_device_imports(patched, verify, monkeypatch):
-    root = Path(__file__).resolve().parents[2] / "AzurLaneAutoScript-upstream-readonly"
+    root = pinned_alas_root()
     if not (root / "module/config/config.py").is_file():
         pytest.skip("pinned ALAS checkout is unavailable")
     if patched:

@@ -1,0 +1,371 @@
+diff --git a/module/freebies/battle_pass.py b/module/freebies/battle_pass.py
+index 48950956efce2913a5bf1e97f83707ef5b3df1ff..46c42036286f6a05dd57e30b283f731ba6d22276 100644
+--- a/module/freebies/battle_pass.py
++++ b/module/freebies/battle_pass.py
+@@ -18,6 +18,9 @@ class BattlePass(Combat, UI):
+         Page:
+             in: page_reward
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            return semantic_adapter.open().oracle.battle_pass_reward_available()
+         if self.appear(REWARD_GOTO_BATTLE_PASS, offset=(50, 150)):
+             # Load button offset from REWARD_GOTO_BATTLE_PASS,
+             # because entrance may not be the top one.
+@@ -117,8 +120,15 @@ class BattlePass(Combat, UI):
+         return received
+ 
+     def run(self):
+-        self.ui_ensure(page_reward)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.begin_battle_pass()
++        try:
++            self.ui_ensure(page_reward)
+ 
+-        if self.battle_pass_red_dot_appear():
+-            self.battle_pass_enter()
+-            self.battle_pass_receive()
++            if self.battle_pass_red_dot_appear():
++                self.battle_pass_enter()
++                self.battle_pass_receive()
++        finally:
++            if semantic_adapter is not None:
++                semantic_adapter.end_battle_pass()
+diff --git a/module/freebies/data_key.py b/module/freebies/data_key.py
+index 1bb637aeb9d40326ff43fbc0a8dbb7e8e02fa029..9519cb4784e6d41aa2d19a69c6e7998146edc7f2 100644
+--- a/module/freebies/data_key.py
++++ b/module/freebies/data_key.py
+@@ -73,9 +73,18 @@ class DataKey(UI):
+             in: page_any
+             out: page_main
+         """
+-        self.ui_ensure(page_archives)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.begin_data_key(
++                force_collect=self.config.DataKey_ForceCollect
++            )
++        try:
++            self.ui_ensure(page_archives)
+ 
+-        self.data_key_collect()
++            self.data_key_collect()
+ 
+-        # clear interval of pages, for faster switching on the next ui_goto()
+-        self.interval_clear([page_archives.check_button, page_campaign_menu.check_button])
++            # clear interval of pages, for faster switching on the next ui_goto()
++            self.interval_clear([page_archives.check_button, page_campaign_menu.check_button])
++        finally:
++            if semantic_adapter is not None:
++                semantic_adapter.end_data_key()
+diff --git a/module/freebies/freebies.py b/module/freebies/freebies.py
+index 8694e307586e87ab65d495008eba36447c60de6b..75d4ca73f5b0578186f8fce772b9e5a27524fe7a 100644
+--- a/module/freebies/freebies.py
++++ b/module/freebies/freebies.py
+@@ -1,3 +1,7 @@
++from alas_headless import validate_alas_battle_pass_config
++from alas_headless import validate_alas_data_key_config
++from alas_headless import validate_alas_supply_pack_config
++
+ from module.base.base import ModuleBase
+ from module.freebies.battle_pass import BattlePass
+ from module.freebies.data_key import DataKey
+@@ -11,18 +15,29 @@ class Freebies(ModuleBase):
+         """
+         Run all freebie related modules
+         """
+-        if self.config.BattlePass_Collect:
++        battle_pass_config = validate_alas_battle_pass_config(
++            collect=self.config.BattlePass_Collect,
++        )
++        data_key_config = validate_alas_data_key_config(
++            collect=self.config.DataKey_Collect,
++            force_collect=self.config.DataKey_ForceCollect,
++        )
++        supply_pack_config = validate_alas_supply_pack_config(
++            collect=self.config.SupplyPack_Collect,
++            day_of_week=self.config.SupplyPack_DayOfWeek,
++        )
++        if battle_pass_config.collect:
+             logger.hr('Battle pass', level=1)
+             BattlePass(self.config, self.device).run()
+ 
+-        if self.config.DataKey_Collect:
++        if data_key_config.collect:
+             logger.hr('Data key', level=1)
+             DataKey(self.config, self.device).run()
+ 
+         logger.hr('Mail', level=1)
+         MailWhite(self.config, self.device).run()
+ 
+-        if self.config.SupplyPack_Collect:
++        if supply_pack_config.collect:
+             logger.hr('Supply pack', level=1)
+             SupplyPack_250814(self.config, self.device).run()
+ 
+diff --git a/module/freebies/mail_white.py b/module/freebies/mail_white.py
+index 90da97bd5f74f9f5c5193def5acffb1b83bfa923..652a16d46143b9f5bd4a7a04c594f1ae4079f546 100644
+--- a/module/freebies/mail_white.py
++++ b/module/freebies/mail_white.py
+@@ -218,6 +218,7 @@ class MailWhite(UI):
+             out: MAIL_BATCH_CLAIM
+         """
+         if not self._mail_enter():
++            self._mail_quit()
+             return
+ 
+         if merit:
+@@ -251,29 +252,44 @@ class MailWhite(UI):
+         maintenance = self.config.Mail_ClaimMaintenance
+         trade_license = self.config.Mail_ClaimTradeLicense
+         delete = self.config.Mail_DeleteCollected
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.validate_mail_config(
++                claim_merit=merit,
++                claim_maintenance=maintenance,
++                claim_trade_license=trade_license,
++                delete_collected=delete)
+         logger.info(f'Mail reward: merit={merit}, maintenance={maintenance}, '
+                     f'trade_license={trade_license}, delete={delete}')
+         if not merit and not maintenance and not trade_license:
+             logger.warning('Nothing to claim')
+             return False
+ 
+-        # Must using white UI
+-        self.ui_ensure(page_main)
+-        if self.appear(page_main_white.check_button, offset=(30, 30)):
+-            logger.info('At page_main_white')
+-            pass
+-        elif self.appear(page_main.check_button, offset=(5, 5)):
+-            logger.info('At page_main')
+-            pass
+-        else:
+-            logger.warning('Unknown page_main, cannot enter mail page')
+-            return False
++        if semantic_adapter is not None:
++            semantic_adapter.begin_mail()
++        try:
++            # Must using white UI
++            self.ui_ensure(
++                page_main
++            )
++            if self.appear(page_main_white.check_button, offset=(30, 30)):
++                logger.info('At page_main_white')
++                pass
++            elif self.appear(page_main.check_button, offset=(5, 5)):
++                logger.info('At page_main')
++                pass
++            else:
++                logger.warning('Unknown page_main, cannot enter mail page')
++                return False
+ 
+-        # Claim
+-        self.mail_claim(
+-            merit=merit,
+-            maintenance=maintenance,
+-            trade_license=trade_license,
+-            delete=delete,
+-        )
+-        return True
++            # Claim
++            self.mail_claim(
++                merit=merit,
++                maintenance=maintenance,
++                trade_license=trade_license,
++                delete=delete,
++            )
++            return True
++        finally:
++            if semantic_adapter is not None:
++                semantic_adapter.end_mail()
+diff --git a/module/freebies/supply_pack.py b/module/freebies/supply_pack.py
+index 46c70bf581f1b259db2a2af04afbeffadd4c6702..1fcefd62507adbca3fe2663659e75eaf5599305a 100644
+--- a/module/freebies/supply_pack.py
++++ b/module/freebies/supply_pack.py
+@@ -1,5 +1,7 @@
+ from calendar import day_name
+ 
++from alas_headless import validate_alas_supply_pack_config
++
+ from module.base.timer import Timer
+ from module.campaign.campaign_status import CampaignStatus
+ from module.combat.assets import GET_ITEMS_1, GET_ITEMS_2
+@@ -102,18 +104,29 @@ class SupplyPack(CampaignStatus):
+             in: Any page
+             out: page_supply_pack, supply pack tab
+         """
+-        self.ui_ensure(page_shop)
+-        self.goto_supply_pack()
+-        if self.get_oil() < 21000:
+-            server_today = get_server_weekday()
+-            target = self.config.SupplyPack_DayOfWeek
+-            target_name = day_name[target]
+-            if server_today >= target:
+-                self.supply_pack_buy(FREE_SUPPLY_PACK)
++        supply_pack_config = validate_alas_supply_pack_config(
++            collect=self.config.SupplyPack_Collect,
++            day_of_week=self.config.SupplyPack_DayOfWeek,
++        )
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.begin_supply_pack()
++        try:
++            self.ui_ensure(page_shop)
++            self.goto_supply_pack()
++            if self.get_oil() < 21000:
++                server_today = get_server_weekday()
++                target = supply_pack_config.day_of_week
++                target_name = day_name[target]
++                if server_today >= target:
++                    self.supply_pack_buy(FREE_SUPPLY_PACK)
++                else:
++                    logger.info(f'Delaying free week supply pack to {target_name}')
+             else:
+-                logger.info(f'Delaying free week supply pack to {target_name}')
+-        else:
+-            logger.info('Oil > 21000, unable to buy free weekly supply pack')
++                logger.info('Oil > 21000, unable to buy free weekly supply pack')
++        finally:
++            if semantic_adapter is not None:
++                semantic_adapter.end_supply_pack()
+ 
+ 
+ class SupplyPack_250814(SupplyPack):
+@@ -151,11 +164,16 @@ class SupplyPack_250814(SupplyPack):
+             out: page_supply_pack, supply pack tab
+         """
+         logger.info('Goto supply pack')
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+         for _ in self.loop():
+ 
+             if self.match_template_color(page_supply_pack.check_button, offset=(20, 20)):
+                 logger.info('At supply pack')
+                 break
+ 
++            elif semantic_adapter is not None and self.appear_then_click(
++                    page_shop.links[page_supply_pack], interval=3):
++                continue
++
+             elif self.appear_then_click(page_supply_pack.check_button, offset=(20, 20), interval=3):
+                 continue
+diff --git a/module/reward/reward.py b/module/reward/reward.py
+index 3c46b5c4b5d2cc05de6e102c47f170408188b9f4..66f62bbe21053f4ec35711eed347402775bdc0d7 100644
+--- a/module/reward/reward.py
++++ b/module/reward/reward.py
+@@ -1,3 +1,5 @@
++from alas_headless import validate_alas_reward_config
++
+ from module.base.button import ButtonGrid
+ from module.base.decorator import cached_property
+ from module.base.timer import Timer
+@@ -80,6 +82,17 @@ class Reward(UI):
+             if clicked and not self.ui_page_appear(page_mission):
+                 return clicked
+             if click_interval.reached():
++                semantic_adapter = getattr(
++                    getattr(self, 'device', None), 'semantic_adapter', None
++                )
++                if (
++                    clicked
++                    and semantic_adapter is not None
++                    and not semantic_adapter.mission_claim_allowed()
++                ):
++                    logger.info(
++                        'Mission claim submitted; wait for original popup transition without another claim')
++                    continue
+                 if self.appear_then_click(MISSION_MULTI, offset=(20, 20)):
+                     click_interval.reset()
+                     clicked = True
+@@ -166,6 +179,14 @@ class Reward(UI):
+                 logger.info('Mission collect finished')
+                 break
+             elif state in [MISSION_MULTI, MISSION_SINGLE]:
++                semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++                if (
++                    semantic_adapter is not None
++                    and not semantic_adapter.mission_claim_allowed()
++                ):
++                    logger.info(
++                        'Mission claimable state observed; semantic claim budget is zero')
++                    break
+                 # Clear any existing interval for the following assets
+                 self.interval_clear([GET_ITEMS_1, GET_ITEMS_2, MISSION_MULTI, MISSION_SINGLE, GET_SHIP])
+                 self._reward_mission_claim_click()
+@@ -234,16 +255,27 @@ class Reward(UI):
+         """
+         if not daily and not weekly:
+             return False
+-        logger.hr('Mission reward')
+-        if not self.reward_mission_notice():
+-            return False
+-
+-        self.ui_goto(page_mission, skip_first_screenshot=True)
+-
+-        if daily:
+-            self._reward_mission_all()
+-        if weekly:
+-            self._reward_mission_weekly()
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        owns_semantic_flow = (
++            semantic_adapter is not None
++            and not semantic_adapter.mission_reward_active()
++        )
++        if owns_semantic_flow:
++            semantic_adapter.begin_mission_reward(daily=daily, weekly=weekly)
++        try:
++            logger.hr('Mission reward')
++            if not self.reward_mission_notice():
++                return False
++
++            self.ui_goto(page_mission, skip_first_screenshot=True)
++
++            if daily:
++                self._reward_mission_all()
++            if weekly:
++                self._reward_mission_weekly()
++        finally:
++            if owns_semantic_flow:
++                semantic_adapter.end_mission_reward()
+ 
+     @cached_property
+     def _reward_side_navbar(self):
+@@ -300,12 +332,28 @@ class Reward(UI):
+             in: Any page
+             out: page_main or page_mission, may have info_bar
+         """
+-        self.ui_ensure(page_reward)
+-        self.reward_receive(
+-            oil=self.config.Reward_CollectOil,
+-            coin=self.config.Reward_CollectCoin,
+-            exp=self.config.Reward_CollectExp)
+-        self.ui_goto(page_main)
+-        self.reward_mission(daily=self.config.Reward_CollectMission,
+-                            weekly=self.config.Reward_CollectWeeklyMission)
+-        self.config.task_delay(success=True)
++        reward_config = validate_alas_reward_config(
++            collect_oil=self.config.Reward_CollectOil,
++            collect_coin=self.config.Reward_CollectCoin,
++            collect_exp=self.config.Reward_CollectExp,
++            collect_mission=self.config.Reward_CollectMission,
++            collect_weekly_mission=self.config.Reward_CollectWeeklyMission,
++        )
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.begin_mission_reward(
++                daily=reward_config.collect_mission,
++                weekly=reward_config.collect_weekly_mission)
++        try:
++            self.ui_ensure(page_reward)
++            self.reward_receive(
++                oil=reward_config.collect_oil,
++                coin=reward_config.collect_coin,
++                exp=reward_config.collect_exp)
++            self.ui_goto(page_main)
++            self.reward_mission(daily=reward_config.collect_mission,
++                                weekly=reward_config.collect_weekly_mission)
++            self.config.task_delay(success=True)
++        finally:
++            if semantic_adapter is not None:
++                semantic_adapter.end_mission_reward()

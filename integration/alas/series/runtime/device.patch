@@ -1,0 +1,548 @@
+diff --git a/module/base/base.py b/module/base/base.py
+index a1324c2aab9106cdbcc666d09c241e8a2565de43..ca70b012afe2105aad48d87bf5affbe354273410 100644
+--- a/module/base/base.py
++++ b/module/base/base.py
+@@ -70,6 +70,9 @@ class ModuleBase:
+         The import is paralleled since taking screenshot is I/O-bound while importing is CPU-bound,
+         thus would speed up the startup 0.5 ~ 1.0s and even 5s on slow PCs.
+         """
++        if getattr(self.device, 'semantic_adapter', None) is not None:
++            logger.info('Semantic mode uses typed text, skip early_ocr_import')
++            return
+         if ModuleBase.EARLY_OCR_IMPORT:
+             return
+         if not self.config.is_actual_task:
+@@ -247,7 +250,10 @@ class ModuleBase:
+             if not self.interval_timer[button.name].reached():
+                 return False
+ 
+-        if isinstance(button, HierarchyButton):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            appear = semantic_adapter.appear(button)
++        elif isinstance(button, HierarchyButton):
+             appear = bool(button)
+         elif offset:
+             if isinstance(offset, bool):
+@@ -285,8 +291,12 @@ class ModuleBase:
+             if not self.interval_timer[button.name].reached():
+                 return False
+ 
+-        appear = button.match_template_color(
+-            self.device.image, offset=offset, similarity=similarity, threshold=threshold)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            appear = semantic_adapter.match_template_color(button)
++        else:
++            appear = button.match_template_color(
++                self.device.image, offset=offset, similarity=similarity, threshold=threshold)
+ 
+         if appear and interval:
+             self.interval_timer[button.name].reset()
+@@ -302,6 +312,9 @@ class ModuleBase:
+                 self.device.sleep(self.config.WAIT_BEFORE_SAVING_SCREEN_SHOT)
+                 self.device.screenshot()
+                 self.device.save_screenshot(genre=genre)
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if semantic_adapter is not None:
++                return semantic_adapter.click_if_present(button) is not None
+             self.device.click(button)
+         return appear
+ 
+@@ -326,6 +339,13 @@ class ModuleBase:
+ 
+     def wait_until_stable(self, button, timer=Timer(0.3, count=1), timeout=Timer(5, count=10), skip_first_screenshot=True):
+         button._match_init = False
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        semantic_sampler = None
++        previous_sample = None
++        if semantic_adapter is not None and button.name == 'MATERIAL_STABLE_CHECK':
++            semantic_sampler = getattr(semantic_adapter, 'storage_stability_sample', None)
++            if not callable(semantic_sampler):
++                semantic_adapter.reject_raw_input('storage stability sampler is unavailable')
+         timeout.reset()
+         while 1:
+             if skip_first_screenshot:
+@@ -334,14 +354,23 @@ class ModuleBase:
+                 self.device.screenshot()
+ 
+             if button._match_init:
+-                if button.match(self.device.image, offset=(0, 0)):
++                current_sample = semantic_sampler() if semantic_sampler is not None else None
++                stable = (current_sample == previous_sample if semantic_sampler is not None
++                          else button.match(self.device.image, offset=(0, 0)))
++                if stable:
+                     if timer.reached():
+                         break
+                 else:
+-                    button.load_color(self.device.image)
++                    if semantic_sampler is not None:
++                        previous_sample = current_sample
++                    else:
++                        button.load_color(self.device.image)
+                     timer.reset()
+             else:
+-                button.load_color(self.device.image)
++                if semantic_sampler is not None:
++                    previous_sample = semantic_sampler()
++                else:
++                    button.load_color(self.device.image)
+                 button._match_init = True
+ 
+             if timeout.reached():
+@@ -373,6 +402,10 @@ class ModuleBase:
+         Returns:
+             bool:
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            return semantic_adapter.image_color_count(
++                button, color=color, threshold=threshold, count=count)
+         if isinstance(button, np.ndarray):
+             image = button
+         else:
+diff --git a/module/device/control.py b/module/device/control.py
+index 7e055ba007d020aa06a08cfcaac69e2106e0771f..c59983a35b18078b060222cd4486e08feece1e6e 100644
+--- a/module/device/control.py
++++ b/module/device/control.py
+@@ -17,6 +17,14 @@ class Control(Hermit, Minitouch, Scrcpy, MaaTouch, NemuIpc):
+ 
+     @cached_property
+     def click_methods(self):
++        semantic_adapter = getattr(self, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            def reject_semantic_raw_click(*args, **kwargs):
++                semantic_adapter.reject_raw_input('low-level click')
++            return {
++                name: reject_semantic_raw_click for name in
++                ('ADB', 'uiautomator2', 'minitouch', 'Hermit', 'MaaTouch', 'nemu_ipc')
++            }
+         return {
+             'ADB': self.click_adb,
+             'uiautomator2': self.click_uiautomator2,
+@@ -33,8 +41,28 @@ class Control(Hermit, Minitouch, Scrcpy, MaaTouch, NemuIpc):
+             button (button.Button): AzurLane Button instance.
+             control_check (bool):
+         """
++        semantic_adapter = getattr(self, 'semantic_adapter', None)
+         if control_check:
+-            self.handle_control_check(button)
++            control_identity = button
++            if semantic_adapter is not None and str(button) == 'PRIVATE_QUARTERS_ROOM_BACK':
++                control_identity = semantic_adapter.private_quarters_room_back_control_identity()
++            self.handle_control_check(control_identity)
++        if semantic_adapter is not None:
++            if (
++                semantic_adapter.campaign_combat_active()
++                and not semantic_adapter.campaign_combat_committed()
++                and semantic_adapter.campaign_map_viewport_swipe_committed()
++            ):
++                state = semantic_adapter.campaign_camera_state()
++                semantic_adapter.recheck_campaign_combat_target_after_camera_view(
++                    state
++                )
++            receipt = semantic_adapter.click(button)
++            if receipt is None:
++                logger.info(f'Semantic click continued without input: {button}')
++                return None
++            logger.info(f'Semantic click {receipt.semantic_id} @ {receipt.path}')
++            return receipt
+         x, y = random_rectangle_point(button.button)
+         x, y = ensure_int(x, y)
+         logger.info(
+@@ -47,6 +75,16 @@ class Control(Hermit, Minitouch, Scrcpy, MaaTouch, NemuIpc):
+         method(x, y)
+ 
+     def multi_click(self, button, n, interval=(0.1, 0.2)):
++        semantic_adapter = getattr(self, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            click_timer = Timer(0.1)
++            for _ in range(n):
++                remain = ensure_time(interval) - click_timer.current_time()
++                if remain > 0:
++                    self.sleep(remain)
++                click_timer.reset()
++                self.click(button, control_check=False)
++            return
+         self.handle_control_check(button)
+         click_timer = Timer(0.1)
+         for _ in range(n):
+@@ -64,6 +102,9 @@ class Control(Hermit, Minitouch, Scrcpy, MaaTouch, NemuIpc):
+             button (button.Button): AzurLane Button instance.
+             duration(int, float, tuple):
+         """
++        semantic_adapter = getattr(self, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.reject_raw_input('long_click')
+         self.handle_control_check(button)
+         x, y = random_rectangle_point(button.button)
+         x, y = ensure_int(x, y)
+@@ -86,6 +127,7 @@ class Control(Hermit, Minitouch, Scrcpy, MaaTouch, NemuIpc):
+             self.swipe_adb((x, y), (x, y), duration)
+ 
+     def swipe(self, p1, p2, duration=(0.1, 0.2), name='SWIPE', distance_check=True):
++        semantic_adapter = getattr(self, 'semantic_adapter', None)
+         self.handle_control_check(name)
+         p1, p2 = ensure_int(p1, p2)
+         duration = ensure_time(duration)
+@@ -106,6 +148,16 @@ class Control(Hermit, Minitouch, Scrcpy, MaaTouch, NemuIpc):
+                 logger.info('Swipe distance < 10px, dropped')
+                 return
+ 
++        if semantic_adapter is not None:
++            semantic_adapter.refresh_frame()
++            receipt = semantic_adapter.swipe(
++                p1, p2, duration=duration, name=name,
++                distance_check=distance_check)
++            logger.info(
++                f'Semantic swipe {receipt.semantic_id} '
++                f'{receipt.start} -> {receipt.end}')
++            return receipt
++
+         if method == 'minitouch':
+             self.swipe_minitouch(p1, p2)
+         elif method == 'uiautomator2':
+@@ -137,18 +189,65 @@ class Control(Hermit, Minitouch, Scrcpy, MaaTouch, NemuIpc):
+             name (str): Swipe name
+             distance_check: (bool):
+         """
+-        p1, p2 = random_rectangle_vector_opted(
+-            vector,
+-            box=box,
+-            random_range=random_range,
+-            padding=padding,
+-            whitelist_area=whitelist_area,
+-            blacklist_area=blacklist_area
+-        )
+-        self.swipe(p1, p2, duration=duration, name=name, distance_check=distance_check)
++        semantic_adapter = getattr(self, 'semantic_adapter', None)
++        semantic_intent = None
++        if semantic_adapter is not None:
++            if name.startswith('GLOBE_SWIPE_'):
++                begin_swipe = semantic_adapter.begin_operation_siren_globe_swipe_vector
++                end_swipe = semantic_adapter.end_operation_siren_globe_swipe_vector
++            elif name.startswith('MAP_SWIPE_') and semantic_adapter.operation_siren_map_swipe_owned():
++                begin_swipe = semantic_adapter.begin_operation_siren_map_swipe_vector
++                end_swipe = semantic_adapter.end_operation_siren_map_swipe_vector
++            else:
++                begin_swipe = semantic_adapter.begin_campaign_map_swipe_vector
++                end_swipe = semantic_adapter.end_campaign_map_swipe_vector
++            semantic_intent = begin_swipe(
++                vector,
++                box=box,
++                random_range=random_range,
++                padding=padding,
++                duration=duration,
++                whitelist_area=whitelist_area,
++                blacklist_area=blacklist_area,
++                name=name,
++                distance_check=distance_check,
++            )
++        try:
++            for _ in range(8 if semantic_adapter is not None and name.startswith('GLOBE_SWIPE_') else 1):
++                p1, p2 = random_rectangle_vector_opted(
++                    vector,
++                    box=box,
++                    random_range=random_range,
++                    padding=padding,
++                    whitelist_area=whitelist_area,
++                    blacklist_area=blacklist_area
++                )
++                if semantic_adapter is None or not name.startswith('GLOBE_SWIPE_'):
++                    break
++                select_candidate = getattr(semantic_adapter, 'operation_siren_globe_drag_candidate', None)
++                if select_candidate is not None:
++                    candidate = select_candidate(p1, p2, box=box)
++                    if candidate is not None:
++                        p1, p2 = candidate
++                        break
++                elif semantic_adapter.operation_siren_globe_drag_owned(p1, p2):
++                    break
++                logger.info('Original ALAS swipe candidate is outside native globe Plane; resample before input')
++            else:
++                from alas_headless.oracle.errors import SemanticGlobeDragPathUnavailable
++                raise SemanticGlobeDragPathUnavailable('original ALAS sampler found no owned globe drag path')
++            return self.swipe(
++                p1, p2, duration=duration, name=name,
++                distance_check=distance_check)
++        finally:
++            if semantic_intent is not None:
++                end_swipe(semantic_intent)
+ 
+     def drag(self, p1, p2, segments=1, shake=(0, 15), point_random=(-10, -10, 10, 10), shake_random=(-5, -5, 5, 5),
+              swipe_duration=0.25, shake_duration=0.1, hold_duration=0.0, name='DRAG'):
++        semantic_adapter = getattr(self, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.reject_raw_input('drag')
+         self.handle_control_check(name)
+         p1, p2 = ensure_int(p1, p2)
+         logger.info(
+diff --git a/module/device/device.py b/module/device/device.py
+index e27fd553f4eb3c63de6a2f93ec0c078b92fc5fa9..d381bbc310b79a18bd6a59ebb1e7ea31c096c910 100644
+--- a/module/device/device.py
++++ b/module/device/device.py
+@@ -1,4 +1,5 @@
+ import collections
++import os
+ from datetime import datetime
+ 
+ from lxml import etree
+@@ -18,6 +19,7 @@ from module.device.input import Input
+ from module.device.screenshot import Screenshot
+ from module.exception import (EmulatorNotRunningError, GameNotRunningError, GameStuckError, GameTooManyClickError,
+                               RequestHumanTakeover)
++from alas_headless import validate_alas_handle_error_config
+ from module.handler.assets import GET_MISSION
+ from module.logger import logger
+ 
+@@ -90,6 +92,21 @@ class Device(Screenshot, Control, AppControl, Input):
+                     )
+                     raise RequestHumanTakeover
+ 
++        self.semantic_adapter = None
++        if os.environ.get('ALAS_SEMANTIC_MODE') == '1':
++            from alas_headless import AlasSemanticSession, bind_semantic_session
++            self.semantic_adapter = AlasSemanticSession.from_environment(
++                serial=self.config.Emulator_Serial
++            )
++            self._semantic_session_token = bind_semantic_session(
++                self.semantic_adapter
++            )
++            self.stuck_long_wait_list = self.stuck_long_wait_list + ['SEMANTIC_CAMPAIGN_SORTIE_TRANSITION']
++            self.__dict__.pop('click_methods', None)
++            logger.warning(
++                'ALAS semantic mode enabled; unmapped detection and raw input fail closed'
++            )
++
+         # Auto-fill emulator info
+         if IS_WINDOWS and self.config.EmulatorInfo_Emulator == 'auto':
+             _ = self.emulator_instance
+@@ -181,6 +198,9 @@ class Device(Screenshot, Control, AppControl, Input):
+         if threshold < diff < 86400 - threshold:
+             return False
+ 
++        semantic_session = getattr(self, 'semantic_adapter', None)
++        if semantic_session is not None:
++            return False
+         if GET_MISSION.match(self.image, offset=True):
+             logger.info('Night commission appear.')
+             self.click(GET_MISSION)
+@@ -330,16 +350,20 @@ class Device(Screenshot, Control, AppControl, Input):
+         self.stuck_detection = False
+ 
+     def app_start(self):
+-        if not self.config.Error_HandleError:
++        if not validate_alas_handle_error_config(self.config.Error_HandleError):
+             logger.critical('No app stop/start, because HandleError disabled')
+             logger.critical('Please enable Alas.Error.HandleError or manually login to AzurLane')
+             raise RequestHumanTakeover
+-        super().app_start()
++        semantic_adapter = getattr(self, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.restart_game_for_manager()
++        else:
++            super().app_start()
+         self.stuck_record_clear()
+         self.click_record_clear()
+ 
+     def app_stop(self):
+-        if not self.config.Error_HandleError:
++        if not validate_alas_handle_error_config(self.config.Error_HandleError):
+             logger.critical('No app stop/start, because HandleError disabled')
+             logger.critical('Please enable Alas.Error.HandleError or manually login to AzurLane')
+             raise RequestHumanTakeover
+diff --git a/module/device/input.py b/module/device/input.py
+index b0d2be7835865f4eff8e0dc56c731a15ee1d959e..fef91d69623ab707a06876ea46a89af275fb9a01 100644
+--- a/module/device/input.py
++++ b/module/device/input.py
+@@ -9,20 +9,28 @@ class Input(AdbInput, FastInputIME):
+         return self.config.Emulator_ControlMethod in AppControl._app_u2_family
+ 
+     def input_text(self, text, button):
++        if getattr(self, 'semantic_adapter', None) is not None:
++            return self.semantic_adapter.reject_raw_input('input_text')
+         method = self.input_text_fastinput_ime if self._use_fastinput else self.input_text_adb
+         method(text, button)
+ 
+     def current_ime(self):
++        if getattr(self, 'semantic_adapter', None) is not None:
++            return self.semantic_adapter.reject_raw_input('current_ime')
+         return self.current_ime_adb()
+ 
+     def is_keyboard_shown(self):
+         return self.current_ime()[1]
+ 
+     def ensure_clipboard(self):
++        if getattr(self, 'semantic_adapter', None) is not None:
++            return self.semantic_adapter.reject_raw_input('ensure_clipboard')
+         method = self.ensure_clipboard_uiautomator2 if self._use_fastinput else self.ensure_clipboard_adb
+         method()
+ 
+     def get_clipboard(self):
++        if getattr(self, 'semantic_adapter', None) is not None:
++            return self.semantic_adapter.reject_raw_input('get_clipboard')
+         try:
+             method = self.get_clipboard_uiautomator2 if self._use_fastinput else self.get_clipboard_adb
+             return method()
+diff --git a/module/device/platform/platform_base.py b/module/device/platform/platform_base.py
+index 944f7a8ff467ec0d9332f250275ded329247c799..3534edd9cbf3f4e0be54057e9cbdd2a8c2847506 100644
+--- a/module/device/platform/platform_base.py
++++ b/module/device/platform/platform_base.py
+@@ -70,26 +70,21 @@ class PlatformBase(Connection, EmulatorManagerBase):
+ 
+     @cached_property
+     def emulator_info(self) -> EmulatorInfo:
++        from alas_headless import validate_alas_emulator_info_config
++
+         emulator = self.config.EmulatorInfo_Emulator
+         if emulator == 'auto':
+             emulator = ''
+ 
+-        def parse_info(value):
+-            if isinstance(value, str):
+-                value = value.strip().replace('\n', '')
+-                if value in ['None', 'False', 'True']:
+-                    value = ''
+-                return value
+-            else:
+-                return ''
+-
+-        name = parse_info(self.config.EmulatorInfo_name)
+-        path = parse_info(self.config.EmulatorInfo_path)
++        info = validate_alas_emulator_info_config(
++            name=self.config.EmulatorInfo_name,
++            path=self.config.EmulatorInfo_path,
++        )
+ 
+         return EmulatorInfo(
+             emulator=emulator,
+-            name=name,
+-            path=path,
++            name=info.name,
++            path=info.path,
+         )
+ 
+     @cached_property
+diff --git a/module/device/screenshot.py b/module/device/screenshot.py
+index 9940ee05560747db9a025de8033cebe3ce19d8fe..e692eacb83ae2fc5968bdb214559b440b8946512 100644
+--- a/module/device/screenshot.py
++++ b/module/device/screenshot.py
+@@ -7,6 +7,12 @@ import cv2
+ import numpy as np
+ from PIL import Image
+ 
++from alas_headless import validate_alas_screenshot_interval_config
++from alas_headless import (
++    validate_alas_error_screenshot_length,
++    validate_alas_screenshot_capture_config,
++)
++
+ from module.base.decorator import cached_property
+ from module.base.timer import Timer
+ from module.base.utils import get_color, image_size, limit_in, save_image
+@@ -56,6 +62,17 @@ class Screenshot(Adb, WSA, DroidCast, AScreenCap, Scrcpy, NemuIpc, LDOpenGL):
+         self._screenshot_interval.wait()
+         self._screenshot_interval.reset()
+ 
++        capture = validate_alas_screenshot_capture_config(
++            screenshot_dedithering=self.config.Emulator_ScreenshotDedithering,
++            save_error=self.config.Error_SaveError,
++            screenshot_length=self.config.Error_ScreenshotLength,
++        )
++        semantic_session = getattr(self, 'semantic_adapter', None)
++        if semantic_session is not None:
++            frame = semantic_session.refresh_frame()
++            self.image = semantic_session.pixel_guard(frame)
++            return self.image
++
+         for _ in range(2):
+             if self.screenshot_method_override:
+                 method = self.screenshot_method_override
+@@ -64,12 +81,12 @@ class Screenshot(Adb, WSA, DroidCast, AScreenCap, Scrcpy, NemuIpc, LDOpenGL):
+             method = self.screenshot_methods.get(method, self.screenshot_adb)
+             self.image = method()
+ 
+-            if self.config.Emulator_ScreenshotDedithering:
++            if capture.screenshot_dedithering:
+                 # This will take 40-60ms
+                 cv2.fastNlMeansDenoising(self.image, self.image, h=17, templateWindowSize=1, searchWindowSize=2)
+             self.image = self._handle_orientated_image(self.image)
+ 
+-            if self.config.Error_SaveError:
++            if capture.save_error:
+                 self.screenshot_deque.append({'time': datetime.now(), 'image': self.image})
+ 
+             if self.check_screen_size() and self.check_screen_black():
+@@ -111,13 +128,9 @@ class Screenshot(Adb, WSA, DroidCast, AScreenCap, Scrcpy, NemuIpc, LDOpenGL):
+ 
+     @cached_property
+     def screenshot_deque(self):
+-        try:
+-            length = int(self.config.Error_ScreenshotLength)
+-        except ValueError:
+-            logger.error(f'Error_ScreenshotLength={self.config.Error_ScreenshotLength} is not an integer')
+-            raise RequestHumanTakeover
+-        # Limit in 1~300
+-        length = max(1, min(length, 300))
++        length = validate_alas_error_screenshot_length(
++            screenshot_length=self.config.Error_ScreenshotLength
++        )
+         return deque(maxlen=length)
+ 
+     def save_screenshot(self, genre='items', interval=None, to_base_folder=False):
+@@ -162,8 +175,12 @@ class Screenshot(Adb, WSA, DroidCast, AScreenCap, Scrcpy, NemuIpc, LDOpenGL):
+                 Minimum interval between 2 screenshots in seconds.
+                 Or None for Optimization_ScreenshotInterval, 'combat' for Optimization_CombatScreenshotInterval
+         """
++        optimization = validate_alas_screenshot_interval_config(
++            screenshot_interval=self.config.Optimization_ScreenshotInterval,
++            combat_screenshot_interval=self.config.Optimization_CombatScreenshotInterval,
++        )
+         if interval is None:
+-            origin = self.config.Optimization_ScreenshotInterval
++            origin = optimization.screenshot_interval
+             interval = limit_in(origin, 0.1, 0.3)
+             if interval != origin:
+                 logger.warning(f'Optimization.ScreenshotInterval {origin} is revised to {interval}')
+@@ -172,7 +189,7 @@ class Screenshot(Adb, WSA, DroidCast, AScreenCap, Scrcpy, NemuIpc, LDOpenGL):
+             if self.config.Emulator_ScreenshotMethod in ['nemu_ipc', 'ldopengl']:
+                 interval = limit_in(origin, 0.1, 0.2)
+         elif interval == 'combat':
+-            origin = self.config.Optimization_CombatScreenshotInterval
++            origin = optimization.combat_screenshot_interval
+             interval = limit_in(origin, 0.3, 1.0)
+             if interval != origin:
+                 logger.warning(f'Optimization.CombatScreenshotInterval {origin} is revised to {interval}')
+diff --git a/module/ocr/ocr.py b/module/ocr/ocr.py
+index 9dfd4f00cb0d52466c496da677115509163a6592..9fca01bd4151210252be61629d6fbeda7443af15 100644
+--- a/module/ocr/ocr.py
++++ b/module/ocr/ocr.py
+@@ -90,6 +90,28 @@ class Ocr:
+         """
+         start_time = time.time()
+ 
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            if direct_ocr:
++                semantic_session.reject_raw_input('direct OCR without screen areas')
++            result_list = semantic_session.ocr_text(
++                self.buttons, alphabet=self.alphabet
++            )
++            if not isinstance(result_list, list):
++                result_list = [result_list]
++            result_list = [self.after_process(result) for result in result_list]
++            if len(self.buttons) == 1:
++                result_list = result_list[0]
++            if self.SHOW_LOG:
++                logger.attr(
++                    name='%s semantic %ss' % (
++                        self.name, float2str(time.time() - start_time)
++                    ),
++                    text=str(result_list)
++                )
++            return result_list
++
+         if direct_ocr:
+             image_list = [self.pre_process(i) for i in image]
+         else:

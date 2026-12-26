@@ -1,0 +1,257 @@
+diff --git a/module/meowfficer/buy.py b/module/meowfficer/buy.py
+index 3b506ba16c35e548e5f317919b900ef10149cca8..9b5e2e504e6cb2c7335a3c6023394a272fad6372 100644
+--- a/module/meowfficer/buy.py
++++ b/module/meowfficer/buy.py
+@@ -29,15 +29,23 @@ class MeowfficerBuy(MeowfficerBase):
+         Returns:
+             int: 0 to BUY_MAX, number of boxes to buy now.
+         """
+-        for _ in self.loop(timeout=2):
+-            remain, bought, total = MEOWFFICER.ocr(self.device.image)
+-            coins = MEOWFFICER_COINS.ocr(self.device.image)
+-            if total > 0:
+-                break
+-            # else: retry if MEOWFFICER has ocr error
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            state = semantic_adapter.meowfficer_dock_state()
++            bought = state.purchased
++            total = state.purchase_total
++            remain = total - bought
++            coins = state.coins
+         else:
+-            logger.warning('Failed to get meowfficer buy status')
+-            return 0
++            for _ in self.loop(timeout=2):
++                remain, bought, total = MEOWFFICER.ocr(self.device.image)
++                coins = MEOWFFICER_COINS.ocr(self.device.image)
++                if total > 0:
++                    break
++                # else: retry if MEOWFFICER has ocr error
++            else:
++                logger.warning('Failed to get meowfficer buy status')
++                return 0
+ 
+         logger.attr('Meowfficer_remain', remain)
+         logger.attr('Meowfficer_coins', coins)
+@@ -47,7 +55,13 @@ class MeowfficerBuy(MeowfficerBase):
+             total = BUY_MAX
+             bought = total - remain
+ 
+-        return self._meow_get_buy_count(bought, total, coins, buy_amount, overflow_th)
++        count = self._meow_get_buy_count(bought, total, coins, buy_amount, overflow_th)
++        if semantic_adapter is not None and bought == 0:
++            # The current native free-box panel permits only one box. Keep
++            # purchase batching in ALAS' existing three-pass buy loop, which
++            # reads today's quota and affordability again after the free box.
++            return min(count, 1)
++        return count
+ 
+     @staticmethod
+     def _meow_get_buy_count(bought, total, coins, buy_amount, overflow_th):
+@@ -186,12 +200,23 @@ class MeowfficerBuy(MeowfficerBase):
+         buy_amount = self.config.Meowfficer_BuyAmount
+         buy_amount = max(min(buy_amount, 15), 1)
+         overflow_th = self.config.Meowfficer_OverflowCoins
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+ 
+         for _ in range(3):
+             count = self.meow_get_buy_count(buy_amount, overflow_th)
+             if count <= 0:
+                 return
+-            self.meow_choose(count)
+-            self.meow_confirm()
++            if semantic_adapter is not None:
++                from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                try:
++                    semantic_adapter.buy_meowfficer_boxes(count)
++                except AlasSemanticActionDeferred as exc:
++                    # This no-input purchase refusal ends only this optional
++                    # branch. Original run() still owns Fort and training.
++                    logger.info(f'Meowfficer paid purchase deferred: {exc}')
++                    return
++            else:
++                self.meow_choose(count)
++                self.meow_confirm()
+ 
+         logger.warning('Too many trial in meowfficer buy, stopped.')
+diff --git a/module/meowfficer/collect.py b/module/meowfficer/collect.py
+index 1fd31b34b21d2f81c026b59ff49a622cccfe6155..b541538e2436d1dd69edf93c9ea0dcfc46d94283 100644
+--- a/module/meowfficer/collect.py
++++ b/module/meowfficer/collect.py
+@@ -236,6 +236,13 @@ class MeowfficerCollect(MeowfficerBase):
+             in: MEOWFFICER_GET_CHECK
+             out: MEOWFFICER_TRAIN
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            return semantic_adapter.finish_meowfficer_acquisition(
++                retain_talented_gold=self.config.MeowfficerTrain_RetainTalentedGold,
++                retain_talented_purple=self.config.MeowfficerTrain_RetainTalentedPurple,
++            )
++
+         # Loop through possible screen transitions
+         confirm_timer = Timer(1.5, count=3).start()
+         count = 0
+diff --git a/module/meowfficer/enhance.py b/module/meowfficer/enhance.py
+index 2f39af771902f3d912f71c997305f6a006527a75..93f5f0e3d00652295e68eccf80ee4725d0d92007 100644
+--- a/module/meowfficer/enhance.py
++++ b/module/meowfficer/enhance.py
+@@ -327,6 +327,13 @@ class MeowfficerEnhance(MeowfficerBase):
+         logger.hr('Meowfficer enhance', level=1)
+         logger.attr('MeowfficerTrain_EnhanceIndex', self.config.MeowfficerTrain_EnhanceIndex)
+ 
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            return semantic_adapter.enhance_meowfficer(
++                index=self.config.MeowfficerTrain_EnhanceIndex,
++                max_feed_level=self.config.MeowfficerTrain_MaxFeedLevel,
++            )
++
+         # Base Cases
+         # - Config at least > 0 but less than or equal to 12
+         # - Coins at least > 1000
+diff --git a/module/meowfficer/fort.py b/module/meowfficer/fort.py
+index e5d60fa3b626ba74f5a51ac7d26786987823dc2e..cee8acbbccc96de4926ae5abcb9472467083119a 100644
+--- a/module/meowfficer/fort.py
++++ b/module/meowfficer/fort.py
+@@ -72,16 +72,25 @@ class MeowfficerFort(MeowfficerBase):
+             in: page_meowfficer
+             out: page_meowfficer
+         """
+-        # Check for fort red notification
+-        if not self.appear(MEOWFFICER_FORT_RED_DOT):
+-            return False
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            if not semantic_adapter.meowfficer_fort_chore_available():
++                logger.info('Meowfficer Fort has no occupied slots, stopped')
++                return False
++        else:
++            # Check for fort red notification
++            if not self.appear(MEOWFFICER_FORT_RED_DOT):
++                return False
+         logger.hr('Meowfficer fort', level=1)
+ 
+         # Enter MEOWFFICER_FORT window
+         self.meow_enter(MEOWFFICER_FORT_ENTER, check_button=MEOWFFICER_FORT_CHECK)
+ 
+         # Perform fort chore operations
+-        self.meow_chores()
++        if semantic_adapter is not None:
++            semantic_adapter.run_meowfficer_fort_chores()
++        else:
++            self.meow_chores()
+ 
+         # Exit back into page_meowfficer
+         self.meow_menu_close()
+diff --git a/module/meowfficer/meowfficer.py b/module/meowfficer/meowfficer.py
+index 7154b18ad6d08f913399a68b931c2aa37a89661e..da63760d95233eff618634602556b4c86fe59dbf 100644
+--- a/module/meowfficer/meowfficer.py
++++ b/module/meowfficer/meowfficer.py
+@@ -1,3 +1,5 @@
++from alas_headless import validate_alas_meowfficer_config
++
+ from module.meowfficer.buy import MeowfficerBuy
+ from module.meowfficer.fort import MeowfficerFort
+ from module.meowfficer.train import MeowfficerTrain
+@@ -33,26 +35,43 @@ class RewardMeowfficer(MeowfficerBuy, MeowfficerFort, MeowfficerTrain):
+             in: Any page
+             out: page_meowfficer
+         """
+-        if self.config.Meowfficer_BuyAmount <= 0 \
+-                and self.config.Meowfficer_OverflowCoins < 0 \
+-                and not self.config.Meowfficer_FortChoreMeowfficer \
+-                and not self.config.MeowfficerTrain_Enable:
++        meowfficer_config = validate_alas_meowfficer_config(
++            buy_amount=self.config.Meowfficer_BuyAmount,
++            fort_chore_meowfficer=self.config.Meowfficer_FortChoreMeowfficer,
++            overflow_coins=self.config.Meowfficer_OverflowCoins,
++            train_enable=self.config.MeowfficerTrain_Enable,
++            train_mode=self.config.MeowfficerTrain_Mode,
++            retain_talented_gold=self.config.MeowfficerTrain_RetainTalentedGold,
++            retain_talented_purple=self.config.MeowfficerTrain_RetainTalentedPurple,
++            enhance_index=self.config.MeowfficerTrain_EnhanceIndex,
++            max_feed_level=self.config.MeowfficerTrain_MaxFeedLevel,
++        )
++        semantic_adapter = getattr(getattr(self, 'device', None), 'semantic_adapter', None)
++        if semantic_adapter is not None and meowfficer_config.train_enable:
++            semantic_adapter.admit_meowfficer_training_plan(
++                mode=meowfficer_config.train_mode,
++                sunday=self.meow_is_sunday(),
++            )
++        if meowfficer_config.buy_amount <= 0 \
++                and meowfficer_config.overflow_coins < 0 \
++                and not meowfficer_config.fort_chore_meowfficer \
++                and not meowfficer_config.train_enable:
+             self.config.Scheduler_Enable = False
+             self.config.task_stop()
+ 
+         self.ui_ensure(page_meowfficer)
+         self.wait_meowfficer_buttons()  # Wait for the ui to load fully
+ 
+-        if self.config.Meowfficer_BuyAmount > 0 \
+-                or self.config.Meowfficer_OverflowCoins >= 0:
++        if meowfficer_config.buy_amount > 0 \
++                or meowfficer_config.overflow_coins >= 0:
+             self.meow_buy()
+-        if self.config.Meowfficer_FortChoreMeowfficer:
++        if meowfficer_config.fort_chore_meowfficer:
+             self.meow_fort()
+ 
+         # Train
+-        if self.config.MeowfficerTrain_Enable:
++        if meowfficer_config.train_enable:
+             self.meow_train()
+-            if self.config.MeowfficerTrain_Mode == 'seamlessly':
++            if meowfficer_config.train_mode == 'seamlessly':
+                 self.meow_enhance()
+             elif self.meow_is_sunday():
+                 self.meow_enhance()
+@@ -60,7 +79,7 @@ class RewardMeowfficer(MeowfficerBuy, MeowfficerFort, MeowfficerTrain):
+                 pass
+ 
+         # Scheduler
+-        if self.config.MeowfficerTrain_Enable:
++        if meowfficer_config.train_enable:
+             # Meowfficer training duration:
+             # - Blue, 2.0h ~ 2.5h
+             # - Purple, 5.5h ~ 6.5h
+diff --git a/module/meowfficer/train.py b/module/meowfficer/train.py
+index ccdda576c133f0e3202cf2b74b7420b9f5c8d21a..cc81df145644d0b47a343676889b4439c9483ea8 100644
+--- a/module/meowfficer/train.py
++++ b/module/meowfficer/train.py
+@@ -196,6 +196,33 @@ class MeowfficerTrain(MeowfficerCollect, MeowfficerEnhance):
+         """
+         logger.hr('Meowfficer train', level=1)
+ 
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            dock = semantic_adapter.meowfficer_dock_state()
++            self._box_count = list(dock.box_counts)
++            self.meow_enter(
++                MEOWFFICER_TRAIN_ENTER,
++                check_button=MEOWFFICER_TRAIN_START,
++            )
++            training = semantic_adapter.meowfficer_training_state()
++            occupied = training.active_training + training.waiting
++            capacity = training.active_capacity + training.waiting_capacity
++            if training.completed == 0 and occupied >= capacity:
++                logger.info('Meowfficer training queue is full, stopped')
++                self.meow_menu_close()
++                return False
++            logger.attr('MeowfficerTrain_Mode', self.config.MeowfficerTrain_Mode)
++            collected = False
++            if dock.capacity_used < dock.capacity_total:
++                collect_all = (
++                    self.config.MeowfficerTrain_Mode == 'seamlessly'
++                    or self.meow_is_sunday()
++                )
++                collected = self.meow_collect(collect_all=collect_all)
++            self.meow_queue(ascending=False)
++            self.meow_menu_close()
++            return collected
++
+         # Retrieve capacity to determine whether able to collect
+         current, remain, total = MEOWFFICER_CAPACITY.ocr(self.device.image)
+         logger.attr('Meowfficer_capacity_remain', remain)

@@ -1802,6 +1802,17 @@ class DispatchObservationPorts:
         return UNHANDLED
 
     def _appear_passive_surface(self, name, semantic_id):
+        # Native navigation sweeps all page checks and optional warnings,
+        # including artwork without an observer identity. These are negative
+        # presence probes only. No action or overlay dismissal is authorized.
+        if semantic_id is None and name in (
+            "OPENGL_WARNING_POPUP", "RERUN_SELECT_CHECK", "VERITAS_COALITION_CHECK",
+            "ISLAND_CHECK", "ISLAND_SHOP_CHECK", "ISLAND_MAP_CHECK", "ISLAND_SEASON_CHECK",
+            "ISLAND_TECHNOLOGY_CHECK", "ISLAND_PHONE_CHECK", "ISLAND_ORDER_CHECK",
+            "ISLAND_TRANSPORT_CHECK", "ISLAND_STORAGE_CHECK", "ISLAND_MANAGE_CHECK",
+        ):
+            self._package_gate()
+            return False
         if (semantic_id is None and name in UI_PAGE_CHECK_RESOURCES
                 and self._meta_dossier_allows_passive_page_probe()):
             return False

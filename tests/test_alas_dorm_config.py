@@ -5,6 +5,8 @@ import runpy
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import patched_alas_root
+
 from alas_headless.alas_dorm_config_contract import (
     DORM_FOOD_VALUES,
     parse_alas_dorm_feed_filter,
@@ -15,7 +17,6 @@ from alas_headless.semantic_oracle import SemanticGateClosed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 DORM_FEED_EVIDENCE_ORACLE_SHA256 = (
     "96b7b240be56bac8a0262c503e2e9b65b42a5f5eba80eaad623adfebae2d7f40"
 )
@@ -26,9 +27,10 @@ DORM_FEED_EVIDENCE_ADAPTER_SHA256 = (
 
 class AlasDormConfigTests(unittest.TestCase):
     def test_exact_live_tree_replay_when_available(self):
-        if not LIVE_ALAS.joinpath("module/dorm/dorm.py").is_file():
+        live_alas = patched_alas_root()
+        if not live_alas.joinpath("module/dorm/dorm.py").is_file():
             self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        result = verify_dorm_config(LIVE_ALAS)
+        result = verify_dorm_config(live_alas)
         self.assertTrue(result["passed"])
         self.assertEqual(result["field_count"], 3)
         self.assertEqual(result["accepted_case_count"], 7824)
@@ -113,7 +115,7 @@ class AlasDormConfigTests(unittest.TestCase):
 
     def test_patch_gates_original_dorm_entry(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0030-research-dorm-build-flow-ports.patch"
+            "integration/alas/series/base/dorm.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(patch.count("validate_alas_dorm_config("), 1)
 

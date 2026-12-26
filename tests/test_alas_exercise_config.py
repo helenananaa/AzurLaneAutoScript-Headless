@@ -119,7 +119,7 @@ class AlasExerciseConfigTests(unittest.TestCase):
 
     def test_patch_gates_original_exercise_entry(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0050-combat-flow-ports.patch"
+            "integration/alas/series/sortie/daily.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(patch.count("validate_alas_exercise_config("), 1)
 

@@ -417,7 +417,8 @@ def _assert_contract_sources_are_pure() -> None:
 
 
 def _verify_patch_order() -> None:
-    patch = (ROOT / "integration" / "alas" / "series" / "0050-combat-flow-ports.patch").read_text(encoding="utf-8")
+    series = ROOT / "integration/alas/series/sortie"
+    patch = (series / "campaign.patch").read_text(encoding="utf-8")
     ordered = (
         "self._validate_main_campaign_route_config(name, folder, mode)",
         "self._validate_campaign_switch_config()",
@@ -425,11 +426,12 @@ def _verify_patch_order() -> None:
         "semantic_adapter.validate_campaign_hp_control_config(",
         "semantic_adapter.validate_campaign_enemy_priority_config(",
         "semantic_adapter.validate_campaign_submarine_config(",
-        "semantic_adapter.begin_campaign_pre_sortie(name, mode=mode)",
+        "semantic_adapter.begin_campaign_pre_sortie(to_map_input_name(name), mode=mode)",
     )
     positions = [patch.index(value) for value in ordered]
     if positions != sorted(positions):
         raise AssertionError("campaign pre-sortie gate order drifted")
+    patch = (series / "combat.patch").read_text(encoding="utf-8")
     emotion = patch.index("validate_alas_emotion_config(")
     config_assignment = patch.index("self.config = config", emotion)
     if emotion >= config_assignment:

@@ -1,0 +1,290 @@
+diff --git a/alas.py b/alas.py
+index 32cf3c073d05e7e5935142b39511cb7a60f2c945..2f0448e70e6678d987be44c7e35689acbad00cf1 100644
+--- a/alas.py
++++ b/alas.py
+@@ -7,6 +7,9 @@ from datetime import datetime, timedelta
+ import inflection
+ from cached_property import cached_property
+ 
++from alas_headless import validate_alas_when_task_queue_empty
++from alas_headless.adapter.task_lifecycle import TaskCapabilityUnavailable, semantic_task_scope
++
+ from module.base.decorator import del_cached_property
+ from module.config.config import AzurLaneConfig, TaskEnd
+ from module.config.deep import deep_get, deep_set
+@@ -26,11 +29,15 @@ class AzurLaneAutoScript:
+         # Failure count of tasks
+         # Key: str, task name, value: int, failure count
+         self.failure_record = {}
++        # Only unavailable tasks with no effective native delay are skipped
++        # for this queue pass. ALAS still owns priority, clocks and re-entry.
++        self._semantic_unavailable_tasks = set()
+ 
+     @cached_property
+     def config(self):
+         try:
+             config = AzurLaneConfig(config_name=self.config_name)
++            config._semantic_unavailable_tasks = self._semantic_unavailable_tasks
+             return config
+         except RequestHumanTakeover:
+             logger.critical('Request human takeover')
+@@ -64,12 +71,34 @@ class AzurLaneAutoScript:
+ 
+     def run(self, command, skip_first_screenshot=False):
+         try:
+-            if not skip_first_screenshot:
+-                self.device.screenshot()
+-            self.__getattribute__(command)()
++            session = getattr(self.device, 'semantic_adapter', None)
++            with semantic_task_scope(session, command):
++                if not skip_first_screenshot:
++                    self.device.screenshot()
++                self.__getattribute__(command)()
+             return True
+         except TaskEnd:
+             return True
++        except TaskCapabilityUnavailable as e:
++            logger.warning(e)
++            # Reuse ALAS' configured failure interval for this task only.
++            # None is deferred, not completed and not a runtime failure.
++            # Keep a future schedule already selected by the original task
++            # (for example its recon-scan cooldown). A zero failure interval
++            # must not erase that native resource/re-entry decision.
++            next_run = getattr(self.config, 'Scheduler_NextRun', None)
++            if isinstance(next_run, datetime) and next_run > datetime.now():
++                self.config.task_delay(target=next_run)
++            else:
++                self.config.task_delay(success=False)
++            next_run = getattr(self.config, 'Scheduler_NextRun', None)
++            if isinstance(next_run, datetime) and next_run <= datetime.now():
++                unavailable = getattr(self, '_semantic_unavailable_tasks', None)
++                if unavailable is None:
++                    unavailable = self._semantic_unavailable_tasks = set()
++                self.config._semantic_unavailable_tasks = unavailable
++                unavailable.add(self.config.task.command)
++            return None
+         except GameNotRunningError as e:
+             logger.warning(e)
+             self.config.task_call('Restart')
+@@ -491,6 +520,7 @@ class AzurLaneAutoScript:
+             time.sleep(5)
+ 
+             if self.config.should_reload():
++                self._semantic_unavailable_tasks.clear()
+                 return False
+ 
+     def get_next_task(self):
+@@ -499,7 +529,17 @@ class AzurLaneAutoScript:
+             str: Name of the next task.
+         """
+         while 1:
++            method = validate_alas_when_task_queue_empty(
++                self.config.Optimization_WhenTaskQueueEmpty
++            )
+             task = self.config.get_next()
++            if task is None:
++                # All enabled tasks are temporarily unavailable. Reuse the
++                # existing config-watching wait, then retry their admission.
++                self.wait_until(datetime.now())
++                self._semantic_unavailable_tasks.clear()
++                del_cached_property(self, 'config')
++                continue
+             self.config.task = task
+             self.config.bind(task)
+ 
+@@ -510,7 +550,6 @@ class AzurLaneAutoScript:
+             if task.next_run > datetime.now():
+                 logger.info(f'Wait until {task.next_run} for task `{task.command}`')
+                 self.is_first_task = False
+-                method = self.config.Optimization_WhenTaskQueueEmpty
+                 if method == 'close_game':
+                     logger.info('Close game during wait')
+                     self.device.app_stop()
+@@ -588,10 +627,26 @@ class AzurLaneAutoScript:
+             self.device.stuck_record_clear()
+             self.device.click_record_clear()
+             logger.hr(task, level=0)
+-            success = self.run(inflection.underscore(task))
++            # Restart owns the lifecycle that makes a first screenshot
++            # possible.  Do not require an already-running game before its
++            # LoginHandler.app_restart() can stop, launch, and log in again.
++            success = self.run(
++                inflection.underscore(task), skip_first_screenshot=(task == 'Restart')
++            )
+             logger.info(f'Scheduler: End task `{task}`')
+             self.is_first_task = False
+ 
++            if success is None:
++                # An optional semantic port is unavailable. Keep other tasks
++                # schedulable without counting this as a client crash.
++                next_run = getattr(self.config, 'Scheduler_NextRun', None)
++                if isinstance(next_run, datetime) and next_run > datetime.now():
++                    self._semantic_unavailable_tasks.clear()
++                del_cached_property(self, 'config')
++                continue
++
++            # A real native task outcome permits a fresh availability check.
++            self._semantic_unavailable_tasks.clear()
+             # Check failures
+             failed = deep_get(self.failure_record, keys=task, default=0)
+             failed = 0 if success else failed + 1
+diff --git a/module/config/config.py b/module/config/config.py
+index 51c9f78c5fb71c57b01ee76815e8b9d8b7970932..a7210492c270c44c6765dfc8d31d00ac62b9c4cc 100644
+--- a/module/config/config.py
++++ b/module/config/config.py
+@@ -215,6 +215,8 @@ class AzurLaneConfig(ConfigUpdater, ManualConfig, GeneratedConfig, ConfigWatcher
+             func = Function(func)
+             if not func.enable:
+                 continue
++            if func.command in getattr(self, '_semantic_unavailable_tasks', ()):
++                continue
+             if not isinstance(func.next_run, datetime):
+                 error.append(func)
+             elif func.next_run < now:
+@@ -258,6 +260,10 @@ class AzurLaneConfig(ConfigUpdater, ManualConfig, GeneratedConfig, ConfigWatcher
+             logger.attr("Task", task)
+             return task
+         else:
++            unavailable = getattr(self, '_semantic_unavailable_tasks', ())
++            if any(Function(data).enable and Function(data).command in unavailable
++                   for data in self.data.values()):
++                return None
+             logger.critical("No task waiting or pending")
+             logger.critical("Please enable at least one task")
+             raise RequestHumanTakeover
+@@ -454,6 +460,11 @@ class AzurLaneConfig(ConfigUpdater, ManualConfig, GeneratedConfig, ConfigWatcher
+         """
+         if not recon_scan and not submarine_call and not ap_limit and not cl1_preserve:
+             return None
++        from alas_headless import (
++            validate_alas_opsi_delay_task_config,
++            validate_alas_opsi_fleet_filter,
++        )
++
+         kv = dict_to_kv(
+             {
+                 "recon_scan": recon_scan,
+@@ -475,32 +486,46 @@ class AzurLaneConfig(ConfigUpdater, ManualConfig, GeneratedConfig, ConfigWatcher
+                     self.modified[keys] = next_run
+ 
+         def is_submarine_call(task):
++            fleet_filter = validate_alas_opsi_fleet_filter(
++                value=deep_get(
++                    self.data,
++                    keys=f"{task}.OpsiFleetFilter.Filter",
++                    default="",
++                ),
++                allow_empty=True,
++            )
+             return (
+                 deep_get(self.data, keys=f"{task}.OpsiFleet.Submarine", default=False)
+-                or "submarine"
+-                in deep_get(
+-                    self.data, keys=f"{task}.OpsiFleetFilter.Filter", default=""
+-                ).lower()
++                or "callsubmarine" in fleet_filter.lower()
+             )
+ 
+-        def is_force_run(task):
+-            return (
+-                deep_get(self.data, keys=f"{task}.OpsiExplore.ForceRun", default=False)
+-                or deep_get(
++        def task_delay_config(task):
++            return validate_alas_opsi_delay_task_config(
++                explore_force_run=deep_get(
++                    self.data, keys=f"{task}.OpsiExplore.ForceRun", default=False
++                ),
++                obscure_force_run=deep_get(
+                     self.data, keys=f"{task}.OpsiObscure.ForceRun", default=False
+-                )
+-                or deep_get(
++                ),
++                abyssal_force_run=deep_get(
+                     self.data, keys=f"{task}.OpsiAbyssal.ForceRun", default=False
+-                )
+-                or deep_get(
++                ),
++                stronghold_force_run=deep_get(
+                     self.data, keys=f"{task}.OpsiStronghold.ForceRun", default=False
+-                )
++                ),
++                month_boss_force_run=deep_get(
++                    self.data, keys=f"{task}.OpsiMonthBoss.ForceRun", default=False
++                ),
++                special_radar=deep_get(
++                    self.data, keys=f"{task}.OpsiExplore.SpecialRadar", default=False
++                ),
+             )
+ 
++        def is_force_run(task):
++            return task_delay_config(task).force_run
++
+         def is_special_radar(task):
+-            return deep_get(
+-                self.data, keys=f"{task}.OpsiExplore.SpecialRadar", default=False
+-            )
++            return task_delay_config(task).special_radar
+ 
+         if recon_scan:
+             tasks = SelectedGrids(["OpsiExplore", "OpsiObscure", "OpsiStronghold"])
+diff --git a/module/config/config_updater.py b/module/config/config_updater.py
+index e42ddfef34890418261ee27232ec294a61c76e01..ce77aef47d037116e119e29ca469d0f9655faa89 100644
+--- a/module/config/config_updater.py
++++ b/module/config/config_updater.py
+@@ -1,3 +1,4 @@
++import os
+ import re
+ import typing as t
+ from copy import deepcopy
+@@ -696,6 +697,7 @@ class ConfigUpdater:
+             dict:
+         """
+         new = {}
++        semantic_mode = os.environ.get('ALAS_SEMANTIC_MODE') == '1'
+ 
+         for keys, data in deep_iter(self.args, depth=3):
+             value = deep_get(old, keys=keys, default=data['value'])
+@@ -704,7 +706,8 @@ class ConfigUpdater:
+             if is_template or value is None or value == '' \
+                     or typ in ['lock', 'state'] or (display == 'hide' and typ != 'stored'):
+                 value = data['value']
+-            value = parse_value(value, data=data)
++            if not (semantic_mode and not is_template and keys[1:] == ['Campaign', 'Event']):
++                value = parse_value(value, data=data)
+             deep_set(new, keys=keys, value=value)
+ 
+         # AzurStatsID
+@@ -716,7 +719,9 @@ class ConfigUpdater:
+             deep_set(new, keys='OpsiMeowfficerFarming.Scheduler.Enable', value=True)
+         # Update to latest event
+         server = to_server(deep_get(new, 'Alas.Emulator.PackageName', 'cn'))
+-        if not is_template:
++        # Preserve the user's campaign identity in semantic mode. The native
++        # campaign loader owns task-local capability errors for missing modules.
++        if not is_template and not semantic_mode:
+             for task in EVENTS + RAIDS + COALITIONS:
+                 opts = deep_get(self.args, keys=f'{task}.Campaign.Event.option_{server}', default=[])
+                 if opts and not deep_get(new, keys=f'{task}.Campaign.Event', default='campaign_main') in opts:
+diff --git a/module/notify/notify.py b/module/notify/notify.py
+index 009fbd0bd270b1219414e5c7db032ff41742a68f..2714608ef73ef226e20c3c55a8e5a168136c220d 100644
+--- a/module/notify/notify.py
++++ b/module/notify/notify.py
+@@ -6,6 +6,7 @@ from onepush.exceptions import OnePushException
+ from onepush.providers.custom import Custom
+ from requests import Response
+ 
++from alas_headless import validate_alas_onepush_config
+ from module.logger import logger
+ 
+ onepush.core.log = logger
+@@ -13,9 +14,7 @@ onepush.core.log = logger
+ 
+ def handle_notify(_config: str, **kwargs) -> bool:
+     try:
+-        config = {}
+-        for item in yaml.safe_load_all(_config):
+-            config.update(item)
++        config = validate_alas_onepush_config(_config)
+     except Exception:
+         logger.error("Fail to load onepush config, skip sending")
+         return False

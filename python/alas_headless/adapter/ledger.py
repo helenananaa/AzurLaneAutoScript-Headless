@@ -6,6 +6,7 @@ import hashlib
 import json
 import threading
 from dataclasses import dataclass
+from contextlib import contextmanager
 from types import MappingProxyType
 from typing import Callable, Generic, Mapping, TypeVar
 
@@ -52,7 +53,7 @@ def compatibility_policy_sha256(
 class ActionGrantDispatch(Generic[T]):
     capability: str
     policy_sha256: str
-    remaining_after_dispatch: int
+    remaining_after_dispatch: int | None
     value: T
 
 
@@ -92,6 +93,8 @@ class ActionLedger:
         self._initial = MappingProxyType(dict(grants))
         self._lock = threading.Lock()
         self._closed = False
+        self._native_usage = None
+        self._native_thread = None
         self._report = capability_closure_report(
             profile,
             inventory,
@@ -111,15 +114,57 @@ class ActionLedger:
             raise CapabilityClosureError()
         return self._report
 
-    def remaining(self, capability: str) -> int:
+    @contextmanager
+    def native_task(self):
+        """Account for typed inputs made synchronously by the selected ALAS task.
+
+        Qualification ledgers keep their exact budgets. Native execution never
+        changes those budgets or leaves an authorization behind on the session.
+        """
+        self.require_preflight()
+        usage = {}
         with self._lock:
+            if self._closed or self._native_usage is not None or self.profile.profile_id != "legacy-session":
+                raise ActionLeaseError()
+            self._native_usage = usage
+            self._native_thread = threading.get_ident()
+        try:
+            yield usage
+        finally:
+            with self._lock:
+                self._native_usage = self._native_thread = None
+
+    @property
+    def in_native_task(self) -> bool:
+        return self._native_usage is not None and self._native_thread == threading.get_ident()
+
+    def _native(self, capability):
+        return self.in_native_task and capability in self.inventory.actions
+
+    def remaining(self, capability: str) -> int | None:
+        with self._lock:
+            return None if self._native(capability) else self._remaining.get(capability, 0)
+
+    def checkpoint(self, capability: str) -> int:
+        """Decreases by one per unit, including when there is no initial limit."""
+        with self._lock:
+            if self._native(capability):
+                return -self._native_usage.get(capability, 0)
             return self._remaining.get(capability, 0)
 
-    def allowed(self, capability: str) -> bool:
-        if not self._report.ready or capability not in self.profile.required_grants:
-            return False
+    def used(self, capability: str) -> int:
         with self._lock:
-            return not self._closed and self._remaining.get(capability, 0) > 0
+            if self._native(capability):
+                return self._native_usage.get(capability, 0)
+            return self._initial.get(capability, 0) - self._remaining.get(capability, 0)
+
+    def allowed(self, capability: str) -> bool:
+        with self._lock:
+            if self._closed or not self._report.ready:
+                return False
+            if self._native_usage is not None:
+                return self._native(capability)
+            return capability in self.profile.required_grants and self._remaining.get(capability, 0) > 0
 
     def require_available(self, capability: str, *, units: int = 1) -> None:
         """Classify a no-input budget refusal without reserving a grant.
@@ -135,6 +180,10 @@ class ActionLedger:
         with self._lock:
             if self._closed:
                 raise ActionLeaseError()
+            if self._native_usage is not None:
+                if not self._native(capability):
+                    raise ActionLeaseError()
+                return
             if (capability in self._initial
                     and capability in self.inventory.actions
                     and self._remaining.get(capability, 0) < units):
@@ -154,18 +203,28 @@ class ActionLedger:
         if type(units) is not int or units <= 0:
             raise ValueError('action grant units must be a positive integer')
         self.require_preflight()
-        if capability not in self.profile.required_grants:
-            raise ActionLeaseError()
         with self._lock:
-            if self._closed or self._remaining.get(capability, 0) < units:
+            if self._closed:
                 raise ActionLeaseError()
-            self._remaining[capability] -= units
-            remaining = self._remaining[capability]
+            usage = self._native_usage
+            if usage is not None:
+                if not self._native(capability):
+                    raise ActionLeaseError()
+                usage[capability] = usage.get(capability, 0) + units
+                remaining = None
+            else:
+                if capability not in self.profile.required_grants or self._remaining.get(capability, 0) < units:
+                    raise ActionLeaseError()
+                self._remaining[capability] -= units
+                remaining = self._remaining[capability]
         try:
             value = operation()
         except ActionNotDispatched as marker:
             with self._lock:
-                self._remaining[capability] += units
+                if usage is not None:
+                    usage[capability] -= units
+                else:
+                    self._remaining[capability] += units
             raise marker.cause.with_traceback(marker.cause.__traceback__) from None
         return ActionGrantDispatch(
             capability=capability,

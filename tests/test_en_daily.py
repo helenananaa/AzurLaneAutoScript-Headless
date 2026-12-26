@@ -116,6 +116,10 @@ def test_hard_requires_own_completed_stage_before_entry():
     with pytest.raises(SemanticHardStageUnavailable):
         verify_hard_clear(reader, "12-2")
     reader.click.assert_not_called()
+    flag.path = flag.path.replace("11201", "11204")
+    reader.campaign_stage_state.return_value = NS(button=NS(path=root.replace("11202", "11204")))
+    ui.images = [flag]
+    verify_hard_clear(reader, "12-4")
 
 
 def test_daily_input_requires_same_task_and_verified_pid():

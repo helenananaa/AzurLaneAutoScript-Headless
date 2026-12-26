@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_event_shared_entry_contract import (
     EVENT_COMMANDS,
     EVENT_SHARED_GROUPS,
@@ -12,7 +14,7 @@ from alas_headless.semantic_oracle import SemanticGateClosed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasEventSharedEntryTests(unittest.TestCase):
@@ -67,8 +69,9 @@ class AlasEventSharedEntryTests(unittest.TestCase):
 
     def test_runtime_member_guards_every_entry_before_stateful_boundaries(self):
         member = ROOT.joinpath(
-            "integration/alas/series/0420-event-shared-entry-runtime.patch"
+            "integration/alas/series/activities/events.patch"
         ).read_text(encoding="utf-8")
+        member += (ROOT / "integration/alas/series/sortie/campaign.patch").read_text(encoding="utf-8")
         self.assertIn("module/campaign/run.py", member)
         self.assertIn("module/event/campaign_abcd.py", member)
         self.assertIn("module/event/campaign_sp.py", member)
@@ -82,7 +85,7 @@ class AlasEventSharedEntryTests(unittest.TestCase):
         )
         self.assertLess(
             member.index("validate_alas_event_shared_entry_config", member.index("campaign_sp.py")),
-            member.index("os.path.exists", member.index("campaign_sp.py")),
+            member.index("os.path.isfile", member.index("campaign_sp.py")),
         )
 
     def test_sources_compile(self):

@@ -4,6 +4,8 @@ import json
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import patched_alas_root
+
 from alas_headless.alas_data_key_config_contract import (
     validate_alas_data_key_config,
 )
@@ -12,14 +14,14 @@ from alas_headless.semantic_oracle import SemanticGateClosed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 
 
 class AlasDataKeyConfigTests(unittest.TestCase):
     def test_exact_live_tree_replay_when_available(self):
-        if not LIVE_ALAS.joinpath("module/freebies/data_key.py").is_file():
+        live_alas = patched_alas_root()
+        if not live_alas.joinpath("module/freebies/data_key.py").is_file():
             self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        result = verify_data_key_config(LIVE_ALAS)
+        result = verify_data_key_config(live_alas)
         self.assertTrue(result["passed"])
         self.assertEqual(result["field_count"], 2)
         self.assertEqual(result["accepted_case_count"], 4)
@@ -52,7 +54,7 @@ class AlasDataKeyConfigTests(unittest.TestCase):
 
     def test_patch_gates_original_freebies_entry(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0080-current-task-flow-ports.patch"
+            "integration/alas/series/base/rewards.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(patch.count("validate_alas_data_key_config("), 1)
 

@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_screenshot_error_config_contract import (
     validate_alas_error_screenshot_length,
     validate_alas_screenshot_capture_config,
@@ -11,7 +13,7 @@ from scripts.python.verify_alas_screenshot_error_config import verify_clean_upst
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasScreenshotErrorConfigTests(unittest.TestCase):
@@ -66,7 +68,7 @@ class AlasScreenshotErrorConfigTests(unittest.TestCase):
 
     def test_patch_gates_screenshot_capture_before_semantic_frame_access(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0001-core-ports.patch"
+            "integration/alas/series/runtime/device.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(patch.count("validate_alas_screenshot_capture_config("), 1)
         self.assertEqual(patch.count("validate_alas_error_screenshot_length("), 1)

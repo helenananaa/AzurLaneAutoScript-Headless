@@ -1,0 +1,112 @@
+diff --git a/module/event/campaign_abcd.py b/module/event/campaign_abcd.py
+index 984569b53e35ce091b5b128e5a61ae7dad8e006b..685081943578f0ec275eb45e8ce3573f24af28ba 100644
+--- a/module/event/campaign_abcd.py
++++ b/module/event/campaign_abcd.py
+@@ -8,13 +8,27 @@ from module.logger import logger
+ 
+ class CampaignABCD(EventBase):
+     def run(self, *args, **kwargs):
++        from alas_headless import (
++            validate_alas_event_daily_stage_filter,
++            validate_alas_event_shared_entry_config,
++        )
++        validate_alas_event_shared_entry_config(
++            task=self.config.Scheduler_Command,
++            stage=self.config.Campaign_Name,
++            event=self.config.Campaign_Event,
++            mode=self.config.Campaign_Mode,
++        )
++        stage_filter = validate_alas_event_daily_stage_filter(
++            self.config.EventDaily_StageFilter,
++            task_command=self.config.Scheduler_Command,
++        )
+         event = self.get_capsule_event(self.config.Campaign_Event) or self
+         folder = event.event_folder
+         # Filter map files
+         stages = event.convert_stages([EventStage(stage) for stage in map_files(folder)])
+         logger.attr('Stage', [str(stage) for stage in stages])
+-        logger.attr('StageFilter', self.config.EventDaily_StageFilter)
+-        STAGE_FILTER.load(self.config.EventDaily_StageFilter)
++        logger.attr('StageFilter', stage_filter)
++        STAGE_FILTER.load(stage_filter)
+         event.convert_stages(STAGE_FILTER)
+         stages = [str(stage) for stage in STAGE_FILTER.apply(stages)]
+         logger.attr('Filter sort', ' > '.join(stages))
+@@ -30,7 +44,12 @@ class CampaignABCD(EventBase):
+             logger.info('LastStage outdated, reset')
+             self.config.EventDaily_LastStage = 0
+         else:
+-            last = str(self.config.EventDaily_LastStage).lower()
++            from alas_headless import validate_alas_event_daily_last_stage
++            last = validate_alas_event_daily_last_stage(
++                self.config.EventDaily_LastStage,
++                task_command=self.config.Scheduler_Command,
++            )
++            last = str(last).lower()
+             last = event.convert_stages(last)
+             if last in stages:
+                 stages = stages[stages.index(last) + 1:]
+diff --git a/module/event/campaign_sp.py b/module/event/campaign_sp.py
+index c9025d042886839685e66c12f5d883427dd23cd6..4893cd86eab925e902e304808d2a5c770017a576 100644
+--- a/module/event/campaign_sp.py
++++ b/module/event/campaign_sp.py
+@@ -7,6 +7,13 @@ from module.logger import logger
+ 
+ class CampaignSP(EventBase):
+     def run(self, *args, **kwargs):
++        from alas_headless import validate_alas_event_shared_entry_config
++        validate_alas_event_shared_entry_config(
++            task=self.config.Scheduler_Command,
++            stage=self.config.Campaign_Name,
++            event=self.config.Campaign_Event,
++            mode=self.config.Campaign_Mode,
++        )
+         event = self.get_capsule_event(self.config.Campaign_Event) or self
+         folder = event.event_folder
+         if not os.path.isfile(f'./campaign/{folder}/sp.py'):
+diff --git a/module/eventstory/eventstory_base.py b/module/eventstory/eventstory_base.py
+index 66369a4148312aa18b730afccbd6c4a74a44d0fd..9baa40c7ffd330fb3e9c1d0017ed7e9097631a40 100644
+--- a/module/eventstory/eventstory_base.py
++++ b/module/eventstory/eventstory_base.py
+@@ -1,3 +1,4 @@
++from alas_headless import SemanticGateClosed
+ from module.base.decorator import cached_property
+ from module.base.timer import Timer
+ from module.base.utils import rgb2gray
+@@ -26,7 +27,16 @@ class EventStoryBase(CampaignUI, Combat, LoginHandler):
+             str: 'finish', 'story', 'unknown'
+         """
+         self.ui_ensure(self.story_page)
+-        self.campaign_ensure_mode_20241219('story')
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            oracle = semantic_adapter.open().oracle
++            try:
++                oracle.event_story_page_state()
++            except SemanticGateClosed:
++                semantic_adapter.refresh_frame()
++                oracle.click_event_story_mode()
++        else:
++            self.campaign_ensure_mode_20241219('story')
+ 
+         state = 'unknown'
+         for _ in range(3):
+@@ -234,6 +244,18 @@ class EventStoryBase(CampaignUI, Combat, LoginHandler):
+         Returns:
+             str: 'finish', 'story', 'unknown'
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            completed, total, node_id = (
++                semantic_adapter.open().oracle.event_story_page_state()
++            )
++            if completed >= total:
++                return 'finish'
++            if node_id is not None:
++                semantic_adapter.refresh_frame()
++                semantic_adapter.open().oracle.click_event_story_node(node_id)
++                return 'story'
++
+         if self.match_template_color(STORY_FINISHED, offset=(20, 20)):
+             return 'finish'
+         if self.appear(REWARD_GOT, offset=(50, 30)):

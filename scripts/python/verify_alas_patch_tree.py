@@ -18,11 +18,13 @@ try:
     from .build_alas_patch_series import (
         AlasPatchSeriesError,
         check_generated_patch,
+        check_materialized_blobs,
     )
 except ImportError:  # Direct script execution.
     from build_alas_patch_series import (  # type: ignore[no-redef]
         AlasPatchSeriesError,
         check_generated_patch,
+        check_materialized_blobs,
     )
 
 
@@ -168,16 +170,8 @@ def inspect_patched_upstream(
     *,
     expected_commit: str,
 ) -> None:
-    """Prove that a patched tree owns the canonical final file surface.
-
-    The generated patch is an ordered series whose members can touch the same
-    file more than once.  ``git apply --reverse --check`` evaluates those
-    members in the wrong order for a final tree and eventually reports
-    ``wrong type`` for delete/recreate transitions.  The authoritative series
-    check plus the exact final changed-file surface is stable across those
-    legitimate overlaps; replay verifiers then pin their consumed sources by
-    content hash.
-    """
+    """Verify the final path set and, for the canonical series, every target blob."""
+    _require_authoritative_combined(patch)
     if not upstream.is_dir() or not (upstream / ".git").exists():
         raise AlasPatchVerificationError("patched upstream is not a Git working tree")
     if _git(upstream, "rev-parse", "HEAD").lower() != expected_commit:
@@ -195,7 +189,12 @@ def inspect_patched_upstream(
         actual_paths.append(path)
     if tuple(sorted(actual_paths)) != expected_paths:
         raise AlasPatchVerificationError("patched worktree file surface changed")
-    _git(upstream, "diff", "--check")
+    _git(upstream, "diff", "--check", "HEAD")
+    if patch.resolve() == CANONICAL_PATCH.resolve():
+        try:
+            check_materialized_blobs(upstream, patch)
+        except AlasPatchSeriesError as exc:
+            raise AlasPatchVerificationError(str(exc)) from exc
 
 
 def check_patch_applies(upstream: Path, patch: Path) -> None:
@@ -311,32 +310,19 @@ def execute_patch_verification(
     check_patch_applies(upstream, patch)
     patch_sha256 = _sha256(patch)
     temporary_parent = Path(
-        tempfile.mkdtemp(prefix="alas-patch-verify-", dir=str(upstream.parent))
+        tempfile.mkdtemp(prefix="alas-patch-verify-")
     )
     disposable = temporary_parent / "worktree"
     registered = False
     try:
-        _git(upstream, "worktree", "add", "--detach", str(disposable), expected_commit)
+        # The canonical full-index series reproduces exact LF blobs. Other
+        # callers may supply patches generated using local checkout endings.
+        checkout = ("-c", "core.autocrlf=false") if patch.resolve() == CANONICAL_PATCH.resolve() else ()
+        _git(upstream, *checkout, "worktree", "add", "--detach", str(disposable), expected_commit)
         registered = True
-        _git(disposable, "apply", "--", str(patch.resolve()))
+        _git(disposable, "-c", "core.autocrlf=false", "apply", "--", str(patch.resolve()))
         _compile_patched_files(disposable, changed_files)
-        status = _git(disposable, "status", "--porcelain", "--untracked-files=all")
-        changed_status_paths = []
-        for line in status.splitlines():
-            if len(line) <= 3:
-                raise AlasPatchVerificationError("patched worktree status is malformed")
-            path = line[3:].replace("\\", "/")
-            parts = PurePosixPath(path).parts
-            if "__pycache__" in parts or path.endswith(".pyc"):
-                continue
-            changed_status_paths.append(path)
-        changed_status_paths = tuple(sorted(changed_status_paths))
-        if changed_status_paths != tuple(sorted(changed_files)):
-            raise AlasPatchVerificationError(
-                "patched worktree file surface changed: {0}".format(
-                    ",".join(changed_status_paths)
-                )
-            )
+        inspect_patched_upstream(disposable, patch, expected_commit=expected_commit)
         document = _result_document(
             expected_commit=expected_commit,
             patch_sha256=patch_sha256,

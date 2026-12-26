@@ -1,0 +1,339 @@
+diff --git a/module/raid/daily.py b/module/raid/daily.py
+index 8dda1bdf6c5e1cca3da9449d52b6f5e300971238..d4075f79b3f72b4ed7104a3d1ceccc768b6de5b6 100644
+--- a/module/raid/daily.py
++++ b/module/raid/daily.py
+@@ -1,5 +1,10 @@
+ import re
+ 
++from alas_headless import (
++    validate_alas_raid_daily_stage_filter,
++    validate_alas_reward_config,
++)
++
+ from module.base.filter import Filter
+ from module.logger import logger
+ from module.raid.run import RaidRun
+@@ -25,6 +30,16 @@ class RaidDaily(RaidRun):
+         Args:
+             name (str): Raid name, such as 'raid_20200624'
+         """
++        raid_daily_stage_filter = validate_alas_raid_daily_stage_filter(
++            self.config.RaidDaily_StageFilter
++        )
++        reward_config = validate_alas_reward_config(
++            collect_oil=self.config.Reward_CollectOil,
++            collect_coin=self.config.Reward_CollectCoin,
++            collect_exp=self.config.Reward_CollectExp,
++            collect_mission=self.config.Reward_CollectMission,
++            collect_weekly_mission=self.config.Reward_CollectWeeklyMission,
++        )
+         if self.is_raid_rpg():
+             logger.info('RPG raid has no dailies')
+             self.config.Scheduler_Enable = False
+@@ -32,10 +47,10 @@ class RaidDaily(RaidRun):
+ 
+         name = name if name else self.config.Campaign_Event
+         stages = [RaidStage(name) for name in STAGES]
+-        STAGE_FILTER.load(self.config.RaidDaily_StageFilter)
++        STAGE_FILTER.load(raid_daily_stage_filter)
+         stages = STAGE_FILTER.apply(stages)
+ 
+-        self.ui_ensure(page_raid)
++        self._ensure_raid_page(name)
+ 
+         for stage in stages:
+             mode = stage.name
+@@ -50,15 +65,15 @@ class RaidDaily(RaidRun):
+         # So does not use stage filtering
+         stages = [stage.lower().strip()\
+             for stage in\
+-            self.config.RaidDaily_StageFilter.split('>')]
++            raid_daily_stage_filter.split('>')]
+         if 'ex' in stages:
+             # Collect raid tickets from clearing
+             # any difficulty 5+ and 10+ times
+             self.ui_goto_main()
+             Reward(self.config, self.device).reward_mission(
+-                   daily=self.config.Reward_CollectMission,
++                   daily=reward_config.collect_mission,
+                    weekly=False)
+-            self.ui_ensure(page_raid)
++            self._ensure_raid_page(name)
+ 
+             logger.hr('ex', level=1)
+             super().run(name=name, mode='ex', total=self.get_remain('ex'))
+diff --git a/module/raid/raid.py b/module/raid/raid.py
+index 00183dbf5b7b56aabaa91a10038703b3bd9e7847..c0785309839a846729e187fd198e0db8325f5c94 100644
+--- a/module/raid/raid.py
++++ b/module/raid/raid.py
+@@ -1,3 +1,5 @@
++from alas_headless import validate_alas_raid_use_ticket
++
+ import cv2
+ import numpy as np
+ 
+@@ -322,8 +324,9 @@ class Raid(MapOperation, RaidCombat, CampaignEvent):
+         Returns:
+             bool: If clicked.
+         """
++        use_ticket = validate_alas_raid_use_ticket(self.config.Raid_UseTicket)
+         if self.appear(TICKET_USE_CONFIRM, offset=(30, 30), interval=1):
+-            if self.config.Raid_UseTicket:
++            if use_ticket:
+                 self.device.click(TICKET_USE_CONFIRM)
+             else:
+                 self.device.click(TICKET_USE_CANCEL)
+@@ -342,13 +345,142 @@ class Raid(MapOperation, RaidCombat, CampaignEvent):
+             in: page_raid
+             out: BATTLE_PREPARATION
+         """
+-        entrance = raid_entrance(raid=raid, mode=mode)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        semantic_current_raid = bool(
++            semantic_adapter is not None and semantic_adapter.supports_raid_layout(raid)
++        )
++        semantic_use_ticket = (
++            validate_alas_raid_use_ticket(self.config.Raid_UseTicket)
++            if semantic_current_raid else False
++        )
++        entrance = (
++            None if semantic_current_raid
++            else raid_entrance(raid=raid, mode=mode)
++        )
++        transition_timeout = Timer(30, count=60).start()
++        semantic_phase = 'raid-page'
++        semantic_notice_acknowledged = False
++        semantic_notice_reentry_used = False
+         while 1:
+             if skip_first_screenshot:
+                 skip_first_screenshot = False
+             else:
+                 self.device.screenshot()
+ 
++            if semantic_current_raid:
++                if semantic_phase == 'battle-loading':
++                    if semantic_adapter.combat_is_loading():
++                        break
++                elif semantic_phase == 'raid-page':
++                    if semantic_adapter.raid_page_visible(event=raid):
++                        # Keep the original ALAS stop decision immediately
++                        # before selecting a difficulty.
++                        if self.triggered_stop_condition(pt_check=True):
++                            self.config.task_stop()
++                        semantic_adapter.click_raid_stage(
++                            event=raid, mode=mode
++                        )
++                        semantic_phase = 'fleet-selection'
++                        transition_timeout.reset()
++                        continue
++                elif semantic_phase in ('fleet-selection', 'fleet-recommend'):
++                    if semantic_adapter.raid_fleet_selection_visible(event=raid):
++                        if not semantic_adapter.raid_fleet_ready(event=raid):
++                            if semantic_phase == 'fleet-selection':
++                                semantic_adapter.click_raid_fleet_recommend(
++                                    event=raid
++                                )
++                                semantic_phase = 'fleet-recommend'
++                                transition_timeout.reset()
++                                continue
++                        else:
++                            semantic_adapter.click_raid_fleet_start(event=raid)
++                            semantic_phase = 'precombat'
++                            transition_timeout.reset()
++                            continue
++                elif semantic_phase == 'multiple-sortie':
++                    if semantic_adapter.raid_multiple_sortie_visible(event=raid):
++                        multiple_state = semantic_adapter.raid_multiple_sortie_state(
++                            event=raid
++                        )
++                        if multiple_state.ticket_owned > 0:
++                            semantic_adapter.click_raid_multiple_sortie_back(
++                                event=raid
++                            )
++                            raise ScriptError(
++                                'Current Raid positive ticket selection is not '
++                                'semantically mapped; panel close was dispatched; '
++                                're-enter with Raid.UseTicket=false'
++                            )
++                        if not (
++                            multiple_state.sortie_count == 1
++                            and multiple_state.ticket_selected == 0
++                            and multiple_state.zero_ticket_disabled
++                        ):
++                            raise ScriptError(
++                                'Current Raid zero-ticket multiple-sortie state '
++                                'is inconsistent'
++                            )
++                        semantic_adapter.click_raid_multiple_sortie_back(event=raid)
++                        semantic_phase = 'multiple-sortie-closed'
++                        transition_timeout.reset()
++                        continue
++                elif semantic_phase in (
++                    'precombat',
++                    'precombat-notice-dismissed',
++                    'multiple-sortie-closed',
++                ):
++                    notice_visible = semantic_adapter.raid_precombat_notice_visible(
++                        event=raid
++                    )
++                    if notice_visible:
++                        if semantic_phase == 'precombat':
++                            if semantic_notice_acknowledged:
++                                raise ScriptError('Current Raid notice reappeared')
++                            semantic_adapter.click_raid_precombat_notice(event=raid)
++                            semantic_notice_acknowledged = True
++                            semantic_phase = 'precombat-notice-dismissed'
++                            transition_timeout.reset()
++                            continue
++                    elif semantic_adapter.raid_precombat_visible(event=raid):
++                        if (
++                            semantic_use_ticket
++                            and semantic_phase != 'multiple-sortie-closed'
++                        ):
++                            if not semantic_adapter.raid_precombat_multiple_visible(
++                                event=raid
++                            ):
++                                raise ScriptError(
++                                    'Current Raid multiple-sortie entry is unavailable'
++                                )
++                            semantic_adapter.click_raid_precombat_multiple(event=raid)
++                            semantic_phase = 'multiple-sortie'
++                        else:
++                            semantic_adapter.click_raid_precombat_start(event=raid)
++                            semantic_phase = 'battle-loading'
++                        transition_timeout.reset()
++                        continue
++                    elif (
++                        semantic_phase == 'precombat-notice-dismissed'
++                        and semantic_adapter.raid_page_visible(event=raid)
++                    ):
++                        if semantic_notice_reentry_used:
++                            raise ScriptError('Current Raid notice re-entry repeated')
++                        semantic_notice_reentry_used = True
++                        semantic_phase = 'raid-page'
++                        transition_timeout.reset()
++                        continue
++
++                # Every semantic input above is single-dispatch.  A stalled
++                # transition is diagnosed without clicking the same control
++                # again; re-entry starts from the exact Raid page.
++                if transition_timeout.reached():
++                    raise ScriptError(
++                        'Current Raid semantic entry did not reach battle '
++                        'loading; return to the exact Raid page and retry'
++                    )
++                continue
++
+             if self.appear(entrance, offset=(10, 10), interval=5):
+                 # Items appear from right
+                 # Check PT when entrance appear
+diff --git a/module/raid/run.py b/module/raid/run.py
+index d9a26050b32c05fd6602bf84fb8d95fd03032a7a..66bb0845ea9d103ff369da19e432cde24dda67fa 100644
+--- a/module/raid/run.py
++++ b/module/raid/run.py
+@@ -1,10 +1,12 @@
++from alas_headless import validate_alas_raid_mode, validate_alas_raid_use_ticket
++
+ from module.base.timer import Timer
+ from module.campaign.campaign_event import CampaignEvent
+ from module.exception import ScriptEnd, ScriptError
+ from module.logger import logger
+ from module.raid.assets import RAID_REWARDS
+ from module.raid.raid import Raid, raid_ocr
+-from module.ui.page import page_campaign_menu, page_raid, page_rpg_stage
++from module.ui.page import page_campaign_menu, page_main, page_raid, page_rpg_stage
+ 
+ 
+ class RaidRun(Raid, CampaignEvent):
+@@ -25,6 +27,17 @@ class RaidRun(Raid, CampaignEvent):
+ 
+         return super().triggered_stop_condition(oil_check=oil_check, pt_check=pt_check, coin_check=coin_check)
+ 
++    def _ensure_raid_page(self, name):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if (
++            semantic_adapter is not None
++            and self.device.semantic_adapter.supports_raid_layout(name)
++        ):
++            if not semantic_adapter.raid_page_visible(event=name):
++                self.ui_ensure(page_main)
++                semantic_adapter.enter_raid_page(event=name)
++        self.ui_ensure(page_raid)
++
+     def get_remain(self, mode, skip_first_screenshot=True):
+         """
+         Args:
+@@ -34,6 +47,7 @@ class RaidRun(Raid, CampaignEvent):
+         Returns:
+             int:
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+         confirm_timer = Timer(0.3, count=0)
+         prev = 30
+         while 1:
+@@ -42,15 +56,20 @@ class RaidRun(Raid, CampaignEvent):
+             else:
+                 self.device.screenshot()
+ 
+-            ocr = raid_ocr(raid=self.config.Campaign_Event, mode=mode)
+-            result = ocr.ocr(self.device.image)
+-            if mode == 'ex':
+-                remain = result
++            if semantic_adapter is not None:
++                remain = semantic_adapter.raid_remain(
++                    event=self.config.Campaign_Event, mode=mode
++                )
+             else:
+-                remain, _, _ = result
++                ocr = raid_ocr(raid=self.config.Campaign_Event, mode=mode)
++                result = ocr.ocr(self.device.image)
++                if mode == 'ex':
++                    remain = result
++                else:
++                    remain, _, _ = result
+             logger.attr(f'{mode.capitalize()} Remain', remain)
+ 
+-            if self.appear_then_click(RAID_REWARDS, offset=(30, 30), interval=3):
++            if semantic_adapter is None and self.appear_then_click(RAID_REWARDS, offset=(30, 30), interval=3):
+                 confirm_timer.reset()
+                 continue
+ 
+@@ -72,11 +91,15 @@ class RaidRun(Raid, CampaignEvent):
+             mode (str): Raid mode, such as 'hard', 'normal', 'easy'
+             total (int): Total run count
+         """
++        mode = validate_alas_raid_mode(mode if mode else self.config.Raid_Mode)
++        validate_alas_raid_use_ticket(self.config.Raid_UseTicket)
+         name = name if name else self.config.Campaign_Event
+-        mode = mode if mode else self.config.Raid_Mode
+         if not name or not mode:
+             raise ScriptError(f'RaidRun arguments unfilled. name={name}, mode={mode}')
+-
++        semantic_current_raid = bool(
++            getattr(self.device, 'semantic_adapter', None) is not None
++            and self.device.semantic_adapter.supports_raid_layout(name)
++        )
+         self.run_count = 0
+         self.run_limit = self.config.StopCondition_RunCount
+         while 1:
+@@ -95,7 +118,10 @@ class RaidRun(Raid, CampaignEvent):
+ 
+             # UI switches
+             if not self._raid_has_oil_icon:
+-                self.ui_ensure(page_campaign_menu)
++                if semantic_current_raid:
++                    self.ui_ensure(page_main)
++                else:
++                    self.ui_ensure(page_campaign_menu)
+                 if self.triggered_stop_condition(oil_check=True, coin_check=True):
+                     break
+ 
+@@ -103,7 +129,7 @@ class RaidRun(Raid, CampaignEvent):
+             self.device.stuck_record_clear()
+             self.device.click_record_clear()
+             if not self.is_raid_rpg():
+-                self.ui_ensure(page_raid)
++                self._ensure_raid_page(name)
+             else:
+                 self.ui_ensure(page_rpg_stage)
+                 self.raid_rpg_swipe()

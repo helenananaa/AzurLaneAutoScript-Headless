@@ -24,10 +24,15 @@ class SessionOpsiExchanges:
         adapter._package_gate()
         return adapter._require_frame_observation_oracle()
 
-    def operation_siren_survey_available(self):
+    def _survey_selected(self):
         limits = getattr(self, "opsi_limits", None)
-        if (not limits or current_semantic_task() != "opsi_daily"
-                or not limits.accepts("opsi_daily", "LoggerAbyssal", 50, "SpecialExchangeTicket")
+        if limits is None:
+            return (self.action_ledger.allowed("shop.purchase")
+                    and self.action_ledger.remaining("shop.purchase") is None)
+        return limits.accepts("opsi_daily", "LoggerAbyssal", 50, "SpecialExchangeTicket")
+
+    def operation_siren_survey_available(self):
+        if (current_semantic_task() != "opsi_daily" or not self._survey_selected()
                 or not self.action_ledger.allowed("shop.purchase")):
             return False
         record = self._opsi_selected_record("opsi_daily")
@@ -61,7 +66,7 @@ class SessionOpsiExchanges:
         attempts = record.get("opsi_purchases", ())
         if (len(attempts) != 1 or attempts[0].get("offer_generation") != offer.generation
                 or attempts[0].get("before") != asdict(before) or attempts[0].get("submitted")
-                or not self.opsi_limits.accepts("opsi_daily", "LoggerAbyssal", 50, "SpecialExchangeTicket")):
+                or not self._survey_selected()):
             raise AlasSemanticActionDeferred("survey offer changed or already submitted")
         adapter = self.open()
         adapter._package_gate()

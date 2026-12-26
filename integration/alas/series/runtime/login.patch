@@ -1,0 +1,123 @@
+diff --git a/module/handler/login.py b/module/handler/login.py
+index f8f342c42f231dfff510e7405f6b887159506175..9fc2a76b69f461700bd988993312a8fc5631b481 100644
+--- a/module/handler/login.py
++++ b/module/handler/login.py
+@@ -16,6 +16,7 @@ from module.ui.assets import *
+ from module.ui.page import page_campaign_menu
+ from module.ui.ui import UI
+ from module.ui_white.assets import RERUN_SELECT_CHECK
++from module.exception import GamePageUnknownError
+ 
+ 
+ class LoginHandler(UI):
+@@ -47,20 +48,50 @@ class LoginHandler(UI):
+ 
+             self.device.screenshot()
+ 
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if semantic_adapter is not None and semantic_adapter.server_maintenance_visible():
++                logger.warning('Game server is under maintenance')
++                raise GamePageUnknownError
++            if semantic_adapter is not None and semantic_adapter.login_update_in_progress():
++                self.device.stuck_record_clear()
++                continue
++            if semantic_adapter is not None and semantic_adapter.restart_game_after_update():
++                logger.info('Completed game update requires a cold restart')
++                self.device.stuck_record_clear()
++                self.device.click_record_clear()
++                login_success = False
++                confirm_timer.reset()
++                orientation_timer.reset()
++                continue
++
+             # End
+             if self.is_in_main():
+                 if confirm_timer.reached():
+                     logger.info('Login to main confirm')
+                     break
++                if semantic_adapter is not None:
++                    continue
+             else:
+                 confirm_timer.reset()
+ 
+             # Login
+             if self.match_template_color(LOGIN_CHECK, offset=(30, 30), interval=5):
+-                self.device.click(LOGIN_CHECK)
++                if semantic_adapter is not None:
++                    from alas_headless.oracle.errors import SemanticTargetNotActionable
++                    try:
++                        self.device.click(LOGIN_CHECK)
++                    except SemanticTargetNotActionable as exc:
++                        if exc.semantic_id != 'login/enter':
++                            raise
++                        logger.info('Login entry raycast is settling; wait for next screenshot')
++                        continue
++                else:
++                    self.device.click(LOGIN_CHECK)
+                 if not login_success:
+                     logger.info('Login success')
+                     login_success = True
++                if semantic_adapter is not None:
++                    continue
+             if self.appear(ANDROID_NO_RESPOND, offset=(30, 30), interval=5):
+                 logger.warning('Emulator no respond')
+                 self.device.click_record_add(ANDROID_NO_RESPOND)
+@@ -80,7 +111,8 @@ class LoginHandler(UI):
+                 continue
+             if self.appear_then_click(LOGIN_GAME_UPDATE, offset=(30, 30), interval=5):
+                 continue
+-            if server.server == 'cn' and not login_success:
++            if (server.server == 'cn' and not login_success
++                    and semantic_adapter is None):
+                 if self.handle_cn_user_agreement():
+                     continue
+             # Player return
+@@ -97,6 +129,8 @@ class LoginHandler(UI):
+                 continue
+             # Popups appear at page_main
+             if self.ui_page_main_popups():
++                if semantic_adapter is not None:
++                    continue
+                 return True
+             # Always goto page_main
+             if self.appear_then_click(GOTO_MAIN, offset=(30, 30), interval=5):
+@@ -146,12 +180,19 @@ class LoginHandler(UI):
+             GameTooManyClickError:
+             GameNotRunningError:
+         """
+-        logger.info('handle_app_login')
+-        self.device.screenshot_interval_set(1.0)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.begin_login()
+         try:
+-            self._handle_app_login()
++            logger.info('handle_app_login')
++            self.device.screenshot_interval_set(1.0)
++            try:
++                self._handle_app_login()
++            finally:
++                self.device.screenshot_interval_set()
+         finally:
+-            self.device.screenshot_interval_set()
++            if semantic_adapter is not None:
++                semantic_adapter.end_login()
+ 
+     def app_stop(self):
+         logger.hr('App stop')
+@@ -165,8 +206,13 @@ class LoginHandler(UI):
+ 
+     def app_restart(self):
+         logger.hr('App restart')
+-        self.device.app_stop()
+-        self.device.app_start()
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.restart_game_for_manager()
++            logger.info('Semantic cold restart submitted with -force-gfx-st')
++        else:
++            self.device.app_stop()
++            self.device.app_start()
+         self.handle_app_login()
+         # self.ensure_no_unfinished_campaign()
+         self.config.task_delay(server_update=True)

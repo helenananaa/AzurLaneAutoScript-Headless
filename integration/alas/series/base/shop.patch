@@ -1,0 +1,581 @@
+diff --git a/module/shop/base.py b/module/shop/base.py
+index 197fe48b247918223bf266d4a541854076cd1217..f8ee564d9cd4113e711bbf861d3e04bc9697ad9e 100644
+--- a/module/shop/base.py
++++ b/module/shop/base.py
+@@ -250,6 +250,39 @@ class ShopBase(UI):
+             logger.warning('Expected type \'ShopItemGrid\' but was None')
+             return []
+ 
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            records = semantic_adapter.general_shop_items()
++            items = []
++            for record in records:
++                if record.remaining is not None and record.remaining <= 0:
++                    continue
++                button = shop_items.grids.buttons[record.index]
++                item = shop_items.item_class.__new__(shop_items.item_class)
++                item.image_raw = None
++                item.image = None
++                item._button = button
++                item.is_valid = True
++                item.name = record.canonical_name
++                item.amount = record.amount
++                item.cost = record.cost
++                item.price = record.price
++                item.tag = None
++                item.semantic_shop_index = record.index
++                item.group, item.sub_genre, item.tier = None, None, None
++                result = re.search(FILTER_REGEX, item.name)
++                if result:
++                    item.group, item.sub_genre, item.tier = [
++                        value.lower() if value is not None else None
++                        for value in result.groups()
++                    ]
++                items.append(item)
++            grids = shop_items.grids
++            min_row = grids[0, 0].area[1]
++            logger.info(f'Shop row 1: {[str(item) for item in items if item.button[1] == min_row]}')
++            logger.info(f'Shop row 2: {[str(item) for item in items if item.button[1] != min_row]}')
++            return items
++
+         # Loop on predict to ensure items
+         # have loaded and can accurately
+         # be read
+diff --git a/module/shop/clerk.py b/module/shop/clerk.py
+index dd7719db7eb779af6dd6365ef7d82cb3155b0f4c..f2ff8447b371dfb6759628b46b308966967ff5aa 100644
+--- a/module/shop/clerk.py
++++ b/module/shop/clerk.py
+@@ -342,6 +342,18 @@ class ShopClerk(ShopBase, Retirement):
+                 logger.info('Shop buy finished')
+                 return True
+             else:
++                semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++                if semantic_adapter is not None:
++                    receipt = semantic_adapter.purchase_shop_item_once(
++                        item.semantic_shop_index,
++                        item.name,
++                        item.cost,
++                        item.price,
++                    )
++                    logger.info(
++                        f'Semantic shop purchase qualified: {receipt.semantic_id}'
++                    )
++                    return True
+                 self.shop_buy_execute(item)
+                 continue
+ 
+diff --git a/module/shop/shop_core.py b/module/shop/shop_core.py
+index cebf31f331d4a26174cb336b952920910e160120..1720ca4c9f0b61bb50b7fe3e707afa8a11f3f056 100644
+--- a/module/shop/shop_core.py
++++ b/module/shop/shop_core.py
+@@ -1,7 +1,7 @@
+ from module.base.decorator import cached_property
+ from module.logger import logger
+ from module.shop.assets import *
+-from module.shop.base import ShopItemGrid, ShopItemGrid_250814
++from module.shop.base import FILTER, ShopItemGrid, ShopItemGrid_250814
+ from module.shop.clerk import ShopClerk
+ from module.shop.shop_status import ShopStatus
+ 
+@@ -15,7 +15,12 @@ class CoreShop_250814(ShopClerk, ShopStatus):
+         Returns:
+             str:
+         """
+-        return self.config.CoreShop_Filter.strip()
++        from alas_headless import validate_alas_core_shop_filter
++
++        return validate_alas_core_shop_filter(
++            filter_=FILTER,
++            value=self.config.CoreShop_Filter,
++        ).strip()
+ 
+     # New UI in 2025-08-14
+     @cached_property
+diff --git a/module/shop/shop_general.py b/module/shop/shop_general.py
+index 48dff114b8cf4db39b7f97fa51867ece9e0c8c82..fe245758c051319c397c2e0a8401c659cb9fbe33 100644
+--- a/module/shop/shop_general.py
++++ b/module/shop/shop_general.py
+@@ -1,6 +1,6 @@
+ from module.base.decorator import cached_property
+ from module.logger import logger
+-from module.shop.base import ShopItemGrid, ShopItemGrid_250814
++from module.shop.base import FILTER, ShopItemGrid, ShopItemGrid_250814
+ from module.shop.clerk import ShopClerk
+ from module.shop.shop_status import ShopStatus
+ from module.shop.ui import ShopUI
+@@ -16,7 +16,12 @@ class GeneralShop_250814(ShopClerk, ShopUI, ShopStatus):
+         Returns:
+             str:
+         """
+-        return self.config.GeneralShop_Filter.strip()
++        from alas_headless import validate_alas_general_shop_filter
++
++        return validate_alas_general_shop_filter(
++            filter_=FILTER,
++            value=self.config.GeneralShop_Filter,
++        ).strip()
+ 
+     # New UI in 2025-08-14
+     @cached_property
+@@ -98,12 +103,17 @@ class GeneralShop_250814(ShopClerk, ShopUI, ShopStatus):
+         Returns:
+             bool: whether item can be bought
+         """
++        from alas_headless import validate_alas_general_shop_use_gems
++
++        use_gems = validate_alas_general_shop_use_gems(
++            use_gems=self.config.GeneralShop_UseGems,
++        )
+         if item.cost == 'Coins':
+             if item.price > self._currency:
+                 return False
+             return True
+ 
+-        if self.config.GeneralShop_UseGems:
++        if use_gems:
+             if item.cost == 'Gems':
+                 if item.price > self.gems:
+                     return False
+@@ -121,11 +131,17 @@ class GeneralShop_250814(ShopClerk, ShopUI, ShopStatus):
+         Returns:
+             bool: whether item is custom
+         """
+-        if self.config.GeneralShop_ConsumeCoins and self._currency >= 550000:
++        from alas_headless import validate_alas_general_shop_custom_items_config
++
++        custom_items_config = validate_alas_general_shop_custom_items_config(
++            consume_coins=self.config.GeneralShop_ConsumeCoins,
++            buy_skin_box=self.config.GeneralShop_BuySkinBox,
++        )
++        if custom_items_config.consume_coins and self._currency >= 550000:
+             if item.cost == 'Coins':
+                 return True
+ 
+-        if self.config.GeneralShop_BuySkinBox:
++        if custom_items_config.buy_skin_box:
+             if (not item.is_known_item()) and item.amount == 1 and item.cost == 'Coins' and item.price == 7000:
+                 # check a custom item that cannot be template matched as color
+                 # and design constantly changes i.e. equip skin box
+@@ -139,6 +155,11 @@ class GeneralShop_250814(ShopClerk, ShopUI, ShopStatus):
+         """
+         Run General Shop
+         """
++        from alas_headless import validate_alas_general_shop_refresh
++
++        refresh = validate_alas_general_shop_refresh(
++            refresh=self.config.GeneralShop_Refresh,
++        )
+         # Base case; exit run if filter empty
+         if not self.shop_filter:
+             return
+@@ -149,7 +170,6 @@ class GeneralShop_250814(ShopClerk, ShopUI, ShopStatus):
+ 
+         # Execute buy operations
+         # Refresh if enabled and available
+-        refresh = self.config.GeneralShop_Refresh
+         for _ in range(2):
+             success = self.shop_buy()
+             if not success:
+diff --git a/module/shop/shop_guild.py b/module/shop/shop_guild.py
+index 12e289f118c5baf2775f026fd9af9baf519c028e..b321dfb283246f92b7a3c0642ac68542d6087d7b 100644
+--- a/module/shop/shop_guild.py
++++ b/module/shop/shop_guild.py
+@@ -1,7 +1,7 @@
+ from module.base.decorator import cached_property
+ from module.logger import logger
+ from module.shop.assets import *
+-from module.shop.base import ShopItemGrid, ShopItemGrid_250814
++from module.shop.base import FILTER, ShopItemGrid, ShopItemGrid_250814
+ from module.shop.clerk import ShopClerk
+ from module.shop.shop_status import ShopStatus
+ from module.shop.ui import ShopUI
+@@ -16,7 +16,12 @@ class GuildShop_250814(ShopClerk, ShopUI, ShopStatus):
+         Returns:
+             str:
+         """
+-        return self.config.GuildShop_Filter.strip()
++        from alas_headless import validate_alas_guild_shop_filter
++
++        return validate_alas_guild_shop_filter(
++            filter_=FILTER,
++            value=self.config.GuildShop_Filter,
++        ).strip()
+ 
+     # New UI in 2025-08-14
+     @cached_property
+@@ -91,6 +96,28 @@ class GuildShop_250814(ShopClerk, ShopUI, ShopStatus):
+         """
+         Run Guild Shop
+         """
++        from alas_headless import (
++            validate_alas_guild_shop_refresh,
++            validate_alas_guild_shop_secondary_choices,
++        )
++
++        refresh = validate_alas_guild_shop_refresh(
++            refresh=self.config.GuildShop_Refresh,
++        )
++        validate_alas_guild_shop_secondary_choices(
++            box_t3=self.config.GuildShop_BOX_T3,
++            box_t4=self.config.GuildShop_BOX_T4,
++            book_t2=self.config.GuildShop_BOOK_T2,
++            book_t3=self.config.GuildShop_BOOK_T3,
++            retrofit_t2=self.config.GuildShop_RETROFIT_T2,
++            retrofit_t3=self.config.GuildShop_RETROFIT_T3,
++            plate_t2=self.config.GuildShop_PLATE_T2,
++            plate_t3=self.config.GuildShop_PLATE_T3,
++            plate_t4=self.config.GuildShop_PLATE_T4,
++            pr1=self.config.GuildShop_PR1,
++            pr2=self.config.GuildShop_PR2,
++            pr3=self.config.GuildShop_PR3,
++        )
+         # Base case; exit run if filter empty
+         if not self.shop_filter:
+             return
+@@ -101,7 +128,6 @@ class GuildShop_250814(ShopClerk, ShopUI, ShopStatus):
+ 
+         # Execute buy operations
+         # Refresh if enabled and available
+-        refresh = self.config.GuildShop_Refresh
+         for _ in range(2):
+             success = self.shop_buy()
+             if not success:
+diff --git a/module/shop/shop_medal.py b/module/shop/shop_medal.py
+index 0e8c030a072dcf43e5ee24b9caf610321d2f0d29..baa3f2019cc80078f6f495bff84bf2d65babd473 100644
+--- a/module/shop/shop_medal.py
++++ b/module/shop/shop_medal.py
+@@ -11,7 +11,7 @@ from module.logger import logger
+ from module.map_detection.utils import Points
+ from module.ocr.ocr import Digit, DigitYuv, Ocr
+ from module.shop.assets import *
+-from module.shop.base import ShopItemGrid_250814
++from module.shop.base import FILTER, ShopItemGrid_250814
+ from module.shop.clerk import ShopClerk
+ from module.shop.shop_status import ShopStatus
+ from module.ui.scroll import Scroll
+@@ -76,7 +76,12 @@ class MedalShop2_250814(ShopClerk, ShopStatus):
+         Returns:
+             str:
+         """
+-        return self.config.MedalShop2_Filter.strip()
++        from alas_headless import validate_alas_medal_shop_filter
++
++        return validate_alas_medal_shop_filter(
++            filter_=FILTER,
++            value=self.config.MedalShop2_Filter,
++        ).strip()
+ 
+     # New UI in 2025-08-14
+     def _get_medals(self):
+@@ -114,6 +119,10 @@ class MedalShop2_250814(ShopClerk, ShopStatus):
+ 
+     @cached_property
+     def shop_grid(self):
++        if getattr(self.device, 'semantic_adapter', None) is not None:
++            return ButtonGrid(
++                origin=(265, 238), delta=(169, 223),
++                button_shape=(64, 64), grid_shape=(5, 2), name='SHOP_GRID')
+         return self.shop_medal_grid()
+ 
+     def shop_medal_grid(self):
+@@ -253,6 +262,16 @@ class MedalShop2_250814(ShopClerk, ShopStatus):
+         """
+         Run Medal Shop
+         """
++        from alas_headless import validate_alas_medal_shop_secondary_choices
++
++        validate_alas_medal_shop_secondary_choices(
++            retrofit_t1=self.config.MedalShop2_RETROFIT_T1,
++            retrofit_t2=self.config.MedalShop2_RETROFIT_T2,
++            retrofit_t3=self.config.MedalShop2_RETROFIT_T3,
++            plate_t1=self.config.MedalShop2_PLATE_T1,
++            plate_t2=self.config.MedalShop2_PLATE_T2,
++            plate_t3=self.config.MedalShop2_PLATE_T3,
++        )
+         # Base case; exit run if filter empty
+         import time
+         if not self.shop_filter:
+@@ -261,6 +280,12 @@ class MedalShop2_250814(ShopClerk, ShopStatus):
+         # When called, expected to be in
+         # correct Medal Shop interface
+         logger.hr('Medal Shop', level=1)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            # The typed shop-card feed already describes the visible two rows
++            # exactly.  Do not re-read a pixel scrollbar in semantic mode.
++            self.shop_buy()
++            return
+         # Execute buy operations
+         MEDAL_SHOP_SCROLL_250814.set_top(main=self)
+         time.sleep(0.5)
+diff --git a/module/shop/shop_merit.py b/module/shop/shop_merit.py
+index f5fd30af5455dd7b4a42060f5295d3fe135f8f89..60cbd3b3a0bc108b0e2f73e1ac8dae22a35d1e29 100644
+--- a/module/shop/shop_merit.py
++++ b/module/shop/shop_merit.py
+@@ -3,7 +3,7 @@ import cv2
+ from module.base.decorator import cached_property
+ from module.base.utils import color_similar
+ from module.logger import logger
+-from module.shop.base import ShopItemGrid_250814 as BaseShopItemGrid_250814
++from module.shop.base import FILTER, ShopItemGrid_250814 as BaseShopItemGrid_250814
+ from module.shop.clerk import ShopClerk
+ from module.shop.shop_status import ShopStatus
+ from module.shop.ui import ShopUI
+@@ -35,7 +35,12 @@ class MeritShop_250814(ShopClerk, ShopUI, ShopStatus):
+         Returns:
+             str:
+         """
+-        return self.config.MeritShop_Filter.strip()
++        from alas_headless import validate_alas_merit_shop_filter
++
++        return validate_alas_merit_shop_filter(
++            filter_=FILTER,
++            value=self.config.MeritShop_Filter,
++        ).strip()
+ 
+     # New UI in 2025-08-14
+     @cached_property
+@@ -86,6 +91,11 @@ class MeritShop_250814(ShopClerk, ShopUI, ShopStatus):
+     def shop_check_custom_item(self, item):
+         if not self.config.MeritShop_BuyUnobtainedShip:
+             return False
++        if hasattr(item, 'semantic_shop_index') and type(getattr(item, 'is_unobtained_ship', None)) is not bool:
++            from alas_headless import SemanticGateClosed
++            raise SemanticGateClosed(
++                'MeritShop.BuyUnobtainedShip requires a verified ship ownership tag; '
++                'disable this option or update the semantic observer')
+         if not getattr(item, 'is_unobtained_ship', False):
+             return False
+         if item.cost != 'Merit' or item.price > self._currency:
+@@ -98,6 +108,11 @@ class MeritShop_250814(ShopClerk, ShopUI, ShopStatus):
+         """
+         Run Merit Shop
+         """
++        from alas_headless import validate_alas_merit_shop_refresh
++
++        refresh = validate_alas_merit_shop_refresh(
++            refresh=self.config.MeritShop_Refresh,
++        )
+         # Base case; exit run if filter and custom-item purchase are both disabled
+         if not self.shop_filter and not self.config.MeritShop_BuyUnobtainedShip:
+             return
+@@ -108,7 +123,6 @@ class MeritShop_250814(ShopClerk, ShopUI, ShopStatus):
+ 
+         # Execute buy operations
+         # Refresh if enabled and available
+-        refresh = self.config.MeritShop_Refresh
+         for _ in range(2):
+             success = self.shop_buy()
+             if not success:
+diff --git a/module/shop/shop_voucher.py b/module/shop/shop_voucher.py
+index ca149f03cb3105ad2e2105eebe751255fc1697f7..04c4296b099689786a38a90dc03a3749cdfe808c 100644
+--- a/module/shop/shop_voucher.py
++++ b/module/shop/shop_voucher.py
+@@ -1,4 +1,4 @@
+-from module.base.button import ButtonGrid
++from module.base.button import Button, ButtonGrid
+ from module.base.decorator import cached_property, del_cached_property
+ from module.base.timer import Timer
+ from module.config.redirect_utils.shop_filter import voucher_redirect
+@@ -7,7 +7,8 @@ from module.logger import logger
+ from module.map_detection.utils import Points
+ from module.ocr.ocr import DigitYuv
+ from module.shop.assets import *
+-from module.shop.base import ShopItemGrid
++from alas_headless import validate_alas_opsi_voucher_filter
++from module.shop.base import FILTER, FILTER_REGEX, ShopItemGrid
+ from module.shop.clerk import ShopClerk
+ from module.shop.shop_status import ShopStatus
+ from module.ui.assets import BACK_ARROW
+@@ -19,13 +20,50 @@ TEMPLATE_VOUCHER_ICON = Template('./assets/shop/cost/Voucher.png')
+ 
+ 
+ class VoucherShop(ShopClerk, ShopStatus):
++    def _semantic_voucher_records(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is None:
++            return None
++        return semantic_adapter.operation_siren_voucher_items()
++
++    def _semantic_voucher_item_to_buy(self, records, balance):
++        """Apply the original ordered filter to typed, voucher-cost records."""
++
++        FILTER.load(self.shop_filter)
++        parsed = []
++        for record in records:
++            match = FILTER_REGEX.fullmatch(record.canonical_name)
++            if match is None:
++                continue
++            parsed.append((record, tuple(
++                value.lower() if value is not None else None
++                for value in match.groups()
++            )))
++        for wanted in FILTER.filter:
++            for record, actual in parsed:
++                if any(
++                    value is not None and value != candidate
++                    for value, candidate in zip(wanted, actual)
++                ):
++                    continue
++                if (
++                    record.currency == 'Voucher'
++                    and not record.sold_out
++                    and record.remaining > 0
++                    and record.price <= balance
++                ):
++                    return record
++        return None
++
+     @cached_property
+     def shop_filter(self):
+         """
+         Returns:
+             str:
+         """
+-        return voucher_redirect(self.config.OpsiVoucher_Filter.strip())
++        value = self.config.OpsiVoucher_Filter
++        redirected = voucher_redirect(value.strip()) if isinstance(value, str) else value
++        return validate_alas_opsi_voucher_filter(FILTER, redirected)
+ 
+     def _get_vouchers(self):
+         """
+@@ -44,6 +82,10 @@ class VoucherShop(ShopClerk, ShopStatus):
+         items are not loaded that fast,
+         wait until any voucher icon appears
+         """
++        records = self._semantic_voucher_records()
++        if records is not None:
++            logger.info(f'Unified OpsiVoucher: {len(records)} items')
++            return
+         timeout = Timer(1, count=3).start()
+         while 1:
+             if skip_first_screenshot:
+@@ -243,6 +285,38 @@ class VoucherShop(ShopClerk, ShopStatus):
+         logger.hr('Voucher Shop', level=1)
+         self.wait_until_voucher_appear()
+ 
++        records = self._semantic_voucher_records()
++        if records is not None:
++            semantic_adapter = getattr(self.device, 'semantic_adapter')
++            balance = semantic_adapter.operation_siren_voucher_currency()
++            logger.info(f'Unified OpsiVoucher currency: {balance}')
++            logger.info(
++                'Unified OpsiVoucher items: '
++                + str([
++                    f'{record.canonical_name}_x{record.amount}_{record.currency}_x{record.price}'
++                    f'_{record.remaining}/{record.total}'
++                    for record in records
++                ])
++            )
++            if not semantic_adapter.shop_purchase_allowed():
++                logger.info('Unified OpsiVoucher scan finished; purchase budget is 0')
++                return
++            item = self._semantic_voucher_item_to_buy(records, balance)
++            if item is None:
++                logger.info('No affordable unified OpsiVoucher item matched the filter')
++                return
++            logger.info(
++                f'Unified OpsiVoucher exchange: {item.canonical_name}_x{item.amount}'
++                f'_{item.currency}_x{item.price}_{item.remaining}/{item.total}'
++            )
++            semantic_adapter.purchase_operation_siren_voucher_item_once(
++                item.index,
++                item.canonical_name,
++                item.price,
++                item.currency,
++            )
++            return
++
+         # Execute buy operations
+         VOUCHER_SHOP_SCROLL.set_top(main=self)
+         while 1:
+@@ -273,6 +347,46 @@ class VoucherShop(ShopClerk, ShopStatus):
+         logger.hr('Voucher Shop Once', level=1)
+         self.wait_until_voucher_appear()
+ 
++        records = self._semantic_voucher_records()
++        if records is not None:
++            semantic_adapter = getattr(self.device, 'semantic_adapter')
++            balance = semantic_adapter.operation_siren_voucher_currency()
++            archives = [
++                record for record in records
++                if record.canonical_name.startswith('LoggerArchive')
++                and not record.sold_out
++                and record.remaining > 0
++            ]
++            logger.info(f'Unified OpsiArchive currency: {balance}')
++            logger.info(
++                'Unified OpsiArchive loggers: '
++                + str([
++                    f'{record.canonical_name}_{record.remaining}/{record.total}'
++                    f'_{record.currency}_x{record.price}'
++                    for record in archives
++                ])
++            )
++            if not archives:
++                logger.info('No logger archives available for purchase')
++                return False
++            if not semantic_adapter.shop_purchase_allowed():
++                logger.info(
++                    'Logger archives are available, but purchase budget is 0; '
++                    'leave vouchers unchanged'
++                )
++                return False
++            item = archives[0]
++            if item.currency != 'Voucher' or item.price > balance:
++                logger.info('No affordable unified OpsiArchive logger is available')
++                return False
++            semantic_adapter.purchase_operation_siren_voucher_item_once(
++                item.index,
++                item.canonical_name,
++                item.price,
++                item.currency,
++            )
++            return True
++
+         # Execute buy operations
+         items = self.shop_get_items()
+         self.shop_currency()
+diff --git a/module/shop/ui.py b/module/shop/ui.py
+index 066e5d102719f3dc5412717baff07db8544ce0c2..cc242076ad008af838a643ed3152e6bbf6043e1d 100644
+--- a/module/shop/ui.py
++++ b/module/shop/ui.py
+@@ -3,7 +3,7 @@ from module.base.decorator import cached_property
+ from module.handler.assets import POPUP_CONFIRM
+ from module.logger import logger
+ from module.shop.assets import *
+-from module.ui.assets import ACADEMY_GOTO_MUNITIONS, SHOP_BACK_ARROW
++from module.ui.assets import ACADEMY_GOTO_MUNITIONS, MUNITIONS_CHECK, SHOP_BACK_ARROW
+ from module.ui.navbar import Navbar
+ from module.ui.page import page_academy, page_munitions
+ from module.ui.switch import Switch
+@@ -77,6 +77,17 @@ class ShopUI(UI):
+             bool: If refreshed
+         """
+         logger.info('Shop refresh')
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            if not semantic_adapter.shop_refresh_available():
++                logger.info('Refresh not available')
++                return False
++            if not semantic_adapter.shop_purchase_allowed():
++                logger.info('Semantic shop mutation budget exhausted; skip refresh')
++                return False
++            receipt = semantic_adapter.refresh_shop_once()
++            logger.info(f'Semantic shop refresh qualified: {receipt.semantic_id}')
++            return True
+         refreshed = False
+ 
+         # SHOP_REFRESH -> POPUP_CONFIRM
+@@ -127,6 +138,10 @@ class ShopUI(UI):
+             in: Any
+             out: page_munitions
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and self.appear(MUNITIONS_CHECK):
++            logger.info(f'Already at {page_munitions}')
++            return
+         if self.ui_get_current_page() == page_munitions:
+             logger.info(f'Already at {page_munitions}')
+             return

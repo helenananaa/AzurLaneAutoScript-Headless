@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_equipment_code_config_contract import (
     validate_alas_equipment_code_config,
 )
@@ -10,7 +12,7 @@ from scripts.python.verify_alas_equipment_code_config import verify_clean_upstre
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasEquipmentCodeConfigTests(unittest.TestCase):
@@ -40,7 +42,7 @@ class AlasEquipmentCodeConfigTests(unittest.TestCase):
                 validate_alas_equipment_code_config(value)
 
     def test_patch_gates_both_equipment_code_paths(self):
-        patch = ROOT.joinpath("integration/alas/series/0001-core-ports.patch").read_text(
+        patch = ROOT.joinpath("integration/alas/series/dock/equipment.patch").read_text(
             encoding="utf-8"
         )
         self.assertEqual(patch.count("validate_alas_equipment_code_config("), 2)

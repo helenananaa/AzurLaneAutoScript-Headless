@@ -1,0 +1,569 @@
+diff --git a/module/daemon/benchmark.py b/module/daemon/benchmark.py
+index 709f2d84516bbb620982544fcbe12bb525a63538..dd15e2d84e4b2e61703c77335967bfba1d7ee360 100644
+--- a/module/daemon/benchmark.py
++++ b/module/daemon/benchmark.py
+@@ -4,6 +4,7 @@ import typing as t
+ import numpy as np
+ from rich.table import Table
+ from rich.text import Text
++from alas_headless import SemanticGateClosed, SemanticTargetMissing
+ 
+ from module.base.base import ModuleBase
+ from module.base.utils import float2str as float2str_
+@@ -204,6 +205,98 @@ class Benchmark(ModuleBase):
+ 
+ 
+ class BenchmarkTool(Benchmark, DaemonBase, CampaignUI):
++    def semantic_observe(self):
++        """Acquire one coherent state/button/UI generation from the observer."""
++        session = self.device.semantic_adapter
++        frame = session.refresh_frame()
++        if frame.generation <= 0:
++            raise RequestHumanTakeover('Invalid semantic frame generation')
++        return frame
++
++    def semantic_reversible_input(self):
++        """Measure a reversible main/settings transition, never a raw tap."""
++        session = self.device.semantic_adapter
++        session.refresh_frame()
++        oracle = session.open()._require_frame_observation_oracle()
++        if oracle.exists('settings/back'):
++            target, expected = 'settings/back', 'main/settings'
++        elif oracle.main_page_visible():
++            target, expected = 'main/settings', 'settings/back'
++        else:
++            raise RequestHumanTakeover(
++                'Semantic benchmark requires main or settings page identity'
++            )
++        receipt = oracle.click(target)
++        return session.open().oracle.wait_for(
++            expected, 3.0, minimum_generation=receipt.generation
++        )
++
++    def semantic_ensure_main(self):
++        """Return through reviewed event/campaign layers with a fresh frame each time."""
++        session = self.device.semantic_adapter
++        for _ in range(12):
++            session.refresh_frame()
++            oracle = session.open()._require_frame_observation_oracle()
++            if oracle.main_page_visible():
++                return True
++            if oracle.exists('settings/back'):
++                target = 'settings/back'
++            elif oracle.event_campaign_page_visible():
++                target = 'campaign-menu/page/back'
++            else:
++                target = None
++                try:
++                    oracle.campaign_page_state()
++                except (SemanticGateClosed, SemanticTargetMissing):
++                    pass
++                else:
++                    target = 'campaign-menu/page/back'
++            if target is None and oracle.campaign_menu_is_entry():
++                target = 'campaign-menu/page/back'
++            if target is None:
++                raise RequestHumanTakeover(
++                    'Semantic benchmark cannot recover the current page'
++                )
++            oracle.click(target)
++            time.sleep(0.5)
++        raise RequestHumanTakeover('Semantic benchmark main-page recovery timed out')
++
++    def run_semantic(self):
++        """Benchmark observer latency and reviewed reversible UI round trips."""
++        logger.hr('Semantic Benchmark', level=1)
++        logger.attr('DeviceType', 'semantic_observer')
++        logger.attr('TestScene', self.config.Benchmark_TestScene)
++        self.semantic_ensure_main()
++
++        observe = []
++        control = []
++        if 'screenshot' in self.config.Benchmark_TestScene:
++            observe.append([
++                'semantic_observe',
++                self.benchmark_test(self.semantic_observe),
++            ])
++        if 'click' in self.config.Benchmark_TestScene:
++            control.append([
++                'semantic_reversible_input',
++                self.benchmark_test(self.semantic_reversible_input),
++            ])
++
++        logger.hr('Benchmark Results', level=1)
++        if observe:
++            self.show(
++                test='Semantic observation',
++                data=observe,
++                evaluate_func=self.evaluate_screenshot,
++            )
++        if control:
++            self.show(
++                test='Semantic UI round trip',
++                data=control,
++                evaluate_func=self.evaluate_click,
++            )
++        self.semantic_ensure_main()
++        return observe, control
++
+     def get_test_methods(self) -> t.Tuple[t.Tuple[str], t.Tuple[str]]:
+         device = self.config.Benchmark_DeviceType
+         # device == 'emulator'
+@@ -245,6 +338,13 @@ class BenchmarkTool(Benchmark, DaemonBase, CampaignUI):
+         return tuple(screenshot), tuple(click)
+ 
+     def run(self):
++        from alas_headless import validate_alas_benchmark_config
++        validate_alas_benchmark_config(
++            device_type=self.config.Benchmark_DeviceType,
++            test_scene=self.config.Benchmark_TestScene,
++        )
++        if getattr(self.device, 'semantic_adapter', None) is not None:
++            return self.run_semantic()
+         self.config.override(Emulator_ScreenshotMethod='ADB')
+         self.device.uninstall_minicap()
+         self.ensure_campaign_ui('7-2', mode='normal')
+diff --git a/module/daemon/daemon.py b/module/daemon/daemon.py
+index c13150a2a75197c0230900451b4551faaf7a571e..e06ce9a3809f41b0853ae11bacc52a57c1f0c1dd 100644
+--- a/module/daemon/daemon.py
++++ b/module/daemon/daemon.py
+@@ -6,61 +6,119 @@ from module.map.map_operation import FLEET_PREPARATION, MAP_PREPARATION, MAP_PRE
+ 
+ 
+ class AzurLaneDaemon(DaemonBase, CampaignBase):
+-    def run(self):
+-        while 1:
+-            self.device.screenshot()
+-
+-            # If is running a combat, do nothing.
+-            if self.is_combat_executing():
+-                continue
+-
+-            # Combat
+-            if self.combat_appear():
+-                self.combat_preparation()
+-            try:
+-                if self.handle_battle_status():
+-                    self.combat_status(expected_end='no_searching')
+-                    continue
+-            except CampaignEnd:
+-                continue
+-
+-            # Map operation
+-            if self.appear_then_click(MAP_AMBUSH_EVADE, offset=(20, 20)):
+-                self.device.sleep(1)
+-                continue
+-            if self.handle_mystery_items():
+-                continue
+-
+-            # Map preparation
+-            if self.config.Daemon_EnterMap:
++    def run_once(self):
++        """Handle one daemon polling iteration.
++
++        The semantic backend exposes a proven main-page idle state.  Returning
++        there avoids probing unrelated pixel-only recovery surfaces while no
++        battle or map takeover is active, and also makes the daemon entrypoint
++        independently smoke-testable.
++        """
++        from alas_headless import validate_alas_daemon_config
++        validate_alas_daemon_config(
++            enter_map=self.config.Daemon_EnterMap,
++        )
++        self.device.screenshot()
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and self.is_in_main():
++            return 'idle'
++
++        # If is running a combat, do nothing.
++        if self.is_combat_executing():
++            return 'combat_executing'
++
++        # Combat
++        if self.combat_appear():
++            self.combat_preparation()
++            return 'combat_preparation'
++        try:
++            if self.handle_battle_status():
++                self.combat_status(expected_end='no_searching')
++                return 'battle_status'
++        except CampaignEnd:
++            return 'campaign_end'
++
++        # Map operation
++        if self.appear_then_click(MAP_AMBUSH_EVADE, offset=(20, 20)):
++            self.device.sleep(1)
++            return 'ambush_evaded'
++        if self.handle_mystery_items():
++            return 'mystery_items'
++
++        # Map preparation
++        if self.config.Daemon_EnterMap:
++            if semantic_adapter is not None:
++                if self.appear(MAP_PREPARATION, offset=(20, 20), interval=2):
++                    semantic_adapter.arm_daemon_campaign_map_preparation()
++                    self.device.click(MAP_PREPARATION)
++                    return 'map_preparation'
++                if self.appear(FLEET_PREPARATION, offset=(20, 50), interval=2):
++                    fleet_authorized = (
++                        semantic_adapter.authorize_campaign_fleet_preparation(
++                            self.config.Fleet_Fleet1,
++                            self.config.Fleet_Fleet2,
++                            self.config.Submarine_Fleet,
++                        )
++                    )
++                    if not fleet_authorized:
++                        return 'fleet_preparation_waiting'
++                    if semantic_adapter.campaign_fleet_preparation_required():
++                        self.fleet_preparation()
++                    semantic_adapter.confirm_campaign_fleet_selection()
++                    self.map_is_auto_search = self.config.Campaign_UseAutoSearch
++                    self.map_is_2x_book = self.config.Campaign_Use2xBook
++                    self.handle_auto_submarine_call_disable()
++                    self.handle_auto_search_setting()
++                    authorized = semantic_adapter.authorize_campaign_sortie(
++                        use_auto_search=self.config.Campaign_UseAutoSearch,
++                        use_2x_book=self.config.Campaign_Use2xBook,
++                        submarine_mode=self.config.Submarine_Mode,
++                        fleet_order=self.config.Fleet_FleetOrder,
++                    )
++                    if not authorized:
++                        return 'fleet_preparation_waiting'
++                    self.device.click(FLEET_PREPARATION)
++                    semantic_adapter.confirm_daemon_campaign_sortie()
++                    if self.config.Campaign_UseAutoSearch:
++                        semantic_adapter.wait_campaign_auto_search_completion(
++                            semantic_adapter.campaign_pre_sortie_stage_code()
++                        )
++                        return 'auto_search_complete'
++                    return 'fleet_preparation'
++            else:
+                 if self.appear_then_click(MAP_PREPARATION, offset=(20, 20), interval=2):
+-                    continue
++                    return 'map_preparation'
+                 if self.appear_then_click(MAP_PREPARATION_HARD, offset=(20, 20), interval=2):
+-                    continue
++                    return 'map_preparation'
+                 if self.appear_then_click(FLEET_PREPARATION, offset=(20, 50), interval=2):
+-                    continue
++                    return 'fleet_preparation'
++
++        # Retire
++        if self.handle_retirement():
++            return 'retirement'
+ 
+-            # Retire
+-            if self.handle_retirement():
+-                continue
++        # Emotion
++        pass
+ 
+-            # Emotion
+-            pass
++        # Urgent commission
++        if self.handle_urgent_commission():
++            return 'urgent_commission'
+ 
+-            # Urgent commission
+-            if self.handle_urgent_commission():
+-                continue
++        # Popups
++        if self.handle_guild_popup_cancel():
++            return 'guild_popup'
++        if self.handle_vote_popup():
++            return 'vote_popup'
+ 
+-            # Popups
+-            if self.handle_guild_popup_cancel():
+-                return True
+-            if self.handle_vote_popup():
+-                continue
++        # Story
++        if self.story_skip():
++            return 'story'
+ 
+-            # Story
+-            if self.story_skip():
+-                continue
++        return 'waiting'
+ 
++    def run(self):
++        while 1:
++            self.run_once()
+             # End
+             # No end condition, stop it manually.
+ 
+diff --git a/module/daemon/game_manager.py b/module/daemon/game_manager.py
+index 8ecdbf77491ec010142eb2ffa013173b7105f55f..39e990c3a9221762dd3b82ea8611b5d39174d58f 100644
+--- a/module/daemon/game_manager.py
++++ b/module/daemon/game_manager.py
+@@ -4,13 +4,29 @@ from module.logger import logger
+ 
+ class GameManager(LoginHandler):
+     def run(self):
++        from alas_headless import validate_alas_game_manager_config
++        manager_config = validate_alas_game_manager_config(
++            auto_restart=self.config.GameManager_AutoRestart,
++        )
++
+         logger.hr('Force Stop AzurLane', level=1)
+-        self.device.app_stop()
+-        logger.info('Force Stop finished')
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        try:
++            if semantic_adapter is not None and manager_config.auto_restart:
++                semantic_adapter.restart_game_for_manager()
++                logger.info('Semantic cold restart submitted with -force-gfx-st')
++                self.handle_app_login()
++                return
++
++            self.device.app_stop()
++            logger.info('Force Stop finished')
+ 
+-        if self.config.GameManager_AutoRestart:
+-            self.device.app_start()
+-            self.handle_app_login()
++            if manager_config.auto_restart:
++                self.device.app_start()
++                self.handle_app_login()
++        finally:
++            if semantic_adapter is not None:
++                semantic_adapter.close()
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/module/daemon/os_daemon.py b/module/daemon/os_daemon.py
+index 6fdc403aefe0f7e3e7d957c52f263e43db297917..2e296fd1ed1d8f32175b2b433e1d51e7853460b0 100644
+--- a/module/daemon/os_daemon.py
++++ b/module/daemon/os_daemon.py
+@@ -16,51 +16,72 @@ class AzurLaneDaemon(DaemonBase, OSFleet, PortHandler):
+ 
+         return super()._os_combat_expected_end()
+ 
+-    def run(self):
++    def run_once(self):
++        """Handle one Operation Siren daemon polling iteration."""
++        from alas_headless import validate_alas_opsi_daemon_config
++        validate_alas_opsi_daemon_config(
++            repair_ship=self.config.OpsiDaemon_RepairShip,
++            select_enemy=self.config.OpsiDaemon_SelectEnemy,
++        )
+         self.config.merge(OSConfig())
+         self.config.override(HOMO_EDGE_DETECT=False)
+-        while 1:
+-            self.device.screenshot()
++        self.device.screenshot()
++
++        # If is running a combat, do nothing.
++        if self.is_combat_executing():
++            return 'combat_executing'
+ 
+-            # If is running a combat, do nothing.
+-            if self.is_combat_executing():
+-                continue
++        # Combat
++        if self.combat_appear():
++            self.combat_preparation()
++            return 'combat_preparation'
++        try:
++            if self.handle_battle_status():
++                self.combat_status(expected_end='no_searching')
++                return 'battle_status'
++        except (CampaignEnd, ContinuousCombat):
++            return 'combat_end'
++        if self.appear_then_click(EXP_INFO_C, interval=2):
++            return 'exp_info_c'
++        if self.appear_then_click(EXP_INFO_D, interval=2):
++            return 'exp_info_d'
+ 
+-            # Combat
+-            if self.combat_appear():
+-                self.combat_preparation()
+-            try:
+-                if self.handle_battle_status():
+-                    self.combat_status(expected_end='no_searching')
+-                    continue
+-            except (CampaignEnd, ContinuousCombat):
+-                continue
+-            if self.appear_then_click(EXP_INFO_C, interval=2):
+-                continue
+-            if self.appear_then_click(EXP_INFO_D, interval=2):
+-                continue
++        # Map events
++        if self.handle_map_event():
++            self._nearest_object_click_timer.clear()
++            return 'map_event'
++        if self.appear_then_click(AUTO_SEARCH_REWARD, offset=(50, 50), interval=2):
++            return 'auto_search_reward'
+ 
+-            # Map events
+-            if self.handle_map_event():
+-                self._nearest_object_click_timer.clear()
+-                continue
+-            if self.appear_then_click(AUTO_SEARCH_REWARD, offset=(50, 50), interval=2):
+-                continue
++        # Port repair
++        if self.config.OpsiDaemon_RepairShip:
++            if self.appear(PORT_ENTER, offset=(20, 20), interval=30):
++                semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++                if (
++                    semantic_adapter is not None
++                    and not semantic_adapter.operation_siren_port_repair_allowed()
++                ):
++                    from alas_headless import SemanticGateClosed
++                    raise SemanticGateClosed(
++                        'OpsiDaemon port repair requires an explicit action budget'
++                    )
++                self.port_enter()
++                self.port_dock_repair()
++                self.port_quit()
++                self.interval_reset(PORT_ENTER)
++                logger.info('Port repair finished, '
++                            'please move your fleet out of the port in 30s to avoid repairing again')
++                return 'port_repair'
+ 
+-            # Port repair
+-            if self.config.OpsiDaemon_RepairShip:
+-                if self.appear(PORT_ENTER, offset=(20, 20), interval=30):
+-                    self.port_enter()
+-                    self.port_dock_repair()
+-                    self.port_quit()
+-                    self.interval_reset(PORT_ENTER)
+-                    logger.info('Port repair finished, '
+-                                'please move your fleet out of the port in 30s to avoid repairing again')
++        if self.config.OpsiDaemon_SelectEnemy:
++            if self.click_nearest_object():
++                return 'nearest_object'
+ 
+-            if self.config.OpsiDaemon_SelectEnemy:
+-                if self.click_nearest_object():
+-                    continue
++        return 'waiting'
+ 
++    def run(self):
++        while 1:
++            self.run_once()
+             # End
+             # No end condition, stop it manually.
+ 
+diff --git a/module/daemon/uncensored.py b/module/daemon/uncensored.py
+index aadd0e828bf2539389c4e3d2e5a0fb24f8992e01..6402506be0609ddda496e7cb252f051b371695e6 100644
+--- a/module/daemon/uncensored.py
++++ b/module/daemon/uncensored.py
+@@ -1,6 +1,7 @@
+-import shutil
++import os
++import hashlib
++from pathlib import Path
+ 
+-from deploy.git import GitManager
+ from deploy.utils import *
+ from module.handler.login import LoginHandler
+ from module.logger import logger
+@@ -14,14 +15,13 @@ Localization_skin = true
+ class AzurLaneUncensored(LoginHandler):
+     def create_level1_uncensored(self):
+         logger.info('Create level 1 uncensored')
+-        folder = './files'
+-        try:
+-            shutil.rmtree(folder)
+-        except FileNotFoundError:
+-            pass
+-        os.makedirs(folder, exist_ok=True)
+-        with open(os.path.join(folder, 'localization.txt'), 'w', encoding='utf-8') as f:
+-            f.write(localization_txt)
++        folder = Path.cwd().resolve() / 'files'
++        folder.mkdir(parents=True, exist_ok=True)
++        target = folder / 'localization.txt'
++        target.write_text(localization_txt, encoding='utf-8')
++        if target.read_text(encoding='utf-8') != localization_txt:
++            raise RuntimeError('Uncensored localization payload verification failed')
++        return target
+ 
+     def run(self):
+         """
+@@ -30,48 +30,54 @@ class AzurLaneUncensored(LoginHandler):
+         2. Adb push to emulator
+         3. Restart game
+         """
+-        if self.config.AzurLaneUncensored_Repository == 'https://gitee.com/LmeSzinc/AzurLaneUncensored':
+-            self.config.AzurLaneUncensored_Repository = 'https://e.coding.net/llop18870/alas/AzurLaneUncensored.git'
+-
+         repo = self.config.AzurLaneUncensored_Repository
+         folder = './toolkit/AzurLaneUncensored'
+ 
+         logger.hr('Update AzurLaneUncensored', level=1)
+         logger.info('This will take a while at first use')
+-        manager = GitManager()
+-        manager.config['GitExecutable'] = os.path.abspath(manager.config['GitExecutable'])
+-        manager.config['AdbExecutable'] = os.path.abspath(manager.config['AdbExecutable'])
+-        os.makedirs(folder, exist_ok=True)
+-        prev = os.getcwd()
+-
+-        # Running in ./toolkit/AzurLaneUncensored
+-        os.chdir(folder)
+-        # Monkey patch `print()` build-in to show logs.
+-        self.create_level1_uncensored()
+-        # manager.git_repository_init(
+-        #     repo=repo,
+-        #     source='origin',
+-        #     branch='master',
+-        #     proxy=manager.config['GitProxy'],
+-        #     keep_changes=False
+-        # )
++        folder = Path(folder).resolve()
++        folder.mkdir(parents=True, exist_ok=True)
++        prev = Path.cwd()
++        try:
++            os.chdir(str(folder))
++            payload = self.create_level1_uncensored()
++            # Repository sync is intentionally not claimed while upstream's
++            # git_repository_init remains disabled. Level-1 localization is a
++            # complete deterministic payload and does not need network input.
++            logger.attr('Repository', repo)
++            logger.attr('RepositorySync', 'disabled (level-1 payload)')
+ 
+-        logger.hr('Push Uncensored Files', level=1)
+-        logger.info('This will take a few seconds')
+-        command = ['push', 'files', f'/sdcard/Android/data/{self.device.package}']
+-        logger.info(f'Command: {command}')
+-        self.device.adb_command(command, timeout=30)
+-        logger.info('Push success')
++            logger.hr('Push Uncensored Files', level=1)
++            remote = (
++                f'/sdcard/Android/data/{self.device.package}/files/'
++                'localization.txt'
++            )
++            command = ['push', str(payload), remote]
++            logger.info(f'Command: {command}')
++            self.device.adb_command(command, timeout=30)
++            installed_hash = self.device.adb_shell(
++                ['sha256sum', remote], timeout=10
++            ).split()[0].lower()
++            local_hash = hashlib.sha256(payload.read_bytes()).hexdigest()
++            if installed_hash != local_hash:
++                raise RuntimeError('Remote uncensored payload verification failed')
++            logger.info('Push and remote verification success')
++        finally:
++            os.chdir(str(prev))
+ 
+-        # Back to root folder
+-        os.chdir(prev)
+         logger.hr('Restart AzurLane', level=1)
+         self.config.override(Error_HandleError=True)
+-        self.device.app_stop()
+-        self.device.app_start()
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.restart_game_for_manager()
++            logger.info('Semantic cold restart submitted with -force-gfx-st')
++        else:
++            self.device.app_stop()
++            self.device.app_start()
+         self.handle_app_login()
+ 
+         logger.info('Uncensored Finished')
++        return True
+ 
+ 
+ if __name__ == '__main__':

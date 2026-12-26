@@ -1,8 +1,9 @@
 import ast
-import os
 import unittest
 from types import SimpleNamespace
 from pathlib import Path
+
+from tests.alas_test_source import patched_alas_root, pinned_alas_root
 from unittest.mock import Mock
 
 from alas_headless import AlasSemanticAdapter, Bounds, Point
@@ -15,9 +16,7 @@ from scripts.python.verify_alas_tactical_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(os.environ.get(
-    "ALAS_TEST_ROOT", r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live"))
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 def defaults():
@@ -73,9 +72,10 @@ class TacticalOracle:
 
 class AlasTacticalConfigTests(unittest.TestCase):
     def test_exact_live_tree_replay_when_available(self):
-        source = LIVE_ALAS.joinpath("module/tactical/tactical_class.py")
+        live_alas = patched_alas_root()
+        source = live_alas.joinpath("module/tactical/tactical_class.py")
         if source.is_file():
-            result = verify_tactical_config(LIVE_ALAS)
+            result = verify_tactical_config(live_alas)
         elif PINNED_UPSTREAM.joinpath("module/tactical/tactical_class.py").is_file():
             result = verify_clean_upstream(PINNED_UPSTREAM)
         else:
@@ -205,7 +205,7 @@ class AlasTacticalConfigTests(unittest.TestCase):
 
     def test_patch_gates_all_original_tactical_decision_methods(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0020-commission-tactical-flow-ports.patch"
+            "integration/alas/series/base/tactical.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(patch.count("self._validate_tactical_config()"), 5)
         self.assertIn("tactical_config.add_new_student_favorite", patch)

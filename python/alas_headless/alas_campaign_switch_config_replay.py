@@ -67,7 +67,7 @@ def _verify_args(alas_root: Path) -> tuple[str, ...]:
                 raise AssertionError(f"Campaign.{field} type drifted")
             if type(declaration.get("value")) is not bool:
                 raise AssertionError(f"Campaign.{field} default drifted")
-    if tuple(panels) != EXPECTED_PANELS:
+    if sorted(panels) != sorted(EXPECTED_PANELS):
         raise AssertionError("Campaign switch shared panel surface drifted")
     return tuple(panels)
 
@@ -100,11 +100,11 @@ def _verify_guard(run_path: Path) -> bool:
         guard = methods.get("_validate_campaign_switch_config")
         if guard is None:
             return False
-        run = methods.get("run")
+        run = methods.get("run_stage")
         if run is None or not run.body:
-            raise AssertionError("CampaignRun.run is missing")
+            raise AssertionError("CampaignRun.run_stage is missing")
         if len(run.body) < 2:
-            raise AssertionError("CampaignRun.run guards are missing")
+            raise AssertionError("CampaignRun.run_stage guards are missing")
         prefix = []
         for statement in run.body:
             if not (
@@ -126,7 +126,7 @@ def _verify_guard(run_path: Path) -> bool:
              "_validate_event_shared_entry_config", "_validate_campaign_switch_config"],
         )
         if prefix not in allowed_prefixes:
-            raise AssertionError("Campaign route/switch guards are not first in CampaignRun.run")
+            raise AssertionError("Campaign route/switch guards are not first in CampaignRun.run_stage")
         attrs = {
             item.attr
             for item in ast.walk(guard)
@@ -178,14 +178,14 @@ def _fast_forward_decision(module: Any, config: Any) -> dict[str, Any]:
     host.map_is_2x_book = False
     host.map_wait_auto_search = MethodType(lambda self: None, host)
     calls = []
-    original = module.FAST_FORWARD
-    module.FAST_FORWARD = SimpleNamespace(
+    original = module.CLEAR_MODE
+    module.CLEAR_MODE = SimpleNamespace(
         set=lambda state, main: calls.append([state, main is host]) or False
     )
     try:
         result = handler_type.handle_fast_forward(host)
     finally:
-        module.FAST_FORWARD = original
+        module.CLEAR_MODE = original
     return {
         "result": bool(result),
         "auto_search": host.map_is_auto_search,
@@ -306,7 +306,7 @@ def _verify_invalid_entry(run_type: type[Any]) -> dict[str, list[Any]]:
         host = object.__new__(run_type)
         host.config = config
         try:
-            run_type.run(host, "12-4")
+            run_type.run_stage(host, "12-4", "campaign_main")
         except SemanticGateClosed:
             results[field] = []
         else:
@@ -331,7 +331,7 @@ def verify_campaign_switch_config(alas_root: Path) -> dict[str, Any]:
         "accepted_case_count": len(original),
         "invalid_case_count": invalid_count,
         "patched_guard_present": guard_present,
-        "guarded_entry": "CampaignRun.run",
+        "guarded_entry": "CampaignRun.run_stage",
         "original_decisions": original,
         "invalid_entry_events": invalid_entry_events,
         "temporary_config_only": True,

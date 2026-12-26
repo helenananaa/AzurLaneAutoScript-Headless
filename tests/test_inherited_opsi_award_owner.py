@@ -91,7 +91,7 @@ def test_original_ui_goto_handles_award_mount_between_page_and_click(semantic_id
         check_button = 'OS_CHECK'
         links = {destination: 'GOTO_MAIN'}
     page = Page()
-    names = {'Page': SimpleNamespace(init_connection=lambda _: None, iter_check_buttons=lambda: [],
+    names = {'Page': SimpleNamespace(init_connection=lambda _: True, iter_check_buttons=lambda: [],
         iter_pages=lambda: [page], clear_connection=lambda: None),
         'GOTO_MAIN': SimpleNamespace(clear_offset=lambda: None),
         'logger': SimpleNamespace(hr=lambda _: None, info=lambda _: None)}

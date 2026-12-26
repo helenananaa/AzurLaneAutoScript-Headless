@@ -112,6 +112,7 @@ _DEVICE_SESSION_INSERTION = (
     "            self._semantic_session_token = bind_semantic_session(\n"
     "                self.semantic_adapter\n"
     "            )\n"
+    "            self.stuck_long_wait_list = self.stuck_long_wait_list + ['SEMANTIC_CAMPAIGN_SORTIE_TRANSITION']\n"
     "            self.__dict__.pop('click_methods', None)\n"
     "            logger.warning(\n"
     "                'ALAS semantic mode enabled; unmapped detection and raw input fail closed'\n"
@@ -260,6 +261,11 @@ def assert_normal_device_source_preserved(
         (_DEVICE_OS_PATCHED, _DEVICE_OS_PRISTINE),
         (_DEVICE_SESSION_INSERTION, ""),
         (_DEVICE_PIXEL_INSERTION, ""),
+        ("        semantic_adapter = getattr(self, 'semantic_adapter', None)\n"
+         "        if semantic_adapter is not None:\n"
+         "            semantic_adapter.restart_game_for_manager()\n"
+         "        else:\n"
+         "            super().app_start()\n", "        super().app_start()\n"),
     )
     restored = patched_source
     for patched, pristine in replacements:

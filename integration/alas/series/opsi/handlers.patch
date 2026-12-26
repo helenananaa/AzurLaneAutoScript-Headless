@@ -1,0 +1,508 @@
+diff --git a/module/os_handler/enemy_searching.py b/module/os_handler/enemy_searching.py
+index 200da2ed80a48d63ec4867e24cff97d4c0769b46..e05149e2968fb40c28fc5a930d9993297fb59b35 100644
+--- a/module/os_handler/enemy_searching.py
++++ b/module/os_handler/enemy_searching.py
+@@ -6,6 +6,9 @@ from module.os_handler.assets import AUTO_SEARCH_REWARD, IN_MAP, ORDER_ENTER
+ 
+ class EnemySearchingHandler(EnemySearchingHandler_):
+     def is_in_map(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            return semantic_adapter.operation_siren_map_visible()
+         if IN_MAP.match_luma(self.device.image, offset=(200, 5)):
+             return True
+         if self.match_template_color(MAP_GOTO_GLOBE_FOG, offset=(200, 5), threshold=40):
+diff --git a/module/os_handler/map_event.py b/module/os_handler/map_event.py
+index 51bf64f132c5b26701fd584acd8a5f070ccf138b..9a580eaf64bf3c78840ceb47c994ccd59805d186 100644
+--- a/module/os_handler/map_event.py
++++ b/module/os_handler/map_event.py
+@@ -28,6 +28,15 @@ class MapEventHandler(EnemySearchingHandler):
+     ash_popup_canceled = False
+ 
+     def handle_map_get_items(self, interval=2, drop=None):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if (
++            semantic_adapter is not None
++            and semantic_adapter.operation_siren_reward_visible()
++        ):
++            logger.info('Exact Operation Siren reward -> close')
++            semantic_adapter.try_click_operation_siren_reward_close()
++            return True
++
+         if self.is_in_map():
+             return False
+ 
+@@ -71,6 +80,12 @@ class MapEventHandler(EnemySearchingHandler):
+         return False
+ 
+     def handle_map_archives(self, drop=None):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            # These are optional archive-introduction overlays.  Until their
++            # exact hierarchy is captured, do not let their legacy pixel
++            # probes escape the semantic boundary on an otherwise proven map.
++            return False
+         if self.appear(MAP_ARCHIVES, interval=5):
+             if drop:
+                 drop.add(self.device.image)
+@@ -112,6 +127,16 @@ class MapEventHandler(EnemySearchingHandler):
+         Returns:
+             str: Event that handled
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            # A transient CN NetworkDown Msgbox can cover the whole local map
++            # while auto-search is polling.  POPUP_CONFIRM is narrowed by the
++            # semantic oracle to the exact reconnect wording, so consume only
++            # that reviewed overlay and keep the current exploration loop.
++            from module.handler.assets import POPUP_CONFIRM
++            if self.appear_then_click(POPUP_CONFIRM):
++                logger.info('Operation Siren map confirmation')
++                return 'map_confirmation'
+         if self.handle_map_get_items(drop=drop):
+             return 'map_get_items'
+         if self.handle_os_game_tips():
+@@ -215,19 +240,106 @@ class MapEventHandler(EnemySearchingHandler):
+         Returns:
+             bool: If clicked.
+         """
+-        if self.match_template_color(AUTO_SEARCH_OS_MAP_OPTION_OFF, offset=(5, 120)):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        semantic_enable_blocked = False
++
++        def semantic_off_settled():
++            """Treat reviewed OFF-after-click as a normal no-work result."""
++            if semantic_adapter is None or not getattr(
++                self, '_semantic_auto_search_enable_attempted', False
++            ):
++                return False
+             if self.info_bar_count() >= 2:
++                return True
++            timer = getattr(self, '_semantic_auto_search_off_timer', None)
++            return timer is not None and timer.reached()
++
++        def finish_semantic_no_event():
++            logger.info(
++                'Operation Siren auto search was accepted and returned to '
++                'off; no searchable event remains'
++            )
++            semantic_adapter.mark_operation_siren_auto_search_completed_empty()
++            self._semantic_auto_search_enable_attempted = False
++            self._semantic_auto_search_off_timer = None
++            self.device.screenshot_interval_set()
++            self.os_auto_search_quit(drop=drop)
++            raise CampaignEnd
++
++        if (semantic_adapter is not None
++                and not self.appear(AUTO_SEARCH_REWARD, offset=(50, 50))):
++            # The existing reward branch below owns the foreground result.
++            # Do not require its covered map switch before that branch runs.
++            # During an active battle the local-map shell and its back button
++            # are intentionally unmounted.  The exact combat UI owns this
++            # frame; leave the map-option switch untouched until map return.
++            if not semantic_adapter.operation_siren_map_visible():
++                return False
++            from alas_headless import SemanticGateClosed, current_semantic_session
++            session = current_semantic_session()
++            if session is not None:
++                try:
++                    state = session.operation_siren_auto_search_state()
++                except SemanticGateClosed:
++                    # The local-map scene can become visible one projection
++                    # before its auto-search controls are mounted after
++                    # combat.  This is a transient non-actionable frame: wait
++                    # for the exact on/off control instead of treating it as
++                    # a stable unknown state or injecting input.
++                    return False
++                transition_active = (
++                    session.operation_siren_auto_search_transition_active()
++                )
++                if transition_active:
++                    # The exact OFF control was committed once and owns this
++                    # loading interval.  Suppress legacy template branches
++                    # until ON or a bounded unchanged-OFF postcondition is
++                    # observed; never inject duplicate enable taps.
++                    semantic_enable_blocked = enable is True
++                elif state == 'on':
++                    self._semantic_auto_search_enable_attempted = False
++                    self._semantic_auto_search_off_timer = None
++                elif enable is True:
++                    if getattr(
++                        self, '_semantic_auto_search_enable_attempted', False
++                    ):
++                        if semantic_off_settled():
++                            finish_semantic_no_event()
++                        semantic_enable_blocked = True
++                    else:
++                        logger.info('Allow ALAS one natural enable attempt')
++                        self._semantic_auto_search_enable_attempted = True
++                        self._semantic_auto_search_off_timer = Timer(
++                            2, count=4
++                        ).start()
++                        self.device.click(AUTO_SEARCH_OS_MAP_OPTION_OFF)
++                        return True
++        if self.match_template_color(AUTO_SEARCH_OS_MAP_OPTION_OFF, offset=(5, 120)):
++            if self.info_bar_count() >= 2 or semantic_off_settled():
++                if semantic_adapter is not None and getattr(
++                    self, '_semantic_auto_search_enable_attempted', False
++                ):
++                    finish_semantic_no_event()
+                 self.device.screenshot_interval_set()
+                 self.os_auto_search_quit(drop=drop)
+                 raise CampaignEnd
+         if self.match_template_color(AUTO_SEARCH_OS_MAP_OPTION_OFF_DISABLED, offset=(5, 120)):
+-            if self.info_bar_count() >= 2:
++            if self.info_bar_count() >= 2 or semantic_off_settled():
++                if semantic_adapter is not None and getattr(
++                    self, '_semantic_auto_search_enable_attempted', False
++                ):
++                    finish_semantic_no_event()
+                 self.device.screenshot_interval_set()
+                 self.os_auto_search_quit(drop=drop)
+                 raise CampaignEnd
+         if self.appear(AUTO_SEARCH_REWARD, offset=(50, 50)):
+             self.device.screenshot_interval_set()
+             if self.os_auto_search_quit(drop=drop):
++                # A short fight can reach rewards before ALAS observes ON.
++                # The completed search must not own the next map's OFF switch.
++                if semantic_adapter is not None:
++                    self._semantic_auto_search_enable_attempted = False
++                    self._semantic_auto_search_off_timer = None
+                 # No more items on current map
+                 raise CampaignEnd
+             else:
+@@ -238,11 +350,15 @@ class MapEventHandler(EnemySearchingHandler):
+             pass
+         elif enable:
+             if self.match_template_color(AUTO_SEARCH_OS_MAP_OPTION_OFF, offset=(5, 120), interval=3):
++                if semantic_enable_blocked:
++                    return False
+                 self.device.click(AUTO_SEARCH_OS_MAP_OPTION_OFF)
+                 self.interval_reset(AUTO_SEARCH_OS_MAP_OPTION_OFF_DISABLED)
+                 return True
+             # Game client bugged sometimes, AUTO_SEARCH_OS_MAP_OPTION_OFF grayed out but still functional
+             if self.match_template_color(AUTO_SEARCH_OS_MAP_OPTION_OFF_DISABLED, offset=(5, 120), interval=3):
++                if semantic_enable_blocked:
++                    return False
+                 self.device.click(AUTO_SEARCH_OS_MAP_OPTION_OFF_DISABLED)
+                 self.interval_reset(AUTO_SEARCH_OS_MAP_OPTION_OFF)
+                 return True
+@@ -263,7 +379,19 @@ class MapEventHandler(EnemySearchingHandler):
+         """
+         # Fleet lock depends on if it appear on map, not depends on map status.
+         # Because if already in map, there's no map status,
+-        if not fleet_lock.appear(main=self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            from alas_headless import SemanticGateClosed
++            try:
++                fleet_lock_visible = fleet_lock.appear(main=self)
++            except SemanticGateClosed:
++                # Abyssal and other locked special rooms legitimately omit
++                # the fleet-lock toggle.  Its exact semantic absence means
++                # there is nothing to switch.
++                fleet_lock_visible = False
++        else:
++            fleet_lock_visible = fleet_lock.appear(main=self)
++        if not fleet_lock_visible:
+             logger.info('No fleet lock option.')
+             return False
+ 
+diff --git a/module/os_handler/map_order.py b/module/os_handler/map_order.py
+index df16b9a5a4ae50470a68a79afe5e159fa8d58860..89692d8560402d6811cc5e4543ed7cb8a99b502f 100644
+--- a/module/os_handler/map_order.py
++++ b/module/os_handler/map_order.py
+@@ -44,6 +44,20 @@ class MapOrderHandler(MapOperation, ActionPointHandler, MapEventHandler, ZoneMan
+             out: is_in_map
+         """
+         logger.info('Order quit')
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            if not self.is_in_map_order():
++                return
++            self.device.click(ORDER_CHECK)
++            retry = Timer(2, count=4).start()
++            for _ in self.loop():
++                in_order = self.is_in_map_order()
++                if not in_order and self.is_in_map():
++                    return
++                if in_order and retry.reached():
++                    logger.info('Retry exact Operation Siren order back')
++                    self.device.click(ORDER_CHECK)
++                    retry.reset()
+         self.ui_click(ORDER_CHECK, appear_button=self.is_in_map_order, check_button=self.is_in_map,
+                       skip_first_screenshot=True)
+ 
+@@ -127,6 +141,14 @@ class MapOrderHandler(MapOperation, ActionPointHandler, MapEventHandler, ZoneMan
+             in: is_in_map
+             out: is_in_map
+         """
++        from alas_headless import validate_alas_opsi_order
++
++        order_config = validate_alas_opsi_order(
++            recon_scan=recon_scan,
++            submarine_call=submarine_call,
++        )
++        recon_scan = order_config.recon_scan
++        submarine_call = order_config.submarine_call
+         # backup = self.config.cover(OS_ACTION_POINT_PRESERVE=0, OS_ACTION_POINT_BOX_USE=True)
+ 
+         if recon_scan:
+@@ -147,6 +169,11 @@ class MapOrderHandler(MapOperation, ActionPointHandler, MapEventHandler, ZoneMan
+         Overridden as button position matches with
+         MAP_EXIT for OpSi
+         """
++        if getattr(self.device, 'semantic_adapter', None) is not None:
++            # The transient cat-attack sparkle is optional and has no typed
++            # control.  Let the exact order/map postcondition settle without
++            # reading pixels or injecting a blind skip tap.
++            return False
+         if not self.map_cat_attack_timer.reached():
+             return False
+         if np.sum(color_similarity_2d(self.image_crop(MAP_CAT_ATTACK, copy=False), (255, 231, 123)) > 221) > 100:
+diff --git a/module/os_handler/mission.py b/module/os_handler/mission.py
+index d25d24b6a077b08ba0ec7390b80ee51a4d682f89..fa47465e16d67af6b29abd89e068f17f06bac6ed 100644
+--- a/module/os_handler/mission.py
++++ b/module/os_handler/mission.py
+@@ -51,7 +51,31 @@ class MissionHandler(GlobeOperation, ZoneManager):
+         """
+         logger.info('OS mission enter')
+         confirm_timer = Timer(2, count=6).start()
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        mission_entry_timer = Timer(20)
++        mission_entry_committed = False
+         for _ in self.loop():
++            # On the typed local map, open the reviewed entrance before
++            # probing the not-yet-mounted mission panel.  The legacy order can
++            # spend its entire stuck window inside negative panel reads and
++            # never reach MISSION_ENTER.  The session probe and the following
++            # ALAS Button click independently enforce the exact map, unique
++            # actionable target, blocker, foreground, and fresh-frame gates.
++            if semantic_adapter is not None:
++                if mission_entry_committed:
++                    if semantic_adapter.open().oracle.operation_siren_mission_list_visible():
++                        mission_entry_committed = False
++                    elif not mission_entry_timer.reached():
++                        continue
++                    else:
++                        mission_entry_committed = False
++                if semantic_adapter.operation_siren_mission_entry_available():
++                    self.device.click(MISSION_ENTER)
++                    mission_entry_committed = True
++                    mission_entry_timer.reset()
++                    confirm_timer.reset()
++                    continue
++
+             # End
+             if self.is_in_os_mission() \
+                     and not self.appear(MISSION_FINISH, offset=(20, 20)) \
+@@ -74,7 +98,7 @@ class MissionHandler(GlobeOperation, ZoneManager):
+                 confirm_timer.reset()
+ 
+             # Click
+-            if self.is_in_map():
++            if semantic_adapter is None and self.is_in_map():
+                 self.wait_os_map_buttons()
+                 if self.appear_then_click(MISSION_ENTER, offset=(200, 5), interval=5):
+                     confirm_timer.reset()
+@@ -122,17 +146,41 @@ class MissionHandler(GlobeOperation, ZoneManager):
+         self.os_mission_enter()
+ 
+         checkout_offset = (20, 20)
+-        if self.appear(MISSION_MONTHLY_BOSS, offset=(20, 20)):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        semantic_oracle = (
++            semantic_adapter.open().oracle
++            if semantic_adapter is not None else None
++        )
++        exclude_monthly_boss = False
++        if semantic_oracle is not None:
++            exclude_monthly_boss = (
++                semantic_oracle.operation_siren_month_boss_difficulty()
++                is not None
++            )
++        if exclude_monthly_boss or self.appear(MISSION_MONTHLY_BOSS, offset=(20, 20)):
+             # If monthly BOSS hasn't been killed, there is always a task.
+             logger.info('Monthly BOSS mission found, checking missions bellow it')
+             checkout_offset = (-20, 100, 20, 150)
+ 
+-        if not self.match_template_color(MISSION_CHECKOUT, offset=checkout_offset):
++        if semantic_oracle is not None:
++            checkout_available = (
++                semantic_oracle.operation_siren_mission_checkout_available(
++                    exclude_monthly_boss=exclude_monthly_boss)
++            )
++        else:
++            checkout_available = self.match_template_color(
++                MISSION_CHECKOUT, offset=checkout_offset)
++        if not checkout_available:
+             # If not having enough items to claim a mission,
+             # there will still be MISSION_CHECKOUT, but button is transparent.
+             # So here needs to use both template matching and color detection.
+             logger.info('No more OS missions')
++            survey = semantic_adapter is not None and getattr(
++                semantic_adapter, 'operation_siren_survey_available', lambda: False
++            )()
+             self.os_mission_quit()
++            if survey:
++                self._exchange_survey()
+             return False
+ 
+         if self.is_in_opsi_explore():
+@@ -150,18 +198,87 @@ class MissionHandler(GlobeOperation, ZoneManager):
+                     return 'pinned_at_archive_zone'
+                 else:
+                     logger.info('Pinned at mission zone')
+-                    self.globe_enter(zone=self.name_to_zone(72))
++                    # Mission checkout pins the real destination; 72 is only
++                    # the upstream placeholder for its original AP flow.
++                    zone = (self.name_to_zone(semantic_oracle.operation_siren_globe_state().zone_name)
++                            if semantic_oracle is not None else self.name_to_zone(72))
++                    self.globe_enter(zone=zone)
+                     return 'pinned_at_mission_zone'
+             if self.is_in_map() and self.info_bar_count():
+                 logger.info('Already at mission zone')
+                 return 'already_at_mission_zone'
+ 
+-            if self.appear_then_click(MISSION_CHECKOUT, offset=checkout_offset, interval=2):
++            if semantic_oracle is not None:
++                checkout_available = (
++                    semantic_oracle.operation_siren_mission_checkout_available(
++                        exclude_monthly_boss=exclude_monthly_boss)
++                )
++                if checkout_available:
++                    semantic_oracle.click_operation_siren_mission_checkout(
++                        exclude_monthly_boss=exclude_monthly_boss)
++            else:
++                checkout_available = self.appear_then_click(
++                    MISSION_CHECKOUT, offset=checkout_offset, interval=2)
++            if checkout_available:
++                if semantic_adapter is not None:
++                    for _ in self.loop():
++                        if semantic_adapter.open().oracle.operation_siren_mission_list_visible():
++                            continue
++                        if self.is_zone_pinned():
++                            if self.get_zone_pinned_name() == 'ARCHIVE':
++                                logger.info('Pinned at archive zone')
++                                self.globe_enter(zone=self.name_to_zone(72))
++                                return 'pinned_at_archive_zone'
++                            logger.info('Pinned at mission zone')
++                            # Mission checkout pins the real destination; 72 is only
++                            # the upstream placeholder for its original AP flow.
++                            zone = (self.name_to_zone(semantic_oracle.operation_siren_globe_state().zone_name)
++                                    if semantic_oracle is not None else self.name_to_zone(72))
++                            self.globe_enter(zone=zone)
++                            return 'pinned_at_mission_zone'
++                        if self.is_in_map() and self.info_bar_count():
++                            logger.info('Already at mission zone')
++                            return 'already_at_mission_zone'
+                 continue
+             if self.handle_popup_confirm('OS_MISSION_CHECKOUT'):
+                 # Popup: Submarine will retreat after exiting current zone.
+                 continue
+ 
++    def _exchange_survey(self):
++        """Exchange one proven CN survey after ordinary missions are exhausted."""
++        from alas_headless import SemanticGateClosed
++        session = self.device.semantic_adapter
++        self.storage_enter()
++        before = session.operation_siren_survey_inventory()
++        self.storage_quit()
++        if before.tickets < 50:
++            logger.info('Not enough special exchange tickets for the survey')
++            return
++        self.os_mission_enter()
++        offer = session.click_operation_siren_survey_offer(before)
++        for _ in self.loop(timeout=10):
++            if session.operation_siren_survey_prompt_visible(before, offer):
++                break
++        else:
++            raise SemanticGateClosed('Survey prompt was not observed after opening the offer')
++        receipt = session.click_operation_siren_survey_confirm(before, offer)
++        for _ in self.loop(timeout=15):
++            if session.operation_siren_survey_reward_visible(receipt):
++                session.click_operation_siren_reward_close()
++                break
++        else:
++            raise SemanticGateClosed('Survey reward missing after submission')
++        for _ in self.loop(timeout=10):
++            if session.operation_siren_survey_list_returned(receipt):
++                break
++        else:
++            raise SemanticGateClosed('Survey mission did not leave the list')
++        self.os_mission_quit()
++        self.storage_enter()
++        session.verify_operation_siren_survey(before, receipt)
++        self.storage_quit()
++        logger.info('Survey exchanged for one Siren logger, 50 special tickets verified')
++
+     def os_mission_overview_accept(self):
+         """
+         Accept all missions in mission overview.
+@@ -178,9 +295,17 @@ class MissionHandler(GlobeOperation, ZoneManager):
+         # is_in_map
+         self.os_map_goto_globe(unpin=False)
+         # is_in_globe
+-        self.ui_click(MISSION_OVERVIEW_ENTER, check_button=MISSION_OVERVIEW_CHECK,
+-                      offset=(200, 20), retry_wait=3, additional=self.handle_manjuu,
+-                      skip_first_screenshot=True)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.refresh_frame()
++            semantic_adapter.open().oracle.click_operation_siren_mission_overview()
++            for _ in self.loop():
++                if self.appear(MISSION_OVERVIEW_CHECK, offset=(200, 20)):
++                    break
++        else:
++            self.ui_click(MISSION_OVERVIEW_ENTER, check_button=MISSION_OVERVIEW_CHECK,
++                          offset=(200, 20), retry_wait=3, additional=self.handle_manjuu,
++                          skip_first_screenshot=True)
+ 
+         timeout = 5
+         accept_button_timer = Timer(timeout)
+@@ -198,7 +323,7 @@ class MissionHandler(GlobeOperation, ZoneManager):
+                 success = False
+                 break
+ 
+-            if self.handle_manjuu():
++            if semantic_adapter is None and self.handle_manjuu():
+                 continue
+             # Click
+             if self.appear_then_click(MISSION_OVERVIEW_ACCEPT, offset=(20, 20), interval=timeout):
+@@ -207,8 +332,15 @@ class MissionHandler(GlobeOperation, ZoneManager):
+                 continue
+ 
+         # is_in_globe
+-        self.ui_back(appear_button=MISSION_OVERVIEW_CHECK, check_button=self.is_in_globe,
+-                     skip_first_screenshot=True)
++        if semantic_adapter is not None:
++            semantic_adapter.refresh_frame()
++            semantic_adapter.open().oracle.click_operation_siren_mission_overview_back()
++            for _ in self.loop():
++                if self.is_in_globe():
++                    break
++        else:
++            self.ui_back(appear_button=MISSION_OVERVIEW_CHECK, check_button=self.is_in_globe,
++                         skip_first_screenshot=True)
+         # is_in_map
+         self.os_globe_goto_map()
+         return success
+diff --git a/module/os_handler/strategic.py b/module/os_handler/strategic.py
+index ee9acb1c4c999bbed141d7d9a50a02f16e8fd368..9c0dc8729682112806a2d0d21460774a1b1a3cc9 100644
+--- a/module/os_handler/strategic.py
++++ b/module/os_handler/strategic.py
+@@ -147,6 +147,14 @@ class StrategicSearchHandler(MapEventHandler):
+             out: IN_MAP, with strategic search running
+         """
+         logger.hr('Strategic search start')
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            receipts = semantic_adapter.start_operation_siren_strategic_search()
++            logger.info(
++                f'Strategic search configured through exact Unity controls '
++                f'({len(receipts)} actions)'
++            )
++            return True
+         for _ in range(3):
+             self.strategy_search_enter()
+             self.strategic_search_set_tab()

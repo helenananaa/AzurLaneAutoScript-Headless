@@ -15,7 +15,7 @@ from scripts.python.build_alas_patch_series import (
 )
 
 
-UPSTREAM_COMMIT = "81ccf63b4540f00241628c82a58c02c7a2bb11af"
+UPSTREAM_COMMIT = "d6b0e87e0ae7783231e72d7b3a283f951fc37928"
 
 
 class TemporarySeries:

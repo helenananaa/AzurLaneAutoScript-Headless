@@ -1,0 +1,1962 @@
+diff --git a/module/os/camera.py b/module/os/camera.py
+index d9d35a45a07fe4e4fef3b92aa9b8d7f785b3ca1c..6bf23a25b500815facc682d21e555d58f4b981ba 100644
+--- a/module/os/camera.py
++++ b/module/os/camera.py
+@@ -25,6 +25,27 @@ class OSCamera(OSMapOperation, Camera):
+     def _map_swipe(self, vector, box=(239, 128, 993, 628)):
+         return super()._map_swipe(vector, box=box)
+ 
++    def _update_view(self):
++        # Original Camera owns outside-map recovery and its existing retries.
++        return super()._update_view()
++
++    def _load_semantic_os_view(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is None:
++            return super()._update_view()
++        from module.os_handler.assets import AUTO_SEARCH_REWARD
++        if self.appear(AUTO_SEARCH_REWARD, offset=(50, 50)):
++            # Camera._update_view owns reward dismissal and the next refresh.
++            raise MapDetectionError('AUTO_SEARCH_REWARD covers the semantic map')
++        from alas_headless.alas_opsi_camera_view import install_alas_opsi_camera_view
++        shape = location_ensure(self.zone.shape)
++        geometry = semantic_adapter.operation_siren_map_geometry(
++            self.zone.cn, rows=shape[1] + 1, columns=shape[0] + 1)
++        observed = install_alas_opsi_camera_view(self, geometry)
++        logger.info(f'Semantic OS camera view: camera={observed.camera_location}, '
++                    f'visible={len(observed.visible_nodes)}, generation={observed.generation}')
++        return True
++
+     def _view_init(self):
+         if not hasattr(self, 'view'):
+             storage = ((10, 7), [(110.307, 103.657), (1012.311, 103.657), (-32.959, 600.567), (1113.057, 600.567)])
+@@ -112,6 +133,9 @@ class OSCamera(OSMapOperation, Camera):
+         Similar to `Camera.update()`, but for OPSI.
+         """
+         # self.device.screenshot()
++        if getattr(self.device, 'semantic_adapter', None) is not None:
++            self._update_view()
++            return
+         self._view_init()
+ 
+         try:
+diff --git a/module/os/fleet.py b/module/os/fleet.py
+index 55851de59cc5d9c99cb08559b842f1677b62f08c..71985ddbe6980b3ba6d512f5f85fdd85e76a761e 100644
+--- a/module/os/fleet.py
++++ b/module/os/fleet.py
+@@ -3,6 +3,8 @@ import re
+ import inflection
+ import numpy as np
+ 
++from alas_headless import SemanticGateClosed
++
+ from module.base.button import Button, ButtonGrid
+ from module.base.filter import Filter
+ from module.base.timer import Timer
+@@ -67,6 +69,85 @@ FLEET_LOW_RESOLVE = Button(
+ 
+ 
+ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
++    def semantic_current_fleet_unavailable(
++        self, attempts=5, clear_samples_required=3
++    ):
++        """Return ``(needs_repair, low_resolve)`` in semantic mode.
++
++        Fleet selection publishes its selected number before the left portrait
++        and map chibi finish remounting.  Retry only that exact incomplete-map
++        observation; repair remains a separate, higher-priority state.
++        """
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is None:
++            return None
++
++        from alas_headless import SemanticGateClosed
++
++        clear_samples = 0
++        for attempt in range(attempts):
++            needs_repair = (
++                semantic_session.operation_siren_current_fleet_needs_repair()
++            )
++            if needs_repair:
++                return True, False
++            try:
++                low_resolve = (
++                    semantic_session.operation_siren_current_fleet_defeated()
++                )
++                if low_resolve:
++                    return False, True
++                clear_samples += 1
++                if clear_samples >= clear_samples_required:
++                    return False, False
++            except SemanticGateClosed:
++                if attempt >= attempts - 1:
++                    raise
++                clear_samples = 0
++            if attempt < attempts - 1:
++                self.device.sleep(0.5)
++                semantic_session.refresh_frame()
++
++        raise SemanticGateClosed(
++            'Operation Siren fleet availability did not become stable'
++        )
++
++    def semantic_month_boss_leave_boss_cell(self, drop=None):
++        """Walk the selected fleet off the boss event cell.
++
++        A skipped fleet sitting on the boss shadow steals the next fleet's
++        boss click and remounts ``fleet_bar`` onto that neighbour.
++        """
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is None:
++            return
++        semantic_session.refresh_frame()
++        if semantic_session.operation_siren_low_resolve_prompt_visible():
++            semantic_session.click_operation_siren_low_resolve_cancel()
++            semantic_session.refresh_frame()
++        bosses = set(semantic_session.operation_siren_radar_targets('boss'))
++        for step in (
++            (-1, 0), (1, 0), (0, 1), (0, -1),
++            (-1, -1), (1, -1), (-1, 1), (1, 1),
++        ):
++            if step in bosses:
++                continue
++            logger.info(f'Move unavailable fleet off boss cell by {step}')
++            semantic_session.click_operation_siren_relative_grid(step)
++            result = self.wait_until_walk_stable(
++                confirm_timer=Timer(4, count=6),
++                walk_out_of_step=False,
++                drop=drop,
++            )
++            if 'fleet_unavailable' in str(result):
++                semantic_session.refresh_frame()
++                bosses = set(semantic_session.operation_siren_radar_targets('boss'))
++                continue
++            return
++        raise SemanticGateClosed(
++            'Operation Siren unavailable fleet has no adjacent cell off the boss'
++        )
++
+     def _goto(self, location, expected=''):
+         super()._goto(location, expected)
+         self.predict_radar()
+@@ -178,8 +259,13 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+         Calculate current HP, also detects the wrench (Ship died, need to repair)
+         """
+         super().hp_get()
+-        ship_icon = self._hp_grid().crop((0, -67, 67, 0))
+-        need_repair = [TEMPLATE_EMPTY_HP.match(self.image_crop(button, copy=False)) for button in ship_icon.buttons]
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            need_repair = list(semantic_session.operation_siren_need_repair())
++        else:
++            ship_icon = self._hp_grid().crop((0, -67, 67, 0))
++            need_repair = [TEMPLATE_EMPTY_HP.match(self.image_crop(button, copy=False)) for button in ship_icon.buttons]
+         self.need_repair = need_repair
+         logger.attr('Repair icon', need_repair)
+ 
+@@ -202,6 +288,10 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+         """
+         Whether low resolve debuff appears on current fleet
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            return semantic_session.operation_siren_low_resolve_visible()
+         return self.image_color_count(
+             FLEET_LOW_RESOLVE, color=FLEET_LOW_RESOLVE.color, threshold=30, count=250)
+ 
+@@ -235,6 +325,20 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+         DETECTION_BACKEND must be 'homography'.
+         """
+         logger.hr('Wait until camera stable')
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is not None:
++            # Re-selecting the current fleet starts a short deterministic
++            # camera tween.  The selector closure already proves the refocus
++            # action; wait for the typed local-map shell to survive it.
++            confirm_timer = Timer(1.0, count=3).start()
++            for _ in self.loop(skip_first=skip_first_screenshot):
++                if semantic_session.operation_siren_map_visible():
++                    if confirm_timer.reached():
++                        break
++                else:
++                    confirm_timer.reset()
++            logger.info('Camera stabled (typed local map)')
++            return
+         record = None
+         confirm_timer = Timer(0.6, count=2).start()
+         for _ in self.loop(skip_first=skip_first_screenshot):
+@@ -290,6 +394,64 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+                 return False
+             return self.is_in_map()
+ 
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is not None:
++            # The semantic runtime has explicit map and combat identities, so
++            # it does not need the legacy pixel/homography stability loop.
++            # Keep the same bounded confirmation delay for ordinary movement,
++            # and hand a boss encounter to the existing combat state machine.
++            from alas_headless import SemanticGateClosed
++            self.device.stuck_record_clear()
++            for _ in self.loop(skip_first=skip_first_screenshot):
++                # Preserve ALAS' map-event owner while typed state replaces
++                # pixel/homography movement observations. Story choices and
++                # ordinary rewards can interrupt the same walk.
++                event = self.handle_map_event(drop=drop)
++                if event:
++                    confirm_timer.reset()
++                    stuck_timer.reset()
++                    result.add('event')
++                    if event == 'story_skip':
++                        clicked_story = True
++                    elif event == 'map_get_items':
++                        if clicked_story:
++                            logger.info('Got items from story')
++                            self.device.click_record_clear()
++                            clicked_story = False
++                    else:
++                        clicked_story = False
++                    continue
++                if self.handle_popup_confirm('WALK_UNTIL_STABLE'):
++                    confirm_timer.reset()
++                    stuck_timer.reset()
++                    continue
++                if semantic_session.operation_siren_low_resolve_prompt_visible():
++                    semantic_session.click_operation_siren_low_resolve_cancel()
++                    result.add('fleet_unavailable')
++                    break
++                if self.combat_appear():
++                    self.combat(
++                        expected_end=abyssal_expected_end,
++                        fleet_index=self.fleet_show_index,
++                        save_get_items=drop,
++                    )
++                    result.add('event')
++                    break
++                # Do not treat a one-frame map-chibi damage mark as defeat
++                # while walking.  Stacked fleets in a locked room can show
++                # another fleet's mark; original ALAS only skips after that
++                # fleet's own fight.  The exact 士气过低 prompt above remains
++                # the in-walk stop.
++                if semantic_session.operation_siren_map_visible():
++                    if confirm_timer.reached():
++                        break
++                else:
++                    confirm_timer.reset()
++            result = '_'.join(result)
++            logger.info(f'Walk stabled, result: {result}')
++            self.device.screenshot_interval_set()
++            return result
++
+         for _ in self.loop(skip_first=skip_first_screenshot):
+             # Map event
+             event = self.handle_map_event(drop=drop)
+@@ -425,6 +587,38 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+         Returns:
+             bool: If reset
+         """
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is not None:
++            current_fleet = semantic_session.operation_siren_current_fleet()
++            if not semantic_session.operation_siren_fleet_selector_open():
++                receipt = semantic_session.click_operation_siren_fleet_bar()
++                for _ in self.loop(skip_first=False, timeout=30):
++                    if semantic_session.operation_siren_fleet_selector_open():
++                        break
++                else:
++                    oracle = semantic_session.open().oracle
++                    if oracle.operation_siren_local_map_visible():
++                        from alas_headless.oracle.errors import SemanticNavigationPending
++                        raise SemanticNavigationPending(
++                            receipt.semantic_id, receipt, oracle.read_state().generation,
++                            'Fleet selector did not open; current local map remains healthy',
++                        )
++                    from alas_headless import SemanticGateClosed
++                    raise SemanticGateClosed('Fleet selector did not open; owning map is unavailable')
++            receipt = semantic_session.click_operation_siren_fleet_selector(current_fleet)
++            for _ in self.loop(skip_first=False, timeout=30):
++                if not semantic_session.operation_siren_fleet_selector_open():
++                    break
++            else:
++                oracle = semantic_session.open().oracle
++                # The last loop observation proves the complete selector is
++                # still mounted. Do not replay its accepted selection input.
++                from alas_headless.oracle.errors import SemanticNavigationPending
++                raise SemanticNavigationPending(
++                    receipt.semantic_id, receipt, oracle.read_state().generation,
++                    'Fleet selector did not close after selection',
++                )
++            return True
+         current_fleet = self.fleet_selector.get()
+         if not current_fleet:
+             logger.warning('Failed to get OpSi fleet')
+@@ -445,6 +639,31 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+             MapWalkError: If unable to goto such grid.
+                 Probably clicking at land, center of port, or fleet itself.
+         """
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is not None:
++            for _ in range(24):
++                self.device.screenshot()
++                if allow_port_arrive and self.appear(PORT_ENTER, offset=(20, 20)):
++                    logger.info('Arrive port (typed port entrance)')
++                    return
++                targets = semantic_session.operation_siren_radar_targets('port')
++                if len(targets) != 1:
++                    raise MapWalkError('typed port radar target is absent or ambiguous')
++                grid = targets[0]
++                logger.info(f'Typed port route at {grid}')
++                if grid == (0, 0):
++                    if allow_port_arrive:
++                        self.device.sleep(0.5)
++                        continue
++                    return
++                step = (
++                    max(-4, min(3, grid[0])),
++                    max(-2, min(2, grid[1])),
++                )
++                semantic_session.click_operation_siren_relative_grid(step)
++                self.wait_until_walk_stable()
++            raise MapWalkError('typed port route did not reach the entrance')
++
+         confirm_timer = Timer(3, count=6).start()
+         while 1:
+             # Calculate destination
+@@ -494,6 +713,10 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+         Returns:
+             bool: If switched.
+         """
++        from alas_headless import validate_alas_opsi_fleet_selection
++
++        fleet_config = validate_alas_opsi_fleet_selection(fleet=index)
++        index = fleet_config.fleet
+         logger.hr(f'Fleet set to {index}')
+         if self.fleet_selector.ensure_to_be(index):
+             self.wait_until_camera_stable()
+@@ -506,7 +729,13 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+         Returns:
+             list: List of BossFleet or str. Such as [Fleet-4, 'CallSubmarine', Fleet-2, Fleet-3, Fleet-1].
+         """
+-        FLEET_FILTER.load(self.config.OpsiFleetFilter_Filter)
++        from alas_headless import validate_alas_opsi_fleet_filter
++
++        fleet_filter = validate_alas_opsi_fleet_filter(
++            value=self.config.OpsiFleetFilter_Filter,
++            filter_=FLEET_FILTER,
++        )
++        FLEET_FILTER.load(fleet_filter)
+         fleets = FLEET_FILTER.apply([BossFleet(f) for f in [1, 2, 3, 4]])
+ 
+         # Set standby location
+@@ -523,6 +752,176 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+         logger.hr('Relative goto')
+         logger.info(f'Relative goto, {dict_to_kv(kwargs)}')
+ 
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is not None:
++            from alas_headless import SemanticGateClosed
++            self.device.stuck_record_clear()
++            reviewed_kinds = {
++                'is_port': 'port',
++                'is_exclamation': 'task',
++                # Translate original RadarGrid.predict_question() (white ``?``)
++                # rather than inventing a second radar taxonomy.
++                'is_question': 'question',
++            }
++            selected = [
++                kind for flag, kind in reviewed_kinds.items()
++                if kwargs.get(flag) is True
++            ]
++            if len(selected) != 1:
++                raise SemanticGateClosed(
++                    'Operation Siren relative target is absent or ambiguous'
++                )
++            grids = list(
++                semantic_session.operation_siren_radar_targets(selected[0])
++            )
++            logger.info(
++                f'Typed relative targets kind={selected[0]}, grids={grids}, '
++                f'index={index}, offset={relative_position}'
++            )
++            if near_by:
++                grids.sort(key=lambda grid: np.linalg.norm(grid))
++            if not grids:
++                logger.info('No position to goto, stop')
++            elif not 0 <= index < len(grids):
++                # Match SelectedGrids.__getitem__: month-boss routing uses
++                # this IndexError to select its single-waypoint fallback.
++                raise IndexError(index)
++            else:
++                grid = np.add(location_ensure(grids[index]), relative_position)
++                grid = point_limit(grid, area=(-4, -2, 3, 2))
++                if has_fleet_step:
++                    grid = limit_walk(grid)
++                # Monthly-boss hard uses the same wormhole entrance as
++                # normal.  Click that owned chongdong event rather than a
++                # bare cell or the nearby right-hand buoy.
++                prefer_adjacent_event = selected[0] == 'question'
++                if selected[0] == 'question':
++                    switches = set(
++                        semantic_session.operation_siren_radar_targets(
++                            'switch'
++                        )
++                    )
++                    question_waypoints = set(grids)
++                    crossings = []
++                    grid_x, grid_y = (int(grid[0]), int(grid[1]))
++                    for candidate in switches - question_waypoints:
++                        x, y = candidate
++                        if (
++                                abs(x) + abs(y) == 1
++                                and grid_x * y == grid_y * x
++                                and grid_x * x + grid_y * y > 0
++                        ):
++                            crossings.append(candidate)
++                    if len(crossings) > 1:
++                        raise SemanticGateClosed(
++                            'Operation Siren adjacent route event is ambiguous'
++                        )
++                    if crossings:
++                        # Arbiter hard rooms place an exact taban_jinzhi
++                        # switch between the fleet and the requested grid.
++                        # Clicking the grid beyond the closed switch is
++                        # ignored by the game; activate the owned adjacent
++                        # event instead, then let the normal radar loop prove
++                        # that the boss became reachable.
++                        grid = np.array(crossings[0])
++                        prefer_adjacent_event = True
++                logger.info(f'Typed relative click grid={tuple(grid)}')
++                clicked_before = tuple(
++                    tuple(int(value) for value in item) for item in grids
++                )
++                click_target = tuple(int(value) for value in grid)
++                try:
++                    semantic_session.click_operation_siren_relative_grid(
++                        click_target,
++                        prefer_adjacent_event=prefer_adjacent_event,
++                        fleet_relative=self.config.task.command == 'OpsiMonthBoss',
++                    )
++                except SemanticGateClosed as exc:
++                    if 'relative target grid is absent' not in str(exc):
++                        raise
++                    self.device.screenshot()
++                    semantic_session.click_operation_siren_relative_grid(
++                        click_target,
++                        prefer_adjacent_event=prefer_adjacent_event,
++                        fleet_relative=self.config.task.command == 'OpsiMonthBoss',
++                    )
++                moved = Timer(12, count=30).start()
++                while 1:
++                    self.device.screenshot()
++                    if self.appear(MAP_EXIT, offset=(20, 20)):
++                        return
++                    try:
++                        current = tuple(
++                            semantic_session.operation_siren_radar_targets(
++                                selected[0]
++                            )
++                        )
++                    except SemanticGateClosed:
++                        break
++                    if current != clicked_before:
++                        break
++                    if moved.reached():
++                        logger.info(
++                            'Typed relative click did not move the fleet'
++                        )
++                        if self.config.task.command == 'OpsiMonthBoss':
++                            from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                            raise AlasSemanticActionDeferred('Arbiter approach did not change the radar')
++                        if selected[0] == 'question':
++                            # Selecting the event cell without walking locks
++                            # later OS movement until the fleet is clicked.
++                            semantic_session.click_operation_siren_relative_grid(
++                                (0, 0)
++                            )
++                        break
++            stable = Timer(1.5, count=4).start()
++            timeout = Timer(30, count=80).start()
++            previous = None
++            while 1:
++                self.device.screenshot()
++                try:
++                    current = tuple(
++                        semantic_session.operation_siren_radar_targets(selected[0])
++                    )
++                except SemanticGateClosed:
++                    if selected[0] in ('task', 'guidepost', 'question'):
++                        transition = Timer(15, count=40).start()
++                        while not transition.reached():
++                            self.device.screenshot()
++                            if self.appear(MAP_EXIT, offset=(20, 20)):
++                                return
++                            if selected[0] in ('guidepost', 'question'):
++                                try:
++                                    current = tuple(
++                                        semantic_session.operation_siren_radar_targets(
++                                            selected[0]
++                                        )
++                                    )
++                                    break
++                                except SemanticGateClosed:
++                                    continue
++                        else:
++                            raise SemanticGateClosed(
++                                'Operation Siren room transition did not expose exit'
++                            )
++                        if selected[0] in ('guidepost', 'question'):
++                            continue
++                        raise SemanticGateClosed(
++                            'Operation Siren room transition did not expose exit'
++                        )
++                    raise
++                if current == previous:
++                    if stable.reached():
++                        break
++                else:
++                    previous = current
++                    stable.reset()
++                if timeout.reached():
++                    raise SemanticGateClosed(
++                        'Operation Siren typed walk did not become stable'
++                    )
++            return
++
+         # Update local view
+         # Not screenshots taking, reuse the old one
+         self.update_os()
+@@ -559,6 +958,14 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+             # 2 grids below the entrance
+             self.relative_goto(has_fleet_step=True, near_by=True, relative_position=(3, -2), is_port=True)
+ 
++            semantic_session = getattr(self.device, 'semantic_adapter', None)
++            if semantic_session is not None:
++                ports = semantic_session.operation_siren_radar_targets('port')
++                if (-3, 2) in ports:
++                    logger.info('At room entrance')
++                    break
++                continue
++
+             self.update_os()
+             self.predict()
+             self.predict_radar()
+@@ -576,7 +983,19 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+             if is_normal:
+                 self.relative_goto(has_fleet_step=True, near_by=True, is_exclamation=True)
+             else:
+-                if self.radar.select(is_exclamation=True).count:
++                # Same entrance as normal.  Original ALAS prefers the yellow
++                # ``!`` when it is still on that wormhole; otherwise the
++                # white ``?`` that joins to the wormhole, not the right buoy.
++                semantic_session = getattr(self.device, 'semantic_adapter', None)
++                if semantic_session is not None:
++                    has_exclamation = bool(
++                        semantic_session.operation_siren_radar_targets('task')
++                    )
++                else:
++                    has_exclamation = bool(
++                        self.radar.select(is_exclamation=True).count
++                    )
++                if has_exclamation:
+                     logger.warning('Trying to enter month boss hard mode but is_exclamation exists')
+                     self.relative_goto(has_fleet_step=True, near_by=True, is_exclamation=True)
+                 else:
+@@ -584,6 +1003,55 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+ 
+     def question_goto(self, has_fleet_step=False):
+         logger.hr('Question goto')
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is not None:
++            from alas_headless import SemanticGateClosed
++            refocused = False
++            last_question = None
++            while 1:
++                grids = list(
++                    semantic_session.operation_siren_radar_targets('question')
++                )
++                if not grids:
++                    logger.info('No question mark to goto, stop')
++                    break
++                grid = point_limit(
++                    location_ensure(grids[0]), area=(-4, -2, 3, 2)
++                )
++                if has_fleet_step:
++                    grid = limit_walk(grid)
++                if tuple(grid) == (0, 0):
++                    logger.info('Question mark is under current fleet')
++                    break
++                # Consecutive platforms can both be two cells ahead.
++                # Re-prove a different native destination before moving again.
++                previous = {'previous_question': last_question} if last_question is not None else {}
++                try:
++                    receipt = semantic_session.click_operation_siren_relative_grid(
++                        tuple(int(value) for value in grid),
++                        prefer_adjacent_event=True,
++                        fleet_relative=True,
++                        **previous,
++                    )
++                except SemanticGateClosed as exc:
++                    if refocused or str(exc) not in (
++                        'operation siren camera center grid is absent or ambiguous',
++                        'operation siren relative target grid is absent or ambiguous',
++                    ):
++                        raise
++                    logger.info('Refocus fleet before typed question movement')
++                    if not self.fleet_reset_view():
++                        raise
++                    refocused = True
++                    self.wait_until_camera_stable()
++                    continue
++                refocused = False
++                last_question = receipt
++                self.wait_until_walk_stable(
++                    confirm_timer=Timer(1.5, count=4),
++                    walk_out_of_step=False,
++                )
++            return
+         while 1:
+             # A game bug that AUTO_SEARCH_REWARD from the last cleared zone popups
+             if self.appear_then_click(AUTO_SEARCH_REWARD, offset=(50, 50), interval=3):
+@@ -646,9 +1114,137 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+     def boss_goto(self, location=(0, 0), has_fleet_step=False, drop=None, is_month=False):
+         logger.hr('BOSS goto')
+ 
+-        if is_month:
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if is_month and semantic_session is None:
+             self.month_boss_goto_additional(location=location, has_fleet_step=has_fleet_step, drop=drop)
+ 
++        if semantic_session is not None:
++            # Capture the fleet this turn selected.  Clicking a stacked boss
++            # cell can remount fleet_bar onto a neighbour that already lost;
++            # that HUD number must not skip the remaining fleets.
++            intended_fleet = semantic_session.operation_siren_current_fleet()
++            restores = 0
++            last_target = None
++            while 1:
++                unavailable = False
++                if is_month:
++                    try:
++                        current = semantic_session.operation_siren_current_fleet()
++                    except SemanticGateClosed as exc:
++                        if str(exc) not in (
++                            'operation siren selected-fleet map anchor is '
++                            'absent or ambiguous',
++                            'operation siren current fleet is absent or ambiguous',
++                        ):
++                            raise
++                        logger.info(
++                            'Defer overlapped fleet state to exact boss prompt'
++                        )
++                    else:
++                        if current != intended_fleet:
++                            restores += 1
++                            if restores > 3:
++                                raise SemanticGateClosed(
++                                    'Operation Siren month-boss fleet drifted '
++                                    'after bounded restores'
++                                )
++                            logger.info(
++                                f'Covering fleet {current} stole the boss click; '
++                                f'move it off then restore fleet {intended_fleet}'
++                            )
++                            self.semantic_month_boss_leave_boss_cell(drop=drop)
++                            if (0, 0) in semantic_session.operation_siren_radar_targets('boss'):
++                                from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                                raise AlasSemanticActionDeferred('Covering fleet did not leave the Arbiter cell')
++                            self.fleet_set(intended_fleet)
++                            last_target = None
++                            continue
++                        unavailable = (
++                            semantic_session.operation_siren_fleet_already_defeated(
++                                intended_fleet
++                            )
++                            or semantic_session.operation_siren_current_fleet_needs_repair()
++                        )
++                if unavailable:
++                    logger.warning(
++                        'Current fleet became unavailable before boss movement'
++                    )
++                    return
++                grids = list(
++                    semantic_session.operation_siren_radar_targets('boss')
++                )
++                if not grids:
++                    logger.info('No boss to goto, stop')
++                    break
++                if len(grids) != 1:
++                    raise SemanticGateClosed(
++                        'Operation Siren boss target is ambiguous'
++                    )
++                target = tuple(
++                    int(value)
++                    for value in np.add(location_ensure(grids[0]), location)
++                )
++                if not (-4 <= target[0] <= 3 and -2 <= target[1] <= 2):
++                    step = point_limit(target, area=(-4, -2, 3, 2))
++                    if has_fleet_step:
++                        step = limit_walk(step)
++                    logger.info(
++                        f'Boss target {target} is outside the safe viewport; '
++                        f'move by exact grid {tuple(step)}'
++                    )
++                    semantic_session.click_operation_siren_relative_grid(
++                        tuple(int(value) for value in step), fleet_relative=is_month
++                    )
++                    self.wait_until_walk_stable(
++                        confirm_timer=Timer(4, count=6),
++                        walk_out_of_step=False,
++                        drop=drop,
++                    )
++                    if is_month and list(semantic_session.operation_siren_radar_targets('boss')) == grids:
++                        from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                        raise AlasSemanticActionDeferred('Monthly boss did not move relative to the fleet')
++                    continue
++                if target == (0, 0):
++                    logger.info(
++                        f'Boss shares the fleet cell; click its exact event {location}'
++                    )
++                if is_month and last_target == target:
++                    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                    raise AlasSemanticActionDeferred('Arbiter position unchanged after the previous challenge input')
++                semantic_session.begin_operation_siren_boss_combat()
++                try:
++                    semantic_session.click_operation_siren_radar_boss(
++                        target
++                    )
++                    last_target = target
++                except SemanticGateClosed as exc:
++                    if 'boss target changed before input' not in str(exc):
++                        raise
++                    # The radar walk after a question waypoint can still be
++                    # settling when the first boss snapshot is taken.  Re-read
++                    # the exact remaining boss instead of clicking a stale
++                    # relative cell.
++                    logger.info(
++                        'Boss radar moved before input, re-prove the target'
++                    )
++                    self.device.screenshot()
++                    continue
++                walk_result = self.wait_until_walk_stable(
++                    confirm_timer=Timer(4, count=6),
++                    walk_out_of_step=False,
++                    drop=drop,
++                )
++                # Only the exact 士气过低 prompt (recorded as fleet_unavailable)
++                # means this fleet already lost.  Map-chibi or stacked-fleet
++                # HUD reads after a boss click must not skip the remaining
++                # fleets before they fight.
++                if 'fleet_unavailable' in str(walk_result):
++                    logger.warning('Current fleet is unavailable; rotate to the next fleet')
++                    if is_month:
++                        self.semantic_month_boss_leave_boss_cell(drop=drop)
++                    return
++            return
++
+         while 1:
+             # Update local view
+             # Not screenshots taking, reuse the old one
+@@ -757,6 +1353,76 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+                     logger.info('Fleet left boss, current fleet found')
+                     break
+ 
++    def semantic_prepare_month_boss(self, difficulty='normal'):
++        """Approach a reviewed plate or buoy until the selected Arbiter is visible."""
++        from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++        session = self.device.semantic_adapter
++        previous = None
++        for _ in range(5):
++            for attempt in range(12):
++                try:
++                    route = session.operation_siren_month_boss_route(difficulty)
++                except SemanticGateClosed as exc:
++                    waiting_for_switch = (
++                        previous is not None and str(exc) == 'selected Arbiter map is not fully visible'
++                    )
++                    if not waiting_for_switch and str(exc) not in (
++                            'Arbiter radar and map cells disagree',
++                            'Arbiter fleet position is not stable',
++                            'Arbiter marker has no matching model'):
++                        raise
++                else:
++                    if route.exit_portal is not None:
++                        return True
++                    if route.boss is not None:
++                        return False
++                    if route.switch not in (None, (0, 0)) or (route.buoy and route.switch is None):
++                        break
++                self.device.sleep(0.35)
++            else:
++                raise AlasSemanticActionDeferred('Arbiter target not yet proven in the selected room')
++            if route.switch is not None:
++                grid = route.switch
++            else:
++                # Original first question leg from the buoy. Do not walk
++                # toward an unobserved boss or treat an empty radar as victory.
++                grid = np.add(route.buoy, (1, -6))
++            grid = limit_walk(point_limit(grid, area=(-4, -2, 3, 2)))
++            step = tuple(int(value) for value in grid)
++            if step == (0, 0):
++                raise AlasSemanticActionDeferred('Monthly waypoint is already occupied without a boss')
++            logger.info(f'Approach monthly waypoint via {step}')
++            previous = session.click_operation_siren_month_waypoint(route, step, previous)
++            self.wait_until_walk_stable(confirm_timer=Timer(1.5, count=4), walk_out_of_step=False)
++        raise AlasSemanticActionDeferred('Monthly waypoint limit reached without a boss')
++
++    def semantic_month_boss_rewards(self):
++        """A phase reward can mount after the fleet has returned to the local map."""
++        session = self.device.semantic_adapter
++        exposed = 0
++        for _ in range(24):
++            self.device.sleep(0.4)
++            self.device.screenshot()
++            # The hard clear can have two phase drops, a confirmation and a
++            # final mission drop. Every page is checked afresh at dispatch.
++            if session.operation_siren_reward_visible():
++                if not self.handle_map_get_items():
++                    raise SemanticGateClosed('Monthly battle reward is still covering the fleet')
++                exposed = 0
++                continue
++            observation = session.open()._require_frame_observation_oracle()
++            if observation.event_story_dialogue_visible():
++                self.story_skip()
++                exposed = 0
++                continue
++            if session.operation_siren_map_visible():
++                exposed += 1
++                if exposed >= 5:
++                    return
++            else:
++                exposed = 0
++        raise SemanticGateClosed('Monthly battle did not return to an exposed local map')
++
+     def boss_clear(self, has_fleet_step=True, is_month=False):
+         """
+         All fleets take turns in attacking the boss.
+@@ -783,7 +1449,14 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+             for fleet in fleets:
+                 logger.hr(f'Turn: {fleet}', level=2)
+                 if not isinstance(fleet, BossFleet):
+-                    self.os_order_execute(recon_scan=False, submarine_call=True)
++                    semantic_session = getattr(self.device, 'semantic_adapter', None)
++                    if (
++                        semantic_session is not None
++                        and self.appear(MAP_EXIT, offset=(20, 20))
++                    ):
++                        logger.info('Skip submarine order inside a locked boss room')
++                    else:
++                        self.os_order_execute(recon_scan=False, submarine_call=True)
+                     continue
+ 
+                 # Switch fleet
+@@ -801,16 +1474,70 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+                         pass
+ 
+                 # Check fleet
+-                self.handle_os_map_fleet_lock(enable=False)
+-                if self.fleet_low_resolve_appear():
++                semantic_session = getattr(self.device, 'semantic_adapter', None)
++                in_semantic_boss_room = bool(
++                    semantic_session is not None
++                    and self.appear(MAP_EXIT, offset=(20, 20))
++                )
++                if not in_semantic_boss_room:
++                    self.handle_os_map_fleet_lock(enable=False)
++                if in_semantic_boss_room:
++                    try:
++                        fleet_defeated = (
++                            semantic_session.operation_siren_fleet_already_defeated(
++                                fleet.fleet_index
++                            )
++                        )
++                        if not fleet_defeated:
++                            current = semantic_session.operation_siren_current_fleet()
++                            if current == fleet.fleet_index:
++                                fleet_defeated = (
++                                    semantic_session.operation_siren_current_fleet_needs_repair()
++                                )
++                    except SemanticGateClosed as exc:
++                        if str(exc) not in (
++                            'operation siren selected-fleet map anchor is '
++                            'absent or ambiguous',
++                            'operation siren current fleet is absent or ambiguous',
++                        ):
++                            raise
++                        logger.info(
++                            'Defer overlapped fleet state to exact boss prompt'
++                        )
++                        fleet_defeated = False
++                else:
++                    fleet_defeated = self.fleet_low_resolve_appear()
++                if fleet_defeated:
+                     logger.warning('Skip using current fleet because of the low resolve debuff')
+-                    self.boss_goto(location=fleet.standby_loca, has_fleet_step=has_fleet_step, drop=drop,
+-                                   is_month=is_month)
++                    # Selecting the next fleet is sufficient in the retained
++                    # semantic boss room.  A defeated fleet cannot move out of
++                    # the boss cell, so do not send it another movement order.
++                    if not in_semantic_boss_room:
++                        self.boss_goto(location=fleet.standby_loca, has_fleet_step=has_fleet_step, drop=drop,
++                                       is_month=is_month)
+                     continue
+ 
+                 # Ensure boss is appear
+                 if is_month:
+-                    while not self.radar.select(is_enemy=True):
++                    def month_boss_visible():
++                        if semantic_session is not None:
++                            return bool(
++                                semantic_session.operation_siren_radar_targets(
++                                    'boss'
++                                )
++                            )
++                        return bool(self.radar.select(is_enemy=True))
++
++                    if in_semantic_boss_room:
++                        difficulty = semantic_session.operation_siren_month_boss_room_difficulty()
++                        if self.semantic_prepare_month_boss(difficulty):
++                            logger.info('Confirmed the completed Arbiter exit portal')
++                            self.map_exit()
++                            return True
++                        if not month_boss_visible():
++                            from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                            raise AlasSemanticActionDeferred('A missing Arbiter marker is not a victory')
++                    while not in_semantic_boss_room and not month_boss_visible():
+                         self.relative_goto(has_fleet_step=True, is_question=True, relative_position=(1, -6), index=0)
+                         try:
+                             self.relative_goto(has_fleet_step=True, is_question=True, index=1)
+@@ -822,6 +1549,47 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+                 self.boss_goto(location=(0, 0), has_fleet_step=has_fleet_step, drop=drop, is_month=is_month)
+ 
+                 # End
++                if in_semantic_boss_room:
++                    if is_month:
++                        self.semantic_month_boss_rewards()
++                    if not self.appear(MAP_EXIT, offset=(20, 20)):
++                        # A failed fourth attempt is the one retained-room
++                        # transition that removes MAP_EXIT: the client has
++                        # already returned to the ordinary map.  Boss absence
++                        # there is challenge failure, not victory.
++                        logger.critical(
++                            'Boss challenge failed and returned after all fleets were defeated'
++                        )
++                        return False
++                    boss_targets = tuple(
++                        semantic_session.operation_siren_radar_targets('boss')
++                    )
++                    # A cleared abyssal boss keeps its typed radar marker on
++                    # the fleet cell until the room is exited.  A failed or
++                    # timed-out fleet on the same cell has the exact low-
++                    # resolve/agony state handled below, so the combination is
++                    # unambiguous after the combat/result loop returns.
++                    boss_remaining = not (
++                        not boss_targets
++                        or (
++                            boss_targets == ((0, 0),)
++                            and not any(self.semantic_current_fleet_unavailable())
++                        )
++                    )
++                    if not boss_remaining and is_month:
++                        if semantic_session.operation_siren_month_boss_route(difficulty).exit_portal is None:
++                            from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                            raise AlasSemanticActionDeferred('Monthly clear requires an Arbiter exit portal')
++                    if not boss_remaining:
++                        logger.info('BOSS clear')
++                        self.map_exit()
++                        return True
++                    # The boss remains after this attempt.  Keep the defeated
++                    # fleet in place and select the next configured fleet.
++                    # If every fleet is defeated the loop exhausts and reports
++                    # challenge failure below.
++                    continue
++
+                 self.predict_radar()
+                 if self.radar.select(is_question=True):
+                     logger.info('BOSS clear')
+@@ -840,6 +1608,22 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+                     break
+ 
+         logger.critical('Unable to clear boss, fleets exhausted')
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is not None:
++            # The fourth defeat can return to the ordinary map between the
++            # last walk-stable sample and this cleanup branch.  Revalidate the
++            # exact local-map shell before deciding that a retained-room exit
++            # click is still owned.
++            semantic_session.refresh_frame()
++        if (
++            semantic_session is not None
++            and self.appear(MAP_EXIT, offset=(20, 20))
++        ):
++            # Monthly Arbiter and abyssal rooms retain their progress after a
++            # failed challenge.  Leaving here is required before the caller
++            # can reach a port, repair sunk ships, and cure low resolve.
++            logger.info('Leave retained boss room before fleet recovery')
++            self.map_exit()
+         return False
+ 
+     def run_abyssal(self):
+@@ -863,9 +1647,33 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+ 
+         while 1:
+             self.device.screenshot()
++            semantic_session = getattr(self.device, 'semantic_adapter', None)
++            if (
++                semantic_session is not None
++                and semantic_session.operation_siren_abyssal_exit_available()
++            ):
++                logger.info('Abyssal passage is unlocked, boss has been cleared')
++                self.fleet_reset_view()
++                self.wait_until_camera_stable()
++                semantic_session.click_operation_siren_abyssal_exit()
++                self.wait_until_walk_stable(
++                    confirm_timer=Timer(1.5, count=4),
++                    walk_out_of_step=False,
++                )
++                self.map_exit()
++                return True
+             self.question_goto(has_fleet_step=True)
+ 
+-            if self.radar.select(is_enemy=True).filter(is_at_front):
++            if semantic_session is not None:
++                boss_at_front = any(
++                    (x, y) == (0, 0) or ((abs(x) <= abs(y)) and y < 0)
++                    for x, y in semantic_session.operation_siren_radar_targets('boss')
++                )
++            else:
++                boss_at_front = bool(
++                    self.radar.select(is_enemy=True).filter(is_at_front)
++                )
++            if boss_at_front:
+                 logger.info('Found boss at front')
+                 break
+             else:
+@@ -882,6 +1690,14 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+         Returns:
+             str: Usually in ['100', '80', '60', '40', '20', '0']
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            result = str(
++                semantic_adapter.operation_siren_stronghold_percentage()
++            )
++            logger.attr('STRONGHOLD_PERCENTAGE', result)
++            return result
++
+         ocr = PercentageOcr(STRONGHOLD_PERCENTAGE, letter=(255, 255, 255), threshold=128, name='STRONGHOLD_PERCENTAGE')
+         result = ocr.ocr(self.device.image)
+         result = result.rstrip('7Kk')
+@@ -935,6 +1751,26 @@ class OSFleet(OSCamera, Combat, Fleet, OSAsh):
+         if self.appear(PORT_ENTER, offset=(20, 20)):
+             return False
+ 
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            target = semantic_adapter.operation_siren_nearest_daemon_target()
++            if target is None:
++                self._nearest_object_click_timer.reset()
++                return False
++            # run_once distinguishes an accepted move from idle polling.
++            # Completion still requires observing the next map or battle.
++            if getattr(target, 'approach_range', 0):
++                # Keep Radar.nearest_object camera limits and ALAS fleet
++                # stepping. The typed port rechecks the enemy and free cell.
++                grid = point_limit(target.source_position, area=(-4, -3, 3, 3))
++                step = self.fleet_walk_limit(np.array(grid), step=target.approach_range)
++                receipt = semantic_adapter.click_operation_siren_daemon_target(
++                    target, step=tuple(int(n) for n in step))
++            else:
++                receipt = semantic_adapter.click_operation_siren_daemon_target(target)
++            self._nearest_object_click_timer.reset()
++            return receipt is not None
++
+         self.update_os()
+         self.view.predict()
+         self.radar.predict(self.device.image)
+diff --git a/module/os/map.py b/module/os/map.py
+index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483704eff34 100644
+--- a/module/os/map.py
++++ b/module/os/map.py
+@@ -2,18 +2,20 @@ import time
+ 
+ import inflection
+ 
++from alas_headless import SemanticGateClosed, validate_alas_opsi_repair_config, validate_alas_opsi_rescan_config
++
+ from module.base.timer import Timer
+ from module.config.utils import get_os_reset_remain
+ from module.exception import CampaignEnd, GameTooManyClickError, MapWalkError, RequestHumanTakeover, ScriptError
+ from module.handler.login import LoginHandler, MAINTENANCE_ANNOUNCE
+ from module.logger import logger
+ from module.map.map import Map
+-from module.os.assets import FLEET_EMP_DEBUFF, MAP_GOTO_GLOBE_FOG
++from module.os.assets import FLEET_EMP_DEBUFF, MAP_EXIT, MAP_GOTO_GLOBE_FOG
+ from module.os.fleet import OSFleet
+ from module.os.globe_camera import GlobeCamera
+ from module.os.globe_operation import RewardUncollectedError
+ from module.os_handler.assets import AUTO_SEARCH_OS_MAP_OPTION_OFF, AUTO_SEARCH_OS_MAP_OPTION_OFF_DISABLED, \
+-    AUTO_SEARCH_OS_MAP_OPTION_ON, AUTO_SEARCH_REWARD
++    AUTO_SEARCH_OS_MAP_OPTION_ON, AUTO_SEARCH_REWARD, EXCHANGE_CHECK, ORDER_CHECK, PORT_GOTO_SUPPLY
+ from module.os_handler.strategic import StrategicSearchHandler
+ from module.ui.assets import GOTO_MAIN
+ from module.ui.page import page_os
+@@ -30,6 +32,47 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+         """
+         logger.hr('OS init', level=1)
+         kwargs = dict()
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            # A task process may restart while an already-enabled auto search
++            # is loading or fighting. Declare the exact task owner before
++            # ALAS' generic popup probes run; the semantic adapter drops this
++            # bounded lease as soon as the local map or globe is proven.
++            semantic_adapter.begin_operation_siren_startup_recovery()
++            for _ in range(8):
++                if semantic_adapter.operation_siren_battle_result_visible():
++                    logger.info('Recover retained Operation Siren battle result')
++                    grade = semantic_adapter.operation_siren_battle_result_grade()
++                    semantic_adapter.click_operation_siren_battle_result()
++                    if grade == 'DEFEAT':
++                        try:
++                            semantic_adapter.mark_operation_siren_combat_fleet_defeated()
++                        except SemanticGateClosed:
++                            logger.info(
++                                'Retained OS defeat has no fighting-fleet owner'
++                            )
++                elif semantic_adapter.open().oracle.daily_battle_result_visible():
++                    logger.info('Recover retained Operation Siren battle statistics')
++                    semantic_adapter.open().oracle.click_daily_battle_result()
++                elif semantic_adapter.operation_siren_reward_visible():
++                    if not self.handle_map_get_items():
++                        raise SemanticGateClosed(
++                            'Operation Siren retained reward was not handled'
++                        )
++                else:
++                    break
++                self.device.sleep(0.5)
++                semantic_adapter.refresh_frame()
++            else:
++                raise SemanticGateClosed(
++                    'Operation Siren retained battle result did not close'
++                )
++        if (getattr(semantic_adapter, 'opsi_limits', None)
++                and self.config.task.command in ('OpsiMeowfficerFarming', 'OpsiHazard1Leveling')):
++            # Farming tasks do not bind the beacon section. Use the stored value
++            # instead of the generated class default when deciding AP reserves.
++            kwargs['OpsiAshBeacon_EnsureFullyCollected'] = self.config.cross_get(
++                keys='OpsiAshBeacon.OpsiAshBeacon.EnsureFullyCollected', default=False)
+         if self.config.task.command.__contains__('iM'):
+             for key in self.config.bound.keys():
+                 value = self.config.__getattribute__(key)
+@@ -50,7 +93,49 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+             **kwargs
+         )
+ 
++        if semantic_adapter is not None:
++            if semantic_adapter.operation_siren_low_resolve_prompt_visible():
++                logger.info('Recover retained Operation Siren low-resolve prompt')
++                semantic_adapter.click_operation_siren_low_resolve_cancel()
++                self.device.sleep(0.5)
++                semantic_adapter.refresh_frame()
++
+         # UI switching
++        if (
++            semantic_adapter is not None
++            and semantic_adapter.open().oracle.operation_siren_mission_list_visible()
++        ):
++            logger.info('Recover retained Operation Siren mission list')
++            semantic_adapter.refresh_frame()
++            semantic_adapter.open().oracle.click('os/mission-list/close')
++            for _ in self.loop():
++                if self.is_in_map():
++                    break
++        if (
++            semantic_adapter is not None
++            and semantic_adapter.open().oracle.operation_siren_mission_overview_visible()
++        ):
++            logger.info('Recover retained Operation Siren mission overview')
++            semantic_adapter.refresh_frame()
++            semantic_adapter.open().oracle.click_operation_siren_mission_overview_back()
++            for _ in self.loop():
++                if self.is_in_globe():
++                    break
++            self.os_globe_goto_map()
++        if semantic_adapter is not None and semantic_adapter.appear(EXCHANGE_CHECK):
++            logger.info('Recover retained Operation Siren voucher page')
++            semantic_adapter.refresh_frame()
++            semantic_adapter.open().oracle.click('os/voucher/back')
++            for _ in self.loop():
++                if self.is_in_globe():
++                    break
++            self.os_globe_goto_map()
++        if semantic_adapter is not None and semantic_adapter.appear(ORDER_CHECK):
++            logger.info('Recover retained Operation Siren order panel')
++            self.order_quit()
++        if semantic_adapter is not None and semantic_adapter.operation_siren_storage_visible():
++            logger.info('Recover retained Operation Siren inventory')
++            self.storage_quit()
+         if self.is_in_map():
+             logger.info('Already in os map')
+         elif self.is_in_globe():
+@@ -60,21 +145,97 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+                 self.ui_goto_main()
+             self.ui_ensure(page_os)
+ 
++        if semantic_adapter is not None:
++            for _ in range(8):
++                if not semantic_adapter.operation_siren_reward_visible():
++                    break
++                if not self.handle_map_get_items():
++                    raise SemanticGateClosed(
++                        'Operation Siren retained reward was not handled'
++                    )
++                self.device.sleep(0.5)
++                semantic_adapter.refresh_frame()
++            else:
++                raise SemanticGateClosed(
++                    'Operation Siren retained reward did not close'
++                )
++
+         # Init
+         self.zone_init()
+ 
+         # self.map_init()
+         self.hp_reset()
+-        self.handle_after_auto_search()
+-        self.handle_current_fleet_resolve(revert=False)
++        # A selected abyssal task can resume its own verified room. The
++        # generic startup cleanup would otherwise discard its navigation.
++        if (semantic_adapter is not None and self.config.task.command == 'OpsiAbyssal'
++                and semantic_adapter.operation_siren_retained_abyssal()):
++            logger.info('Resume retained Operation Siren abyssal room')
++            return
++        limits = getattr(semantic_adapter, 'opsi_limits', None)
++        if (limits and getattr(limits, 'obscure_cycles', 0)
++                and self.config.task.command == 'OpsiObscure'
++                and semantic_adapter.operation_siren_retained_obscure()):
++            logger.info('Resume retained Operation Siren obscure room')
++            return
++        if (limits and getattr(limits, 'stronghold_cycles', 0)
++                and self.config.task.command == 'OpsiStronghold'
++                and semantic_adapter.operation_siren_stronghold_room(self.zone.cn) is not None):
++            logger.info('Resume retained Operation Siren stronghold')
++            return
++        in_month_boss_room = bool(
++            semantic_adapter is not None
++            and semantic_adapter.appear(MAP_EXIT)
++            and semantic_adapter.operation_siren_state().zone_name.startswith(
++                ('普通难度:', '普通难度：', '困难难度:', '困难难度：')
++            )
++        )
++        in_shop = False
++        if semantic_adapter is not None:
++            try:
++                semantic_adapter.operation_siren_shop_items()
++                in_shop = True
++            except SemanticGateClosed:
++                pass
++        in_port = bool(
++            in_shop
++            or (
++                semantic_adapter is not None
++                and semantic_adapter.appear(PORT_GOTO_SUPPLY)
++            )
++        )
++        if in_month_boss_room:
++            logger.info('Resume retained Operation Siren Month Boss room')
++        elif in_port:
++            logger.info('Already in Operation Siren port; skip local-map fleet checks')
++        else:
++            self.handle_after_auto_search()
++            self.handle_current_fleet_resolve(
++                revert=False, defer_if_offscreen=True
++            )
+ 
+         # Exit from special zones types, only SAFE and DANGEROUS are acceptable.
+-        if self.is_in_special_zone():
++        if not in_month_boss_room and self.is_in_special_zone():
+             logger.warning('OS is in a special zone type, while SAFE and DANGEROUS are acceptable')
+             self.map_exit()
+ 
+-        # Clear current zone
+-        if self.zone.zone_id in [22, 44, 154]:
++        # Clear current zone. A completed Stronghold can keep its typed title
++        # and percentage at 0 while removing MAP_EXIT. Re-running auto-search
++        # there leaves the official switch off forever, so hand the exact
++        # cleared room directly to the owning Stronghold task instead.
++        cleared_stronghold = False
++        if semantic_adapter is not None:
++            try:
++                cleared_stronghold = (
++                    semantic_adapter.operation_siren_stronghold_percentage()
++                    == 0
++                )
++            except SemanticGateClosed:
++                pass
++        if in_port:
++            logger.info('Already in Operation Siren port; skip initial auto search')
++        elif cleared_stronghold:
++            logger.info('Stronghold is already 0%, skip initial auto search')
++        elif self.zone.zone_id in [22, 44, 154]:
+             logger.info('In zone 22, 44, 154, skip running first auto search')
+             self.handle_ash_beacon_attack()
+         else:
+@@ -116,16 +277,25 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+         """
+         zone = self.name_to_zone(zone)
+         logger.hr(f'Globe goto: {zone}')
++        # A resumed semantic exploration may still be in an uncleared zone.
++        # Use ALAS's normal globe/type check instead of reporting it safe merely
++        # because the destination equals the current map.
+         if self.zone == zone:
+             if refresh:
+                 logger.info('Goto another zone to refresh current zone')
+                 self.globe_goto(self.zone_nearest_azur_port(self.zone),
+                                 types=('SAFE', 'DANGEROUS'), refresh=False)
+-            else:
++            elif not (
++                stop_if_safe and getattr(self.device, 'semantic_adapter', None) is not None
++            ):
+                 if self.is_in_globe():
+                     self.os_globe_goto_map()
+                 logger.info('Already at target zone')
+                 return False
++            elif not self.is_in_globe():
++                # Startup auto-search may just have finished this same zone.
++                # Settle its map events before taking the new globe/type path.
++                self.ensure_no_map_event()
+         # MAP_EXIT
+         if self.is_in_special_zone():
+             self.map_exit()
+@@ -134,12 +304,33 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+             self.os_map_goto_globe()
+         # IN_GLOBE
+         # self.ensure_no_zone_pinned()
+-        self.globe_update()
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if (
++            semantic_adapter is not None
++            and getattr(self, '_semantic_globe_camera_unpinned', False)
++        ):
++            if not hasattr(self, 'globe_camera'):
++                raise SemanticGateClosed(
++                    'semantic globe camera disappeared after typed unpin'
++                )
++            self._semantic_globe_camera_unpinned = False
++            logger.info(
++                'Reuse proven semantic globe camera after typed zone unpin'
++            )
++        else:
++            self.globe_update()
+         self.globe_focus_to(zone)
+         if stop_if_safe:
+             if self.zone_has_safe():
+                 logger.info('Zone is safe, stopped')
+-                self.ensure_no_zone_pinned()
++                semantic_adapter = getattr(
++                    self.device, 'semantic_adapter', None
++                )
++                if semantic_adapter is not None:
++                    semantic_adapter.operation_siren_globe_unpin()
++                    self._semantic_globe_camera_unpinned = True
++                else:
++                    self.ensure_no_zone_pinned()
+                 return False
+         self.zone_type_select(types=types)
+         self.globe_enter(zone)
+@@ -225,25 +416,28 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+         Returns:
+             bool: If repaired.
+         """
+-        if self.config.OpsiGeneral_RepairThreshold < 0:
++        repair_config = validate_alas_opsi_repair_config(
++            threshold=self.config.OpsiGeneral_RepairThreshold,
++        )
++        if repair_config.threshold < 0:
+             return False
+         if self.is_in_special_zone():
+             logger.info('OS is in a special zone type, skip fleet repair')
+             return False
+ 
+         self.hp_get()
+-        check = [round(data, 2) <= self.config.OpsiGeneral_RepairThreshold if use else False
++        check = [round(data, 2) <= repair_config.threshold if use else False
+                  for data, use in zip(self.hp, self.hp_has_ship)]
+         if any(check):
+             logger.info('At least one ship is below threshold '
+-                        f'{str(int(self.config.OpsiGeneral_RepairThreshold * 100))}%, '
++                        f'{str(int(repair_config.threshold * 100))}%, '
+                         'retreating to nearest azur port for repairs')
+             self.fleet_repair(revert=revert)
+             self.hp_reset()
+             return True
+         else:
+             logger.info('No ship found to be below threshold '
+-                        f'{str(int(self.config.OpsiGeneral_RepairThreshold * 100))}%, '
++                        f'{str(int(repair_config.threshold * 100))}%, '
+                         'continue OS exploration')
+             self.hp_reset()
+             return False
+@@ -297,18 +491,41 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+                     'the low resolve debuff')
+         return False
+ 
+-    def handle_current_fleet_resolve(self, revert=False):
++    def handle_current_fleet_resolve(
++            self, revert=False, defer_if_offscreen=False):
+         """
+         Similar to handle_fleet_resolve,
+         but check current fleet only for better performance at initialization
+ 
+         Args:
+             revert (bool): If go back to previous zone.
++            defer_if_offscreen (bool): During initialization, defer the exact
++                low-resolve decision when the selected fleet map node is not
++                mounted because it is outside the current camera view.
+ 
+         Returns:
+             bool:
+         """
+-        if self.fleet_low_resolve_appear():
++        try:
++            low_resolve = self.fleet_low_resolve_appear()
++        except SemanticGateClosed as exc:
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if not (
++                defer_if_offscreen
++                and semantic_adapter is not None
++                and str(exc) == (
++                    'operation siren selected-fleet map anchor is absent or '
++                    'ambiguous'
++                )
++            ):
++                raise
++            logger.info(
++                'Defer current fleet resolve check because its exact map '
++                'anchor is outside the initialization camera view'
++            )
++            return False
++
++        if low_resolve:
+             logger.info('Current fleet is afflicted with '
+                         'the low resolve debuff')
+             self.fleet_resolve(revert)
+@@ -426,7 +643,24 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+         logger.hr('After auto search', level=2)
+         solved = False
+         solved |= self.handle_fleet_emp_debuff()
+-        solved |= self.handle_fleet_repair(revert=False)
++        try:
++            solved |= self.handle_fleet_repair(revert=False)
++        except SemanticGateClosed as exc:
++            if str(exc) != 'Operation Siren fleet portraits are absent or incomplete':
++                raise
++            logger.warning(
++                'Operation Siren fleet panel was evicted from the typed Image slice; '
++                'remount the complete OS page once and retry exact HP state'
++            )
++            semantic_adapter = self.device.semantic_adapter
++            semantic_adapter.begin_operation_siren_page_remount()
++            try:
++                self.ui_goto_main()
++                self.ui_ensure(page_os)
++                self.zone_init()
++            finally:
++                semantic_adapter.end_operation_siren_page_remount()
++            solved |= self.handle_fleet_repair(revert=False)
+         logger.info(f'Handle after auto search finished, solved={solved}')
+         return solved
+ 
+@@ -530,14 +764,33 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+                 continue
+             if self.combat_appear():
+                 self.on_auto_search_battle_count_add()
++                if strategic and self.is_in_task_cl1_leveling:
++                    limits = getattr(getattr(self.device, 'semantic_adapter', None), 'opsi_limits', None)
++                    if limits:
++                        starts = getattr(self, '_daily_strategic_starts', 0) + 1
++                        self._daily_strategic_starts = starts
++                        if starts >= limits.hazard_battle_starts:
++                            logger.info('Daily strategic battle limit reached')
++                            self.config.task_delay(server_update=True)
++                            self.interrupt_auto_search()
++                            self.config.task_stop()
+                 if strategic and self.config.task_switched():
+                     self.interrupt_auto_search()
+                 result = self.auto_search_combat(drop=drop)
+                 if result:
+                     finished_combat += 1
+                 else:
+-                    self.hp_get()
+-                    if any(self.need_repair):
++                    semantic_session = getattr(
++                        self.device, 'semantic_adapter', None
++                    )
++                    if semantic_session is not None:
++                        fleet_defeated = any(
++                            self.semantic_current_fleet_unavailable()
++                        )
++                    else:
++                        self.hp_get()
++                        fleet_defeated = any(self.need_repair)
++                    if fleet_defeated:
+                         success = False
+                         logger.warning('Fleet died, stop auto search')
+                         continue
+@@ -566,11 +819,21 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+                 logger.info('Auto search interrupted')
+                 self.config.task_stop()
+ 
++            semantic_session = getattr(self.device, 'semantic_adapter', None)
++            if (
++                semantic_session is not None
++                and semantic_session.handle_operation_siren_combat_interrupt()
++            ):
++                self.interval_reset(MAINTENANCE_ANNOUNCE)
++                pause_interval.reset()
++                in_main_timer.reset()
++                continue
++
+             if self.appear_then_click(AUTO_SEARCH_REWARD, offset=(50, 50), interval=3):
+                 self.interval_clear(GOTO_MAIN)
+                 in_main_timer.reset()
+                 continue
+-            if pause_interval.reached():
++            if semantic_session is None and pause_interval.reached():
+                 pause = self.is_combat_executing()
+                 if pause:
+                     self.device.click(pause)
+@@ -579,18 +842,28 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+                     pause_interval.reset()
+                     in_main_timer.reset()
+                     continue
+-            if self.handle_combat_quit():
++            if semantic_session is None and self.handle_combat_quit():
+                 self.interval_reset(MAINTENANCE_ANNOUNCE)
+                 pause_interval.reset()
+                 in_main_timer.reset()
+                 continue
+-            if self.handle_combat_quit_reconfirm():
++            if semantic_session is None and self.handle_combat_quit_reconfirm():
+                 self.interval_reset(MAINTENANCE_ANNOUNCE)
+                 pause_interval.reset()
+                 in_main_timer.reset()
+                 continue
+ 
+-            if self.appear_then_click(GOTO_MAIN, offset=(20, 20), interval=3):
++            from alas_headless.oracle.errors import SemanticInputBlocked
++            try:
++                go_main = self.appear_then_click(GOTO_MAIN, offset=(20, 20), interval=3)
++            except SemanticInputBlocked as exc:
++                if (semantic_session is None or exc.semantic_id != 'os/page/back'
++                        or exc.blockers != ('loading',)):
++                    raise
++                # No Back was submitted. Loading can mount between screenshot
++                # and input; this original interrupt loop owns the next frame.
++                continue
++            if go_main:
+                 in_main_timer.reset()
+                 continue
+             if self.ui_additional():
+@@ -668,6 +941,81 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+             bool: If cleared
+         """
+         logger.hr('Clear question', level=2)
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is not None:
++            preferred = ((0, 1), (-1, 0), (1, 0), (0, -1), (0, -2), (0, -3))
++            guideposts = set(
++                semantic_session.operation_siren_radar_targets('guidepost')
++            )
++            ports = set()
++            if not self.zone.is_port:
++                ports.update(
++                    semantic_session.operation_siren_radar_targets('port')
++                )
++            selected = next(
++                (
++                    (location, 'guidepost' if location in guideposts else 'port')
++                    for location in preferred
++                    if location in guideposts or location in ports
++                ),
++                None,
++            )
++            if selected is None:
++                logger.info('No exact question mark above current fleet on this radar')
++                return False
++            target, target_kind = selected
++
++            logger.info(f'Found exact question mark on {target}')
++            self.handle_info_bar()
++            attempts = 3 if target_kind == 'guidepost' else 1
++            for attempt in range(attempts):
++                if target_kind == 'guidepost':
++                    semantic_session.click_operation_siren_radar_guidepost(target)
++                else:
++                    semantic_session.click_operation_siren_relative_grid(
++                        target,
++                        prefer_adjacent_event=True,
++                    )
++                with self.config.temporary(STORY_ALLOW_SKIP=False):
++                    result = self.wait_until_walk_stable(
++                        drop=drop,
++                        walk_out_of_step=False,
++                        confirm_timer=Timer(1.5, count=4),
++                    )
++                if 'akashi' in result:
++                    self._solved_map_event.add('is_akashi')
++                    return True
++                if 'event' in result:
++                    self._solved_map_event.add('is_semantic_question')
++                    self.os_auto_search_run(drop=drop)
++                    return True
++                if target_kind == 'guidepost':
++                    delayed_event_timer = Timer(12, count=1).start()
++                    while not delayed_event_timer.reached():
++                        event = self.handle_map_event(drop=drop)
++                        if event == 'story_skip':
++                            logger.info('Handled delayed exact guidepost story event')
++                            self._solved_map_event.add('is_semantic_question')
++                            self.ensure_no_map_event()
++                            self.os_auto_search_run(drop=drop)
++                            return True
++                        self.device.screenshot()
++                if target_kind == 'guidepost' and attempt + 1 < attempts:
++                    semantic_session.refresh_frame()
++                    remaining = set(
++                        semantic_session.operation_siren_radar_targets('guidepost')
++                    )
++                    if target in remaining:
++                        logger.warning(
++                            f'Exact guidepost click was swallowed; retry {attempt + 2}/{attempts}'
++                        )
++                        continue
++                logger.warning(
++                    f'Arrive exact question with unexpected result: {result}, expected: {target}'
++                )
++                break
++            return False
++
+         for _ in range(3):
+             grid = self.radar.predict_question(self.device.image, in_port=self.zone.is_port)
+             if grid is None:
+@@ -726,7 +1074,10 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+             int: Number of finished combat
+         """
+         if rescan is None:
+-            rescan = self.config.OpsiGeneral_DoRandomMapEvent
++            rescan_config = validate_alas_opsi_rescan_config(
++                do_random_map_event=self.config.OpsiGeneral_DoRandomMapEvent,
++            )
++            rescan = rescan_config.do_random_map_event
+         if rescan is True:
+             rescan = 'full'
+         self.handle_ash_beacon_attack()
+@@ -745,7 +1096,17 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+                 drop.add(self.device.image)
+ 
+                 self.hp_reset()
+-                self.hp_get()
++                semantic_session = getattr(self.device, 'semantic_adapter', None)
++                if not (
++                    semantic_session is not None
++                    and self.is_in_special_zone()
++                ):
++                    self.hp_get()
++                else:
++                    logger.info(
++                        'Use exact defeated marker instead of truncated HP images '
++                        'inside the special zone'
++                    )
+                 if after_auto_search:
+                     if self.is_in_task_explore and not self.zone.is_port:
+                         prev = self.zone
+@@ -759,7 +1120,16 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+             self._solved_fleet_mechanism = False
+             if question:
+                 self.clear_question(drop=drop)
+-            if rescan:
++            semantic_empty = bool(
++                semantic_session is not None
++                and semantic_session.operation_siren_auto_search_completed_empty()
++            )
++            if rescan and semantic_empty and not self.is_in_task_explore:
++                logger.info(
++                    'Skip pixel map rescan: exact auto search was accepted, '
++                    'returned to off, and no exact question remains'
++                )
++            elif rescan:
+                 self.map_rescan(rescan_mode=rescan, drop=drop)
+ 
+             if drop.count == 1:
+@@ -781,7 +1151,17 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+         self._solved_map_event = set()
+         self._solved_fleet_mechanism = False
+         self.clear_question()
+-        self.map_rescan()
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if (
++            semantic_session is not None
++            and semantic_session.operation_siren_auto_search_completed_empty()
++        ):
++            logger.info(
++                'Skip pixel map rescan: exact strategic search returned to '
++                'off and no exact question remains'
++            )
++        else:
++            self.map_rescan()
+ 
+     def map_rescan_current(self, drop=None):
+         """
+@@ -823,6 +1203,14 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+         if 'is_akashi' not in self._solved_map_event and grids and grids[0].is_akashi:
+             grid = grids[0]
+             logger.info(f'Found Akashi on {grid}')
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if semantic_adapter is not None and not semantic_adapter.shop_purchase_allowed():
++                # The native rescan owns this optional visit. A zero purchase
++                # grant means nothing can be bought; keep other map events
++                # running without opening an unused merchant shop.
++                logger.info('Skip Akashi purchase: no shop transaction grant')
++                self._solved_map_event.add('is_akashi')
++                return True
+             fleet = self.convert_radar_to_local((0, 0))
+             if fleet.distance_to(grid) > 1:
+                 self.device.click(grid)
+diff --git a/module/os/map_fleet_selector.py b/module/os/map_fleet_selector.py
+index 8b991b9f7e0d8ee89404c8aa99ebec9c3878df63..5e12cc82b0d11d394895c52795905e9964552254 100644
+--- a/module/os/map_fleet_selector.py
++++ b/module/os/map_fleet_selector.py
+@@ -28,6 +28,11 @@ class FleetSelector:
+         Returns:
+             int: Index of current fleet, 1 to 4. return 0 if unrecognized.
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            return semantic_session.operation_siren_current_fleet()
++
+         for index, button in enumerate([FLEET_1, FLEET_2, FLEET_3, FLEET_4]):
+             if self.main.appear(button, offset=(20, 20), similarity=0.75):
+                 return index + 1
+@@ -165,6 +170,73 @@ class FleetSelector:
+         Returns:
+             bool: If fleet switched.
+         """
++        from alas_headless import SemanticGateClosed, current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            semantic_session.refresh_frame()
++            current = semantic_session.operation_siren_current_fleet()
++            if current == index:
++                logger.info(f'It is fleet {index} already')
++                return False
++
++            def refresh_selector_state():
++                self.main.device.sleep(0.5)
++                semantic_session.refresh_frame()
++                return (
++                    semantic_session.operation_siren_fleet_selector_open(),
++                    semantic_session.operation_siren_current_fleet(),
++                )
++
++            def open_selector():
++                for attempt in range(3):
++                    if semantic_session.operation_siren_fleet_selector_open():
++                        return
++                    semantic_session.click_operation_siren_fleet_bar()
++                    for _ in range(6):
++                        opened, selected = refresh_selector_state()
++                        if opened:
++                            return
++                        if selected == index:
++                            # The requested fleet arrived while the dropdown
++                            # was closing. Its fresh typed state is already
++                            # the original selection postcondition.
++                            return True
++                        if selected != current:
++                            raise SemanticGateClosed(
++                                'Operation Siren fleet changed while opening selector'
++                            )
++                    if self.main.config.task.command == 'OpsiMonthBoss':
++                        from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                        raise AlasSemanticActionDeferred('Arbiter fleet selector did not open after one input')
++                    logger.warning(
++                        f'Fleet selector open click was swallowed, retry {attempt + 1}/3'
++                    )
++                raise SemanticGateClosed(
++                    'Operation Siren fleet selector did not open after bounded retries'
++                )
++
++            for attempt in range(3):
++                if open_selector():
++                    logger.info(f'Ensure fleet to be {index}')
++                    return True
++                semantic_session.click_operation_siren_fleet_selector(index)
++                for _ in range(6):
++                    opened, selected = refresh_selector_state()
++                    if not opened:
++                        if selected == index:
++                            logger.info(f'Ensure fleet to be {index}')
++                            return True
++                        break
++                if self.main.config.task.command == 'OpsiMonthBoss':
++                    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                    raise AlasSemanticActionDeferred('Arbiter fleet selection was not confirmed')
++                logger.warning(
++                    f'Fleet {index} selection was not confirmed, retry {attempt + 1}/3'
++                )
++            raise SemanticGateClosed(
++                f'Operation Siren fleet {index} was not selected after bounded retries'
++            )
++
+         confirm_timer = Timer(1.5, count=5).start()
+         main = self.main
+         for _ in main.loop():
+diff --git a/module/os/map_operation.py b/module/os/map_operation.py
+index 1f9ea5697dd6d33c65f2f75926cb47655bd0130e..bb6f1cff270e0469fb15a4b7e428e707eb164e15 100644
+--- a/module/os/map_operation.py
++++ b/module/os/map_operation.py
+@@ -44,7 +44,9 @@ class OSMapOperation(MapOrderHandler, MissionHandler, PortHandler, StorageHandle
+     def get_zone_name(self):
+         # For EN only
+         ocr = Ocr(MAP_NAME, lang='cnocr', letter=(206, 223, 247), threshold=96, name='OCR_OS_MAP_NAME')
+-        name = ocr.ocr(self.device.image)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        name = (semantic_adapter.operation_siren_state().zone_name
++                if semantic_adapter is not None else ocr.ocr(self.device.image))
+         name = "".join(name.split())
+         name = name.lower()
+         name = name.strip('\\/-—–－')
+@@ -79,7 +81,9 @@ class OSMapOperation(MapOrderHandler, MissionHandler, PortHandler, StorageHandle
+     def get_zone_name(self):
+         # For JP only
+         ocr = Ocr(MAP_NAME, lang='jp', letter=(157, 173, 192), threshold=127, name='OCR_OS_MAP_NAME')
+-        name = ocr.ocr(self.device.image)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        name = (semantic_adapter.operation_siren_state().zone_name
++                if semantic_adapter is not None else ocr.ocr(self.device.image))
+         name = name.strip('\\/-—–－')
+         self.is_zone_name_hidden = '安全' in name
+         # Remove punctuations
+@@ -108,7 +112,9 @@ class OSMapOperation(MapOrderHandler, MissionHandler, PortHandler, StorageHandle
+     def get_zone_name(self):
+         # For TW only
+         ocr = Ocr(MAP_NAME, lang='tw', letter=(198, 215, 239), threshold=127, name='OCR_OS_MAP_NAME')
+-        name = ocr.ocr(self.device.image)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        name = (semantic_adapter.operation_siren_state().zone_name
++                if semantic_adapter is not None else ocr.ocr(self.device.image))
+         name = name.strip('\\/-—–－')
+         self.is_zone_name_hidden = '安全' in name
+         # Remove '塞壬要塞海域'
+@@ -122,7 +128,9 @@ class OSMapOperation(MapOrderHandler, MissionHandler, PortHandler, StorageHandle
+     def get_zone_name(self):
+         # For CN only
+         ocr = Ocr(MAP_NAME, lang='cnocr', letter=(214, 231, 255), threshold=127, name='OCR_OS_MAP_NAME')
+-        name = ocr.ocr(self.device.image)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        name = (semantic_adapter.operation_siren_state().zone_name
++                if semantic_adapter is not None else ocr.ocr(self.device.image))
+         name = name.strip('\\/-—–－')
+         self.is_zone_name_hidden = '安全' in name
+         if '-' in name:
+@@ -239,11 +247,59 @@ class OSMapOperation(MapOrderHandler, MissionHandler, PortHandler, StorageHandle
+             out: is_in_map, zone that you came from
+         """
+         logger.hr('Map exit')
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if (
++            semantic_adapter is not None
++            and semantic_adapter.operation_siren_post_search_loot_visible()
++        ):
++            semantic_adapter.click_operation_siren_post_search_loot_back()
++            for _ in range(20):
++                self.device.sleep(0.25)
++                semantic_adapter.refresh_frame()
++                if not semantic_adapter.operation_siren_post_search_loot_visible():
++                    break
++            else:
++                from alas_headless import SemanticGateClosed
++                raise SemanticGateClosed(
++                    'operation siren post-search loot overlay did not close'
++                )
++        if (
++            semantic_adapter is not None
++            and semantic_adapter.operation_siren_obscure_exit_passage_position()
++            is not None
++        ):
++            from alas_headless import SemanticGateClosed
++
++            self.handle_os_map_fleet_lock(enable=False)
++            for _ in range(8):
++                try:
++                    semantic_adapter.click_operation_siren_obscure_exit_passage()
++                except SemanticGateClosed as exc:
++                    if 'outside safe view' not in str(exc):
++                        raise
++                    semantic_adapter.operation_siren_obscure_exit_camera_swipe()
++                    continue
++                self.wait_until_walk_stable(
++                    confirm_timer=Timer(1.5, count=4),
++                    walk_out_of_step=False,
++                )
++                break
++            else:
++                raise SemanticGateClosed(
++                    'operation siren obscure exit passage did not become actionable'
++                )
+         confirm_timer = Timer(1, count=2)
+         changed = False
+         for _ in self.loop():
+-            # End
+-            if changed and self.is_in_map():
++            # End. A resumed semantic invocation may inherit an already
++            # restored map without owning the earlier confirmation receipt.
++            # Observe the native exit marker in this screenshot; keep the
++            # original map identity and confirmation timer as the completion.
++            semantic_returned = (
++                semantic_adapter is not None
++                and not self.appear(MAP_EXIT, offset=(20, 20))
++            )
++            if (changed or semantic_returned) and self.is_in_map():
+                 if confirm_timer.reached():
+                     break
+             else:
+@@ -255,13 +311,32 @@ class OSMapOperation(MapOrderHandler, MissionHandler, PortHandler, StorageHandle
+             # Click
+             if self.appear_then_click(MAP_EXIT, offset=(20, 20), interval=3):
+                 continue
+-            if self.handle_popup_confirm('MAP_EXIT'):
+-                self.interval_reset(MAP_EXIT)
+-                continue
++            if semantic_adapter is not None:
++                semantic_adapter.refresh_frame()
++                receipt = (
++                    semantic_adapter
++                    .try_click_operation_siren_map_exit_confirm()
++                )
++                if receipt is not None:
++                    self.interval_reset(MAP_EXIT)
++                    changed = True
++                    continue
++            else:
++                if self.handle_popup_confirm('MAP_EXIT'):
++                    self.interval_reset(MAP_EXIT)
++                    changed = True
++                    continue
+             if self.appear_then_click(AUTO_SEARCH_REWARD, offset=(50, 50)):
+                 # Sometimes appeared
+                 self.device.screenshot_interval_set()
+                 continue
++            if (
++                semantic_adapter is not None
++                and semantic_adapter.operation_siren_post_search_loot_visible()
++            ):
++                semantic_adapter.click_operation_siren_post_search_loot_back()
++                self.interval_reset(MAP_EXIT)
++                continue
+             if self.handle_map_event():
+                 self.interval_reset(MAP_EXIT)
+                 changed = True

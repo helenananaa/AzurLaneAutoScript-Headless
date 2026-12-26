@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any, Optional, Tuple, Union
 from .contracts import AlasSemanticActionDeferred
+from ...oracle import en_inventory
 from ...semantic_oracle import (
     AwakenCostState,
     AwakenExecutionReceipt,
@@ -135,7 +136,8 @@ class DockAdapterPorts:
         )
         self._require_action_grant('enhancement.execute')
         self._package_gate()
-        if getattr(getattr(self.oracle, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane":
+        if (getattr(getattr(self.oracle, "fingerprint", None), "package", None) == en_inventory.EN
+                and not en_inventory.native_schedule()):
             from ..en_capacity import dock_capacity
             capacity = dock_capacity(self.oracle)
             if capacity["used"] < capacity["total"]:
@@ -196,7 +198,8 @@ class DockAdapterPorts:
             raise SemanticGateClosed("enhancement flow is not active")
         if isinstance(ship_count, bool) or not isinstance(ship_count, int):
             raise TypeError("enhancement ship count must be an integer")
-        if (getattr(getattr(self.oracle, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane"
+        if (getattr(getattr(self.oracle, "fingerprint", None), "package", None) == en_inventory.EN
+                and not en_inventory.native_schedule()
                 and any(isinstance(r, EnhancementExecutionReceipt) for r in self._enhancement_receipts)):
             # A confirmed batch may have freed the last required slot. Let
             # native ALAS leave the dock and re-evaluate its full prompt.

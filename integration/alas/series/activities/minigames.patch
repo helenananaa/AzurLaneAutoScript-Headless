@@ -1,0 +1,133 @@
+diff --git a/module/minigame/minigame.py b/module/minigame/minigame.py
+index 55769f2867b6d6843dcb1e2ba953fee0249fa36b..caff6345729f62c3c08195db09aacc14d7a18c96 100644
+--- a/module/minigame/minigame.py
++++ b/module/minigame/minigame.py
+@@ -179,11 +179,26 @@ class Minigame(UI):
+         return coin_collected
+ 
+     def run(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is None:
++            return self._run()
++        semantic_adapter.begin_minigame()
++        try:
++            return self._run()
++        finally:
++            semantic_adapter.end_minigame()
++
++    def _run(self):
+         """
+         Pages:
+             in: Any page
+             out: page_game_room
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and semantic_adapter.minigame_result() is not None:
++            from module.minigame.new_year_challenge import NewYearChallenge
++            NewYearChallenge(config=self.config, device=self.device).exit_game(skip_first_screenshot=False)
++
+         # TEMP: 2026.02.18 separate self.ui_ensure(page_game_room) into 2 steps
+         # EN has different page_academy detection, to use ui_ensure(page_game_room),
+         # ui_goto must use `if self.ui_page_appear(page)` instead of `if self.appear(page.check_button)`
+@@ -230,6 +245,10 @@ class Minigame(UI):
+                 logger.info(f"coin count : {coin_count}, finished")
+                 break
+             logger.info(f"coin count > 0, spend")
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if semantic_adapter is not None and not semantic_adapter.minigame_play_allowed():
++                logger.info('Minigame play budget is exhausted, finished')
++                break
+             # specific game logic
+             if minigame_instance is not None and minigame_instance.minigame_run():
+                 play_count += 1
+diff --git a/module/minigame/new_year_challenge.py b/module/minigame/new_year_challenge.py
+index 9fda95e255b8de4972e15a05ee20f43881175709..1497a3f2015f8e41985902931da3c3584ea8d953 100644
+--- a/module/minigame/new_year_challenge.py
++++ b/module/minigame/new_year_challenge.py
+@@ -1,3 +1,5 @@
++import time
++
+ from module.base.timer import Timer
+ from module.logger import logger
+ from module.minigame.assets import *
+@@ -62,6 +64,10 @@ class NewYearChallenge(MinigameRun):
+                 continue
+ 
+     def use_coin(self, skip_first_screenshot=True):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and not semantic_adapter.minigame_play_allowed():
++            logger.info('Minigame play budget is zero, skip spending game tickets')
++            return False
+         return self.use_coin_new_year_challenge(count=5)
+ 
+     def play_game(self, skip_first_screenshot=True):
+@@ -70,6 +76,9 @@ class NewYearChallenge(MinigameRun):
+             in: page_game_room new_year_challenge_prepare
+             out: page_game_room new_year_challenge_end/new_year_challenge_prepare
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            return self.play_game_semantic()
+         score_ocr_interval = Timer(0.6, count=5).start()
+         started = False
+         while 1:
+@@ -106,6 +115,47 @@ class NewYearChallenge(MinigameRun):
+                     self.device.click(NEW_YEAR_CHALLENGE_START)
+                     continue
+ 
++    def play_game_semantic(self):
++        """Play the current A/B Fushun Adventure II implementation."""
++        semantic_adapter = self.device.semantic_adapter
++        started = False
++        attack_index = 0
++        last_attack = 0.0
++        last_state_error = None
++        while 1:
++            self.device.screenshot()
++            if semantic_adapter.minigame_help_visible():
++                semantic_adapter.minigame_close_help()
++                continue
++            if not started:
++                if self.appear(NEW_YEAR_CHALLENGE_START, offset=(5, 5)):
++                    started = True
++                    self.device.click(NEW_YEAR_CHALLENGE_START)
++                    continue
++                started = True
++            key = 'A' if attack_index % 2 == 0 else 'B'
++            try:
++                result, score, receipts = semantic_adapter.minigame_tick(key)
++            except Exception as exc:
++                state_error = f"{type(exc).__name__}: {exc}"
++                if state_error != last_state_error:
++                    logger.warning(f"New year challenge state unavailable: {state_error}")
++                    last_state_error = state_error
++                continue
++            last_state_error = None
++            if result is not None:
++                logger.info(f"New year challenge result: {result}")
++                break
++            if receipts:
++                combo = ''.join(
++                    receipt.semantic_id.rsplit('-', 1)[-1].upper()
++                    for receipt in receipts
++                )
++                hp = len(receipts)
++                logger.info(f"New year challenge attack: combo={combo}, hp={hp}, score={score}")
++                attack_index += len(receipts)
++                last_attack = time.time()
++
+     def exit_game(self, skip_first_screenshot=True):
+         while 1:
+             if skip_first_screenshot:
+@@ -137,6 +187,11 @@ class NewYearChallenge(MinigameRun):
+                 # add coins
+                 if count > 1:
+                     for i in range(count - 1):
++                        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++                        if semantic_adapter is not None:
++                            selected, owned = semantic_adapter.minigame_ticket_selection()
++                            if selected == 0 or selected >= min(count, owned):
++                                break
+                         self.device.click(NEW_YEAR_CHALLENGE_ADD_COIN)
+                     self.device.screenshot()
+                 # spend no coins for test

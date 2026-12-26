@@ -20,7 +20,15 @@ class AlasPixelInventoryTests(unittest.TestCase):
     def setUpClass(cls):
         cls.inventory = json.loads(INVENTORY_PATH.read_text(encoding="utf-8"))
 
+    def test_current_inventory_is_bound_to_this_exact_tree(self):
+        validate_inventory(self.inventory)
+        other = dict(self.inventory, upstream_commit="0" * 40)
+        with self.assertRaisesRegex(PixelInventoryVerificationError, "upstream"):
+            validate_inventory(other)
+
     def test_retained_inventory_structure_is_closed_without_current_qualification(self):
+        historical = INVENTORY_PATH.with_name("pixel-access-inventory-e04.json")
+        validate_inventory_structure(json.loads(historical.read_text(encoding="utf-8")))
         validate_inventory_structure(self.inventory)
         self.assertFalse(self.inventory["android_input_injected"])
         self.assertFalse(self.inventory["production_ready"])

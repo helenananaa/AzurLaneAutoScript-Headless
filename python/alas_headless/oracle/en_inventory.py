@@ -6,6 +6,12 @@ from .errors import SemanticGateClosed
 EN = "com.YoStarEN.AzurLane"
 
 
+def native_schedule():
+    """Separate normal ALAS commands from the bounded EN capacity probes."""
+    from ..adapter.en_restart import current_profile
+    return getattr(current_profile.get(), "native_schedule", False) is True
+
+
 def english(ui):
     # Oracle identity is verified before UiState is constructed.
     return getattr(ui, "snapshot", {}).get("package") == EN
@@ -35,9 +41,10 @@ RETIRE = {
 
 
 def validate_retirement_batch(oracle, state, ui, before, count):
-    """Only accept the complete, protected, still-full native quick selection."""
+    """Verify the complete selection, capacity and lock markers before submission."""
+    probe = not native_schedule()
     current = oracle.retirement_selection_state((state, ui))
-    if (current.capacity_used < current.capacity_total or current.capacity_used != before.capacity_used
+    if ((probe and current.capacity_used < current.capacity_total) or current.capacity_used != before.capacity_used
             or current.capacity_total != before.capacity_total or current.selected_count != count
             or ui.skipped_count or ui.image_truncated or ui.snapshot.get("text_truncated")):
         raise SemanticGateClosed("EN retirement capacity or selection changed")
@@ -45,7 +52,7 @@ def validate_retirement_batch(oracle, state, ui, before, count):
     if not count or len(cards) != count:
         raise SemanticGateClosed("EN retirement cannot verify every selected ship")
     for card in cards:
-        if card.level != 1 or card.rarity_frame not in ("1", "2"):
+        if probe and (card.level != 1 or card.rarity_frame not in ("1", "2")):
             raise SemanticGateClosed("EN retirement requires level 1 Common or Rare ships")
         if any(i.active_in_hierarchy and i.active_and_enabled
                and i.path.startswith(card.button.path + "/")

@@ -1,0 +1,372 @@
+diff --git a/module/retire/enhancement.py b/module/retire/enhancement.py
+index 1024c6f670d8471b1b6d4e627d1bbed8f31a921f..97ce4a9cc31dc24be88543bc4e447ad7b13c2396 100644
+--- a/module/retire/enhancement.py
++++ b/module/retire/enhancement.py
+@@ -56,6 +56,11 @@ class Enhancement(Dock):
+                   Otherwise true with at least 1 card
+                   available to be picked.
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            return semantic_session.enhancement_enter(favourite, ship_type)
++
+         if favourite:
+             self.dock_favourite_set(enable=True, wait_loading=False)
+ 
+@@ -218,6 +223,11 @@ class Enhancement(Dock):
+             True if able to enhance otherwise False
+             Always paired with current ship_count
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            return semantic_session.enhancement_choose(ship_count)
++
+         need_to_skip: bool = False
+ 
+         def state_enhance_check():
+@@ -372,6 +382,18 @@ class Enhancement(Dock):
+         """
+         if favourite is None:
+             favourite = self.config.Enhance_ShipToEnhance == 'favourite'
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            # Validate before ALAS parses the order.  This prevents the legacy
++            # random fallback for unknown types while leaving the category,
++            # retry, total and exit loops in their original owner.
++            ship_to_enhance = 'favourite' if favourite else 'all'
++            semantic_session.begin_enhancement_task(
++                ship_to_enhance=ship_to_enhance,
++                check_per_category=self.config.Enhance_CheckPerCategory,
++                filter_expression=self.config.Enhance_Filter,
++            )
+ 
+         logger.hr('Enhancement by type')
+         total = 0
+@@ -423,9 +445,15 @@ class Enhancement(Dock):
+                 total += 10
+                 if total >= self._retire_amount:
+                     break
+-            self.ui_back(DOCK_CHECK)
++            if semantic_session is not None:
++                semantic_session.enhancement_leave_category()
++            else:
++                self.ui_back(DOCK_CHECK)
+ 
+-        self._enhance_quit()
++        if semantic_session is not None:
++            semantic_session.finish_enhancement_task()
++        else:
++            self._enhance_quit()
+         return total
+ 
+     def _enhance_handler(self):
+diff --git a/module/retire/retirement.py b/module/retire/retirement.py
+index ca74cae97d44fddae6963a6fc594d2ec34b7e8ce..19906e0a2ad59ca851937ca968a8803342c15ae1 100644
+--- a/module/retire/retirement.py
++++ b/module/retire/retirement.py
+@@ -44,29 +44,38 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+         Returns:
+             int: Amount of cards have retired.
+         """
+-        cards = []
+-        rarity = []
+-        for x, y, button in CARD_RARITY_GRIDS.generate():
+-            card_color = get_color(image=self.device.image, area=button.area)
+-            f = False
+-            for r, rarity_color in CARD_RARITY_COLORS.items():
+-
+-                if color_similar(card_color, rarity_color, threshold=15):
+-                    cards.append([x, y])
+-                    rarity.append(r)
+-                    f = True
+-
+-            if not f:
+-                logger.warning(
+-                    f'Unknown rarity color. Grid: ({x}, {y}). Color: {card_color}')
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is not None:
++            cards, rarity = semantic_session.old_retirement_card_vectors(
++                target_rarity=target_rarity,
++                card_limit=int(CARD_RARITY_GRIDS.grid_shape[0]) * int(CARD_RARITY_GRIDS.grid_shape[1]))
++        else:
++            cards = []
++            rarity = []
++            for x, y, button in CARD_RARITY_GRIDS.generate():
++                card_color = get_color(image=self.device.image, area=button.area)
++                f = False
++                for r, rarity_color in CARD_RARITY_COLORS.items():
++
++                    if color_similar(card_color, rarity_color, threshold=15):
++                        cards.append([x, y])
++                        rarity.append(r)
++                        f = True
+ 
+-        logger.info(' '.join([r.rjust(3) for r in rarity[:7]]))
+-        logger.info(' '.join([r.rjust(3) for r in rarity[7:]]))
++                if not f:
++                    logger.warning(
++                        f'Unknown rarity color. Grid: ({x}, {y}). Color: {card_color}')
++
++            logger.info(' '.join([r.rjust(3) for r in rarity[:7]]))
++            logger.info(' '.join([r.rjust(3) for r in rarity[7:]]))
+ 
+         selected = 0
+         for card, r in zip(cards, rarity):
+             if r in target_rarity:
+-                self.device.click(CARD_GRIDS[card])
++                if semantic_session is not None:
++                    semantic_session.old_retirement_select_card(card)
++                else:
++                    self.device.click(CARD_GRIDS[card])
+                 self.device.sleep((0.1, 0.15))
+                 selected += 1
+             if selected >= amount:
+@@ -81,6 +90,11 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+                 SHIP_CONFIRM if using old_retire
+             out: IN_RETIREMENT_CHECK
+         """
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        semantic_old_retire = (semantic_session is not None and
++            getattr(semantic_session, 'old_retirement_confirmation_pending', lambda: False)())
++        if semantic_old_retire:
++            semantic_session.begin_old_retirement_confirmation()
+         logger.info('Retirement confirm')
+         executed = False
+         for button in [SHIP_CONFIRM, SHIP_CONFIRM_2, EQUIP_CONFIRM, EQUIP_CONFIRM_2, GET_ITEMS_1, SR_SSR_CONFIRM]:
+@@ -152,6 +166,8 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+                 # equipment confirms are the next to appear
+                 self.interval_clear([EQUIP_CONFIRM, EQUIP_CONFIRM_2])
+                 continue
++        if semantic_old_retire:
++            semantic_session.finish_old_retirement_confirmation()
+ 
+     def retirement_appear(self):
+         return self.appear(RETIRE_APPEAR_1, offset=30) \
+@@ -200,6 +216,27 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+                 return True
+ 
+     def retire_ships_one_click(self):
++        from alas_headless import current_semantic_session, SemanticGateClosed
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            if self._retire_keep_common_cv:
++                cv_policy = getattr(semantic_session, 'retire_ships_with_common_cv_policy', None)
++                if not callable(cv_policy):
++                    raise SemanticGateClosed('retirement common-CV preservation port is unavailable')
++                self._have_kept_cv = False
++                return cv_policy(
++                    keep_limit_break=(self.config.OneClickRetire_KeepLimitBreak == 'keep_limit_break'),
++                    native_keep=self.keep_one_common_cv)
++            # ALAS still owns retirement timing and retry policy.  The semantic
++            # port owns the official one-click transaction so its real selected
++            # count, protection settings, confirmations, and equipment outcome
++            # are proven without framebuffer access or a hard-coded batch size.
++            return semantic_session.retire_ships_one_click(
++                keep_limit_break=(
++                    self.config.OneClickRetire_KeepLimitBreak
++                    == 'keep_limit_break'
++                )
++            )
+         logger.hr('Retirement')
+         logger.info('Using one click retirement.')
+         # No need to wait, one-click-retire doesn't need to check dock
+@@ -285,10 +322,25 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+             'SSR': 'super_rare'
+         }
+         _rarity = [correspond_name[i] for i in rarity]
+-        self.dock_sort_method_dsc_set(False, wait_loading=False)
+-        self.dock_favourite_set(False, wait_loading=False)
+-        self.dock_filter_set(
+-            sort='level', index='all', faction='all', rarity=_rarity, extra='no_limit')
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is not None:
++            if self._retire_keep_common_cv:
++                from alas_headless import SemanticGateClosed
++                cv_policy = getattr(semantic_session, 'require_old_retirement_with_cv_policy', None)
++                if not callable(cv_policy):
++                    raise SemanticGateClosed('old retirement common-CV preservation port is unavailable')
++                cv_policy()
++            else:
++                semantic_session.require_old_retirement_policy(keep_common_cv=False)
++            semantic_session.old_retirement_set_sort(False)
++            semantic_session.old_retirement_set_favourite(False)
++            semantic_session.old_retirement_set_filter(
++                sort='level', index='all', faction='all', rarity=_rarity, extra='no_limit')
++        else:
++            self.dock_sort_method_dsc_set(False, wait_loading=False)
++            self.dock_favourite_set(False, wait_loading=False)
++            self.dock_filter_set(
++                sort='level', index='all', faction='all', rarity=_rarity, extra='no_limit')
+ 
+         total = 0
+ 
+@@ -315,8 +367,12 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+             self.handle_dock_cards_loading()
+             continue
+ 
+-        self.dock_sort_method_dsc_set(True, wait_loading=False)
+-        self.dock_filter_set()
++        if semantic_session is not None:
++            semantic_session.old_retirement_set_sort(True)
++            semantic_session.old_retirement_set_filter()
++        else:
++            self.dock_sort_method_dsc_set(True, wait_loading=False)
++            self.dock_filter_set()
+         logger.info(f'Total retired: {total}')
+         return total
+ 
+@@ -333,9 +389,15 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+             logger.info('Not in GemsFarming, skip')
+             return 0
+ 
+-        self.dock_favourite_set(wait_loading=False)
+-        self.dock_sort_method_dsc_set(wait_loading=False)
+-        self.dock_filter_set(index='cv', rarity='common', extra='not_level_max', sort='level')
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is not None:
++            semantic_session.old_retirement_set_favourite(False)
++            semantic_session.old_retirement_set_sort(False)
++            semantic_session.retirement_set_abandoned_carrier_filter()
++        else:
++            self.dock_favourite_set(wait_loading=False)
++            self.dock_sort_method_dsc_set(wait_loading=False)
++            self.dock_filter_set(index='cv', rarity='common', extra='not_level_max', sort='level')
+ 
+         scanner = ShipScanner(
+             rarity='common', fleet=0, status='free', level=(2, 100))
+@@ -353,7 +415,10 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+                 self.device.screenshot()
+ 
+             self.handle_info_bar()
+-            ships = scanner.scan(self.device.image)
++            if semantic_session is not None:
++                ships = semantic_session.retirement_scan_abandoned_carriers(scanner)
++            else:
++                ships = scanner.scan(self.device.image)
+             if not ships:
+                 # exit if nothing can be retired
+                 break
+@@ -366,7 +431,10 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+                     ships = ships[:-1]
+ 
+             for ship in ships:
+-                self.device.click(ship.button)
++                if semantic_session is not None:
++                    semantic_session.old_retirement_select_card(ship.button)
++                else:
++                    self.device.click(ship.button)
+                 self.device.sleep((0.1, 0.15))
+                 total += 1
+ 
+@@ -378,7 +446,10 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+ 
+         self._have_kept_cv = _
+         # No need to wait, retire finished, just about to exit
+-        self.dock_filter_set(wait_loading=False)
++        if semantic_session is not None:
++            semantic_session.old_retirement_set_filter()
++        else:
++            self.dock_filter_set(wait_loading=False)
+ 
+         return total
+ 
+@@ -387,6 +458,18 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+         Returns:
+             bool: If retired.
+         """
++        from alas_headless import (
++            current_semantic_session,
++            validate_alas_retirement_config,
++        )
++        retirement_config = validate_alas_retirement_config(
++            mode=self.config.Retirement_RetireMode
++        )
++        if current_semantic_session() is not None:
++            # Mode declaration is shared; optional typed branches enforce
++            # their own observation/input capability before mutation.
++            retirement_config.require_semantic_entry()
++
+         # 2025.05.29 game tips that infos skin feature when you enter dock
+         if self.handle_game_tips():
+             return True
+@@ -453,7 +536,15 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+             mode = self.config.Retirement_RetireMode
+ 
+         if mode == 'one_click_retire':
++            from alas_headless import current_semantic_session
++            semantic_session = current_semantic_session()
+             total = self.retire_ships_one_click()
++            if semantic_session is not None and not total:
++                logger.critical(
++                    'Official one-click retirement found no eligible ships')
++                logger.critical(
++                    'Semantic mode refuses legacy pixel retries after the exact game-owned no-candidate result')
++                raise RequestHumanTakeover
+             if not total:
+                 logger.warning(
+                     'No ship retired, trying to reset dock filter and disable favourite, then retire again')
+@@ -504,6 +595,10 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+             button (Button): Ship button to select
+             skip_first_screenshot:
+         """
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        if semantic_session is not None:
++            semantic_session.retirement_deselect_common_cv(button)
++            return True
+         count = 0
+         RETIRE_COIN.load_color(self.device.image)
+         RETIRE_COIN._match_init = True
+@@ -545,6 +640,14 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+         if cv != 'any':
+             dict_template = {cv: dict_template[cv]}
+ 
++        session = getattr(self.device, 'semantic_adapter', None)
++        if session is not None:
++            for name in dict_template:
++                button = session.retirement_match_common_cv(name.upper())
++                if button is not None:
++                    return button
++            return None
++
+         target = resize(self.device.image, size=(1189, 669))
+         for cv, template in dict_template.items():
+             sim, button = template.match_result(target)
+@@ -611,9 +714,14 @@ class Retirement(Enhancement, QuickRetireSettingHandler):
+         Returns:
+ 
+         """
+-        logger.info('Keep one common CV')
+-        button = self.retirement_get_common_rarity_cv()
+-        if button is not None:
+-            self._retire_select_one(button)
+-            self._have_kept_cv = True
+-        logger.info('Keep one common CV end')
++        from contextlib import nullcontext
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
++        scope = (semantic_session.retirement_preconfirm_scope(RETIRE_CONFIRM_SCROLL)
++                 if semantic_session is not None else nullcontext())
++        with scope:
++            logger.info('Keep one common CV')
++            button = self.retirement_get_common_rarity_cv()
++            if button is not None:
++                self._retire_select_one(button)
++                self._have_kept_cv = True
++            logger.info('Keep one common CV end')
+diff --git a/module/retire/scanner.py b/module/retire/scanner.py
+index 3217e60a4a30c1ec608850c1b1900fc386a91fd0..a50413af8f1c899ff8911c0d9846945016f0c5e2 100644
+--- a/module/retire/scanner.py
++++ b/module/retire/scanner.py
+@@ -340,6 +340,10 @@ class ShipScanner(Scanner):
+             level=level, emotion=emotion, rarity=rarity, fleet=fleet, status=status)
+ 
+     def _scan(self, image) -> List:
++        semantic_session = getattr(self, '_semantic_retirement_session', None)
++        if semantic_session is not None:
++            return [Ship(**record) for record in
++                    semantic_session.retirement_ship_scanner_records(self)]
+         for scanner in self.sub_scanners.values():
+             scanner.scan(image, cached=True)
+ 

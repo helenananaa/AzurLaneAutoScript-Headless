@@ -1,12 +1,14 @@
 import ast
 import unittest
 from pathlib import Path
+
+from tests.alas_test_source import pinned_alas_root
 from alas_headless.alas_meowfficer_config_contract import validate_alas_meowfficer_config
 from alas_headless.semantic_oracle import SemanticGateClosed
 from scripts.python.verify_alas_meowfficer_config import verify_clean_upstream
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 class AlasMeowfficerConfigTests(unittest.TestCase):
     def test_exact_pinned_upstream_replay_when_available(self):

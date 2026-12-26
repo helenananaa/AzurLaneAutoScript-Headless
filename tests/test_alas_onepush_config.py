@@ -2,13 +2,15 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_onepush_config_contract import validate_alas_onepush_config
 from alas_headless.semantic_oracle import SemanticGateClosed
 from scripts.python.verify_alas_onepush_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasOnePushConfigTests(unittest.TestCase):
@@ -37,7 +39,7 @@ class AlasOnePushConfigTests(unittest.TestCase):
                 validate_alas_onepush_config(value)
 
     def test_patch_gates_onepush_parser_before_provider_lookup(self):
-        patch = ROOT.joinpath("integration/alas/series/0001-core-ports.patch").read_text(
+        patch = ROOT.joinpath("integration/alas/series/runtime/scheduler.patch").read_text(
             encoding="utf-8"
         )
         self.assertEqual(patch.count("validate_alas_onepush_config(_config)"), 1)

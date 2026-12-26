@@ -1,0 +1,447 @@
+diff --git a/module/os/globe_camera.py b/module/os/globe_camera.py
+index eb70e603234ef6e29a5f9e2fc21b9d435733f077..fcabbdc23497c1411da49ba6115365e1c704edba 100644
+--- a/module/os/globe_camera.py
++++ b/module/os/globe_camera.py
+@@ -9,6 +9,9 @@ from module.os.globe_zone import Zone, ZoneManager
+ from module.os_ash.assets import ASH_QUIT, ASH_SHOWDOWN
+ from module.os_handler.assets import ACTION_POINT_CANCEL, ACTION_POINT_USE, AUTO_SEARCH_REWARD
+ 
++from alas_headless import SemanticGateClosed
++from alas_headless.oracle.errors import SemanticViewportReanchorRequired, SemanticGlobeDragPathUnavailable, SemanticGlobeSelectionMissed
++
+ 
+ class GlobeCamera(GlobeOperation, ZoneManager):
+     globe: GlobeDetection
+@@ -20,9 +23,28 @@ class GlobeCamera(GlobeOperation, ZoneManager):
+         """
+         if not hasattr(self, 'globe'):
+             self.globe = GlobeDetection(self.config)
+-            self.globe.load_globe_map()
++            if getattr(self.device, 'semantic_adapter', None) is None:
++                self.globe.load_globe_map()
++            else:
++                # Only the native projection is needed. The live map and selected
++                # zone come from the Unity observer, never a border bitmap.
++                self.globe.homography.set_matrix(
++                    self.globe._projection(), self.config.SCREEN_SIZE, overflow=False, align_origin=True)
++                self.globe.homo_center = self.globe.screen2globe([self.config.SCREEN_CENTER])[0]
+ 
+     def globe_update(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            state = semantic_adapter.operation_siren_globe_state()
++            self._globe_init()
++            selected = self.name_to_zone(state.zone_name)
++            pinned_screen = np.array(ZONE_PINNED.button[:2], dtype=float)
++            pinned_globe = self.globe.screen2globe([pinned_screen])[0]
++            self.globe_camera = tuple(
++                selected.location - pinned_globe + self.globe.homo_center
++            )
++            logger.attr('Globe_center', self.camera_to_zone(self.globe_camera).zone_id)
++            return
+         # Handle random black screenshots
+         timeout = Timer(5, count=10).start()
+         while 1:
+@@ -89,10 +111,19 @@ class GlobeCamera(GlobeOperation, ZoneManager):
+         Returns:
+             bool: if camera moved.
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            # Keep the generated start/end pair inside the reviewed globe box;
++            # long inter-region moves are performed as several proven drags.
++            vector = tuple(
++                np.min([np.abs(vector), (300, 300)], axis=0)
++                * np.sign(vector)
++            )
+         name = 'GLOBE_SWIPE_' + '_'.join([str(int(round(x))) for x in vector])
+         if np.linalg.norm(vector) <= 25:
+             logger.warning(f'Globe swipe to short: {vector}')
+             vector = np.sign(vector) * 25
++        globe_vector = np.array(vector, dtype=float)
+ 
+         if self.config.DEVICE_CONTROL_METHOD == 'minitouch':
+             distance = self.config.MAP_SWIPE_MULTIPLY_MINITOUCH
+@@ -102,22 +133,38 @@ class GlobeCamera(GlobeOperation, ZoneManager):
+             distance = self.config.MAP_SWIPE_MULTIPLY
+         vector = np.array(distance) * vector
+ 
+-        if self.is_zone_pinned():
+-            # The panel intercepts drags. The pin below it stays on the map.
+-            start = random_rectangle_point(ZONE_PINNED.button)
++        if semantic_adapter is not None:
++            # Preserve the reviewed vector and its postcondition. Screen points
++            # in the native atlas are not Unity drag targets.
++            self.device.swipe_vector(-vector, name=name, box=box)
+         else:
+-            start, _ = random_rectangle_vector_opted(-vector, box=box)
+-            # Only the atlas plane receives drag starts. Its edges can be on screen.
+-            origin = self.screen2globe([start])[0]
+-            bounds = area_pad((0, 0, *GLOBE_MAP_SHAPE), pad=5)
+-            if not point_in_area(origin, bounds, threshold=0):
+-                origin = point_limit(origin, bounds)
+-                start = point_limit(self.globe2screen([origin])[0], box)
+-        end = point_limit(np.subtract(start, vector), box)
+-        self.device.swipe(start, end, name=name)
++            if self.is_zone_pinned():
++                # The panel intercepts drags. The pin below it stays on the map.
++                start = random_rectangle_point(ZONE_PINNED.button)
++            else:
++                start, _ = random_rectangle_vector_opted(-vector, box=box)
++                # Only the atlas plane receives drag starts. Its edges can be on screen.
++                origin = self.screen2globe([start])[0]
++                bounds = area_pad((0, 0, *GLOBE_MAP_SHAPE), pad=5)
++                if not point_in_area(origin, bounds, threshold=0):
++                    origin = point_limit(origin, bounds)
++                    start = point_limit(self.globe2screen([origin])[0], box)
++            end = point_limit(np.subtract(start, vector), box)
++            self.device.swipe(start, end, name=name)
+         self.device.sleep(0.3)
+ 
+-        self.globe_update()
++        if semantic_adapter is not None:
++            # ALAS computed ``globe_vector`` from the desired globe-camera
++            # displacement using OS_GLOBE_SWIPE_MULTIPLY just above this
++            # method.  The selected-zone panel intentionally disappears
++            # during a camera drag, so advance the same ALAS camera model
++            # instead of trying to OCR/re-read that transient panel.
++            self.globe_camera = tuple(
++                np.array(self.globe_camera, dtype=float)
++                + globe_vector * np.array(self.config.OS_GLOBE_SWIPE_MULTIPLY)
++            )
++        else:
++            self.globe_update()
+ 
+     def globe_wait_until_stable(self):
+         prev = self.globe_camera
+@@ -167,8 +214,57 @@ class GlobeCamera(GlobeOperation, ZoneManager):
+             for_tap (bool): Bring the tap target into view instead of the map pin.
+         """
+         zone = self.name_to_zone(zone)
+-        target = zone.tap_location if for_tap else zone.location
+ 
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            def project():
++                if 0 <= zone.zone_id <= 7:
++                    return semantic_adapter.operation_siren_globe_port_projection(zone.zone_id)
++                return semantic_adapter.operation_siren_globe_map_projection(zone.area_pos)
++            # Keep ALAS centering until sight entry, inspecting a missed drag
++            # before one bounded retry through the original path sampler.
++            missed_swipes = 0
++            while True:
++                point = project()
++                if point_in_area((point.x, point.y), area=sight, threshold=0):
++                    self.device.sleep(0.5)
++                    settled = project()
++                    if (point_in_area((settled.x, settled.y), area=sight, threshold=0)
++                            and np.linalg.norm((settled.x-point.x, settled.y-point.y)) < 3):
++                        return
++                    continue
++                vector = np.clip(np.array((500.0 - point.x, 420.0 - point.y)), -300, 300)
++                try:
++                    self.device.swipe_vector(tuple(vector), name=f'GLOBE_SWIPE_{int(vector[0])}_{int(vector[1])}', box=sight)
++                except SemanticGlobeDragPathUnavailable:
++                    # Native proofs rejected all candidates before any input.
++                    # Two shorter legs let the original sampler fit the visible
++                    # Plane without crossing the WorldUI background. Each leg
++                    # still needs its complete native proof before input.
++                    for shorter_leg in range(2):
++                        vector = vector * 0.5
++                        try:
++                            self.device.swipe_vector(tuple(vector), name=f'GLOBE_SWIPE_{int(vector[0])}_{int(vector[1])}', box=(600, 220, 980, 620))
++                            break
++                        except SemanticGlobeDragPathUnavailable:
++                            if shorter_leg == 1:
++                                raise
++                self.device.sleep(1)
++                after = project()
++                if np.linalg.norm(np.array((after.x-point.x, after.y-point.y))) < 10:
++                    if missed_swipes:
++                        raise GameStuckError('Semantic globe target did not move after inspected camera retry')
++                    self.device.screenshot()
++                    if not semantic_adapter.operation_siren_globe_visible():
++                        raise SemanticGateClosed('Semantic globe disappeared while inspecting missed camera drag')
++                    inspected = project()
++                    if np.linalg.norm(np.array((inspected.x-point.x, inspected.y-point.y))) < 10:
++                        missed_swipes = 1
++                        logger.info('Fresh globe projection confirms missed drag; resample original path once')
++                else:
++                    missed_swipes = 0
++
++        target = zone.tap_location if for_tap else zone.location
+         while 1:
+             if point_in_area(self.globe2screen([target])[0], area=sight):
+                 break
+@@ -230,6 +326,58 @@ class GlobeCamera(GlobeOperation, ZoneManager):
+         zone = self.name_to_zone(zone)
+         logger.info(f'Globe focus_to: {zone.zone_id}')
+ 
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            # Globe entry can leave a lease from the previous local-map panel.
++            self.device.screenshot()
++            try:
++                state = semantic_adapter.operation_siren_globe_state()
++            except SemanticGateClosed:
++                state = None
++            if state is not None and state.zone_name == zone.cn:
++                if zone.zone_id > 7:
++                    # Refresh the native plane projection also when no pin
++                    # click is needed; the original safe-skip unpin uses it.
++                    semantic_adapter.operation_siren_globe_map_projection(zone.area_pos)
++                    self.device.screenshot()
++                logger.attr('Globe_pinned', zone)
++                return
++            if state is not None:
++                pinned_zone = self.name_to_zone(state.zone_name)
++                if pinned_zone.zone_id > 7:
++                    # The globe opens centered on the previous local zone.
++                    # Its native plane point owns unpin before reanchoring.
++                    semantic_adapter.operation_siren_globe_map_projection(pinned_zone.area_pos)
++                semantic_adapter.operation_siren_globe_unpin()
++            for attempt in range(3):
++                self.globe_in_sight(zone)
++                # Centering reads may outlive the frame borrowed on entry.
++                # Refresh ALAS' immutable semantic frame before selection.
++                self.device.screenshot()
++                try:
++                    if 0 <= zone.zone_id <= 7 and attempt == 0:
++                        semantic_adapter.click_operation_siren_globe_port(zone.cn, zone.zone_id)
++                    elif 0 <= zone.zone_id <= 7 and attempt == 1:
++                        # Ask for the game's exact input-mask entrance identity
++                        # after the root produced a proven unselected frame.
++                        semantic_adapter.click_operation_siren_globe_port(zone.cn, zone.zone_id, native_mask=True)
++                    else:
++                        # After a proven missed port-root input, reuse ALAS'
++                        # own logical zone intent and Unity's native projection.
++                        # The same fresh Plane proof and named pin postcondition
++                        # apply; no color alias, pixel search or offset is used.
++                        semantic_adapter.click_operation_siren_globe_map_zone(zone.cn, zone.area_pos)
++                except (SemanticViewportReanchorRequired, SemanticGlobeSelectionMissed) as exc:
++                    if attempt == 2:
++                        raise
++                    logger.info('Native globe selection needs another original focus attempt: ' + str(exc))
++                    continue
++                # Match the original loop's next screenshot after pin input.
++                # Zone type/switch checks must see the newly selected panel.
++                self.device.screenshot()
++                logger.attr('Globe_pinned', zone)
++                return
++
+         while 1:
+             if self.handle_zone_pinned():
+                 self.globe_update()
+@@ -304,7 +452,7 @@ class GlobeCamera(GlobeOperation, ZoneManager):
+         logger.info('Find siren stronghold finished')
+         return None
+ 
+-    def find_siren_stronghold(self):
++    def find_siren_stronghold(self, excluded_zone_ids=()):
+         """
+         Returns:
+             zone: Zone that has siren stronghold, or None if not found.
+@@ -314,6 +462,35 @@ class GlobeCamera(GlobeOperation, ZoneManager):
+             out: in_globe, is_zone_pinned() if found.
+         """
+         logger.hr(f'Find siren stronghold', level=1)
++        excluded_zone_ids = frozenset(excluded_zone_ids)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            current = semantic_adapter.operation_siren_globe_state()
++            if current.zone_type == '塞壬要塞':
++                zone = self.name_to_zone(current.zone_name)
++                if zone.zone_id not in excluded_zone_ids:
++                    logger.info(f'Current zone {zone.zone_id} is a siren stronghold')
++                    return zone
++                logger.info(f'Skip cleared stronghold zone {zone.zone_id}')
++
++            region = self.name_to_zone(current.zone_name).region
++            order = [1, 2, 4, 3]
++            index = order.index(region) if region in order else 0
++            order = (order * 2)[index:index + 4]
++            for region in order:
++                logger.hr(f'Find siren stronghold in region {region}', level=2)
++                zones = self.zones.select(region=region, is_port=False)
++                zones = zones.sort_by_camera_distance(self.globe_camera)
++                for zone in zones:
++                    if zone.zone_id in excluded_zone_ids:
++                        continue
++                    self.globe_focus_to(zone)
++                    if self.get_zone_pinned_name() == 'STRONGHOLD':
++                        logger.info(f'Confirm zone {zone.zone_id} is a siren stronghold')
++                        return zone
++            logger.info('No more siren stronghold')
++            return None
++
+         if self.is_zone_pinned():
+             self.ensure_no_zone_pinned()
+             self.globe_update()
+diff --git a/module/os/globe_operation.py b/module/os/globe_operation.py
+index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82baaa7a152b 100644
+--- a/module/os/globe_operation.py
++++ b/module/os/globe_operation.py
+@@ -1,3 +1,5 @@
++from alas_headless import SemanticOracleError
++
+ from module.base.timer import Timer
+ from module.base.utils import *
+ from module.logger import logger
+@@ -24,6 +26,9 @@ class GlobeOperation(ActionPointHandler):
+     _zone_unpin_interval = Timer(0.5)
+ 
+     def is_in_globe(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            return semantic_adapter.operation_siren_globe_visible()
+         return self.appear(GLOBE_GOTO_MAP, offset=(20, 20))
+ 
+     def get_zone_pinned(self):
+@@ -31,6 +36,28 @@ class GlobeOperation(ActionPointHandler):
+         Returns:
+             Button:
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            try:
++                state = semantic_adapter.operation_siren_globe_state()
++            except Exception:
++                return None
++            zone_types = {
++                '危险海域': ZONE_DANGEROUS,
++                # Cleared mission targets use the ordinary-zone label while
++                # retaining the same base globe entrance semantics.
++                '普通海域': ZONE_DANGEROUS,
++                '安全海域': ZONE_SAFE,
++                '隐秘海域': ZONE_OBSCURE,
++                '深渊海域': ZONE_ABYSSAL,
++                '塞壬要塞': ZONE_STRONGHOLD,
++                '档案海域': ZONE_ARCHIVE,
++                # The monthly Arbiter marker uses the ordinary entrance
++                # semantics even though its typed panel calls it unknown.
++                '未知海域': ZONE_DANGEROUS,
++            }
++            return zone_types.get(state.zone_type)
++
+         for zone in ZONE_TYPES:
+             if self.appear(zone, offset=(20, 20)):
+                 for button in ASSETS_PINNED_ZONE:
+@@ -80,6 +107,11 @@ class GlobeOperation(ActionPointHandler):
+             return False
+ 
+         if self.is_zone_pinned():
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if semantic_adapter is not None:
++                semantic_adapter.operation_siren_globe_unpin()
++                self._zone_unpin_interval.reset()
++                return True
+             # A click does not disable pinned zone, a swipe does.
+             self.device.swipe_vector(
+                 (50, -50), box=area_pad(ZONE_PINNED.area, pad=-80), random_range=(-10, -10, 10, 10),
+@@ -324,6 +356,11 @@ class GlobeOperation(ActionPointHandler):
+             if self.handle_popup_confirm('GOTO_GLOBE'):
+                 continue
+ 
++        if getattr(self.device, 'semantic_adapter', None) is not None:
++            # The selected SVFloatPanel is our camera anchor.  Keep it pinned;
++            # globe_focus_to() will replace it with the requested exact zone.
++            return
++
+         confirm_timer = Timer(1, count=2).start()
+         unpinned = 0
+         for _ in self.loop():
+@@ -350,6 +387,94 @@ class GlobeOperation(ActionPointHandler):
+             in: is_zone_pinned
+             out: is_in_map
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            pinned = self.get_zone_pinned_name()
++            logger.info(f'Enter pinned zone {zone} (typed {pinned})')
++            # Coordinate checkout uses a placeholder zone; its typed special
++            # pin remains the authority. Normal exploration has an exact name.
++            entry_name = zone.cn if pinned in ('SAFE', 'DANGEROUS') else None
++            limits = getattr(semantic_adapter, 'opsi_limits', None)
++            managed_hold = (limits and getattr(limits, 'stronghold_cycles', 0)
++                            and self.config.task.command == 'OpsiStronghold')
++            if managed_hold:
++                entry_name = zone.cn
++            if semantic_adapter.open().oracle.operation_siren_globe_zone_locked():
++                logger.warning(f'Zone {zone} locked, neighbouring zones may not have been explored')
++                if pinned == 'STRONGHOLD':
++                    from alas_headless.oracle.errors import SemanticStrongholdEntryLocked
++                    raise SemanticStrongholdEntryLocked(zone.zone_id)
++                raise OSExploreError
++            semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
++            from alas_headless.oracle.errors import SemanticSnapshotStale
++            last_stale = None
++            for attempt in range(80):
++                self.device.sleep(0.25)
++                try:
++                    self.device.screenshot()
++                    map_visible = semantic_adapter.operation_siren_map_visible()
++                except SemanticSnapshotStale as exc:
++                    if exc.input_outcome_uncertain:
++                        raise
++                    # The accepted entrance owns this existing passive wait.
++                    # Reject the stale frame and let the next screenshot prove
++                    # the destination; do not retry input or consume old data.
++                    last_stale = exc
++                    continue
++                last_stale = None
++                if map_visible:
++                    return
++                if self.handle_action_point(zone=zone, pinned=pinned):
++                    if managed_hold:
++                        raise OSExploreError('Unexpected AP panel during managed stronghold travel')
++                    # The AP panel dismisses the selected-zone float panel.
++                    # A special-coordinate panel is restored asynchronously;
++                    # re-prove its exact type instead of selecting the normal
++                    # base zone and thereby overwriting the coordinate pin.
++                    special_types = {
++                        'OBSCURE': '隐秘海域',
++                        'ABYSSAL': '深渊海域',
++                    }
++                    if pinned in special_types:
++                        for _ in range(20):
++                            self.device.sleep(0.25)
++                            try:
++                                state = semantic_adapter.operation_siren_globe_state()
++                            except SemanticOracleError:
++                                continue
++                            if state.zone_type == special_types[pinned]:
++                                semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
++                                break
++                        else:
++                            raise OSExploreError(
++                                f'Unable to restore typed {pinned} coordinate pin'
++                            )
++                        continue
++                    # Normal zones can be selected again through the modeled
++                    # globe camera after the AP panel closes.
++                    self.globe_focus_to(zone)
++                    semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
++                    continue
++                # Reuse the same native event/popup handlers as the pixel
++                # branch. A first-visit story can cover an already-entered
++                # map; absence of the unobstructed map is not a failed tap.
++                if self.handle_map_event():
++                    continue
++                if self.handle_popup_confirm('GLOBE_ENTER'):
++                    continue
++                if self.appear_then_click(AUTO_SEARCH_REWARD, offset=(50, 50), interval=3):
++                    continue
++                if not managed_hold and attempt and attempt % 20 == 0:
++                    # The client can swallow the first exact entrance click
++                    # while closing the previous special-zone transition.
++                    # Match the bounded retry semantics of the legacy path,
++                    # but re-prove the pinned typed control before every tap.
++                    logger.info('Retry exact typed zone entrance')
++                    semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
++            if last_stale is not None:
++                raise last_stale
++            raise OSExploreError(f'Unable to enter typed zone {zone}')
++
+         click_timer = Timer(10)
+         click_count = 0
+         pinned = None

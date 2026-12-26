@@ -14,7 +14,7 @@ from .contracts import (
     TextState,
     UiState,
 )
-from .errors import SemanticGateClosed, SemanticInputBlocked
+from .errors import DailyPlaceholder, SemanticGateClosed, SemanticInputBlocked
 
 DAILY_KIND_BY_SPRITE = {
     'shangchuanhuwei_zi': 'escort_mission',
@@ -816,7 +816,7 @@ class CombatOracle:
         if not self.daily_page_visible():
             raise SemanticGateClosed("daily page is absent")
         prefix = "UICamera/Canvas/UIMain/DailyLevelUI(Clone)/list_panel/list/"
-        buttons = self.read_state()
+        buttons, ui = self._coherent_image_input_states()
         cards = tuple(
             button
             for button in buttons.buttons
@@ -832,12 +832,22 @@ class CombatOracle:
         title_path = cards[0].path + "/icon/card/title"
         titles = tuple(
             image
-            for image in self.read_ui_state().images
+            for image in ui.images
             if image.path == title_path
             and image.active_in_hierarchy
             and image.active_and_enabled
         )
-        if len(titles) != 1:
+        # 101 can move in the carousel. A missing title alone is never
+        # evidence of an empty slot, even at ALAS' usual placeholder index.
+        if cards[0].path == prefix + "101":
+            faces = tuple(image for image in ui.images
+                          if image.path == cards[0].path + "/icon/card"
+                          and image.active_in_hierarchy and image.active_and_enabled)
+            if len(faces) == 1 and faces[0].sprite == "jinqingqidai":
+                if titles or faces[0].truncated:
+                    raise SemanticGateClosed("daily placeholder identity is inconsistent")
+                raise DailyPlaceholder("daily card 101 is the Coming Soon slot")
+        if len(titles) != 1 or titles[0].truncated:
             raise SemanticGateClosed("centered daily identity is absent or ambiguous")
         try:
             return DAILY_KIND_BY_SPRITE[titles[0].sprite]

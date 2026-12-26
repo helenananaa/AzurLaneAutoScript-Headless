@@ -647,6 +647,10 @@ class AlasSemanticSession(SessionRetirementPorts, SessionTasksPorts, SessionComb
         # condition and still fail closed for every other semantic error.
         attempt = 0
         while True:
+            # The official SDK may take the foreground *after* Unity first responds.
+            factory = getattr(self, "_runtime_handle_factory", None)
+            if getattr(factory, "startup_poll", None) is not None:
+                factory.poll_startup()
             try:
                 frame = self._frame_clock.acquire(include_ui=include_ui)
                 break

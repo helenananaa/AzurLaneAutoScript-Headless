@@ -90,7 +90,7 @@ class AlasHpControlConfigTests(unittest.TestCase):
 
     def test_patch_validates_before_campaign_context(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0050-combat-flow-ports.patch"
+            "integration/alas/series/sortie/campaign.patch"
         ).read_text(encoding="utf-8")
         validation = patch.index(
             "semantic_adapter.validate_campaign_hp_control_config("

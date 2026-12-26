@@ -1,0 +1,142 @@
+diff --git a/module/equipment/equipment_code.py b/module/equipment/equipment_code.py
+index efde4241b65caf4ececd7bcba32c13f50860dd20..31a20c12849ac27184ce5e8686ffe83cb180fca6 100644
+--- a/module/equipment/equipment_code.py
++++ b/module/equipment/equipment_code.py
+@@ -1,5 +1,6 @@
+ import yaml
+ 
++from alas_headless import validate_alas_equipment_code_config
+ from module.equipment.assets import *
+ from module.logger import logger
+ from module.retire.assets import TEMPLATE_BOGUE, TEMPLATE_HERMES, TEMPLATE_RANGER, TEMPLATE_LANGLEY
+@@ -21,9 +22,9 @@ class EquipmentCodeHandler(StorageHandler):
+ 
+     def get_code(self, name):
+         try:
+-            config = {}
+-            for item in yaml.safe_load_all(self.config.EquipmentCode_Config):
+-                config.update(item)
++            config = validate_alas_equipment_code_config(
++                self.config.EquipmentCode_Config
++            )
+         except Exception:
+             logger.error("Fail to load equipment code config")
+             return None
+@@ -35,12 +36,13 @@ class EquipmentCodeHandler(StorageHandler):
+             return None
+ 
+     def set_code(self, name, code):
+-        config = {}
+         try:
+-            for item in yaml.safe_load_all(self.config.EquipmentCode_Config):
+-                config.update(item)
++            config = validate_alas_equipment_code_config(
++                self.config.EquipmentCode_Config
++            )
+         except Exception:
+-            pass
++            logger.error("Fail to load equipment code config")
++            return
+         try:
+             config.update({name: code})
+             config_yaml = yaml.safe_dump(config)
+diff --git a/module/storage/storage.py b/module/storage/storage.py
+index 62be757ff5a1f3b725064b665ed41b77c7d3a27d..13019f8cd38ae80d06c432f9f249993518418cf7 100644
+--- a/module/storage/storage.py
++++ b/module/storage/storage.py
+@@ -55,6 +55,7 @@ class StorageHandler(StorageUI):
+         Pages:
+             in: SHOP_BUY_CONFIRM_AMOUNT
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+         logger.info(f'Set box amount')
+ 
+         # same code from shop clerk
+@@ -76,7 +77,8 @@ class StorageHandler(StorageUI):
+         current = 0
+         timeout = Timer(1, count=3).start()
+         for _ in self.loop():
+-            current = ocr.ocr(self.device.image)
++            current = (semantic_adapter.storage_box_amount_quantity() if semantic_adapter is not None
++                       else ocr.ocr(self.device.image))
+             if 1 <= current <= amount + 10:
+                 break
+             if timeout.reached():
+@@ -93,7 +95,8 @@ class StorageHandler(StorageUI):
+             if skip_first:
+                 skip_first = False
+             else:
+-                current = ocr.ocr(self.device.image)
++                current = (semantic_adapter.storage_box_amount_quantity() if semantic_adapter is not None
++                       else ocr.ocr(self.device.image))
+             diff = amount - current
+             if diff == 0:
+                 break
+@@ -167,9 +170,11 @@ class StorageHandler(StorageUI):
+             # a long animation that opens a box, will be on the top of BOX_AMOUNT_CONFIRM
+             if self.match_template_color(BOX_AMOUNT_CONFIRM, offset=(20, 20), interval=5):
+                 actual = self._handle_use_box_amount(amount)
+-                self.device.click(BOX_AMOUNT_CONFIRM)
++                confirmation = self.device.click(BOX_AMOUNT_CONFIRM)
+                 self.interval_reset(BOX_AMOUNT_CONFIRM)
+-                used = actual
++                semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++                used = (semantic_adapter.storage_box_confirmed_quantity(confirmation)
++                        if semantic_adapter is not None else actual)
+                 continue
+             if self.appear_then_click(EQUIP_CONFIRM, offset=(20, 20), interval=5):
+                 self.interval_reset(MATERIAL_CHECK)
+@@ -209,6 +214,7 @@ class StorageHandler(StorageUI):
+             out: MATERIAL_CHECK
+         """
+         used = 0
++        pending_observation = None
+         timeout = Timer(1.5, count=3).start()
+         while 1:
+             logger.attr('Used', f'{used}/{amount}')
+@@ -216,6 +222,8 @@ class StorageHandler(StorageUI):
+                 logger.info('Reached target amount, stop')
+                 break
+             if timeout.reached():
++                if pending_observation is not None:
++                    raise pending_observation
+                 logger.info('No more boxes on this page, stop')
+                 break
+ 
+@@ -224,8 +232,19 @@ class StorageHandler(StorageUI):
+             else:
+                 self.device.screenshot()
+ 
+-            image = rgb2gray(self.device.image)
+-            sim, box_button = self._storage_box_template(rarity).match_result(image)
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if semantic_adapter is not None:
++                from alas_headless.oracle.storage import StorageMaterialItemsPending
++                try:
++                    box_button = semantic_adapter.storage_box_candidate(rarity)
++                except StorageMaterialItemsPending as exc:
++                    pending_observation = exc
++                    continue
++                pending_observation = None
++                sim = 1.0 if box_button is not None else 0.0
++            else:
++                image = rgb2gray(self.device.image)
++                sim, box_button = self._storage_box_template(rarity).match_result(image)
+             if sim > 0.9:
+                 used += self._storage_use_one_box(box_button, amount)
+                 continue
+@@ -315,7 +334,13 @@ class StorageHandler(StorageUI):
+         ])
+         self.wait_until_stable(MATERIAL_STABLE_CHECK)
+ 
+-        items = EQUIPMENT_ITEMS.predict(self.device.image, name=False, amount=True)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            # Replace only ItemGrid observation. Native counting, cell choice,
++            # screenshots and confirmation decisions below remain unchanged.
++            items = semantic_adapter.storage_equipment_items()
++        else:
++            items = EQUIPMENT_ITEMS.predict(self.device.image, name=False, amount=True)
+         if not len(items):
+             logger.warning('No items in storage to disassemble')
+             return 0

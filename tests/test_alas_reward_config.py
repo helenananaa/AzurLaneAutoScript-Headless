@@ -4,13 +4,15 @@ import json
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_reward_config_contract import validate_alas_reward_config
 from alas_headless.semantic_oracle import SemanticGateClosed
 from scripts.python.verify_alas_reward_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 DAILY_MISSION_EVIDENCE_ADAPTER_SHA256 = (
     "e02aae0a20cc8e63dfc219185e0f9645ff7ab8fa05632382f9e9dd66e6b54ff1"
 )
@@ -99,8 +101,9 @@ class AlasRewardConfigTests(unittest.TestCase):
 
     def test_patch_gates_reward_and_raid_daily_entries(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0010-mission-mail-flow-ports.patch"
+            "integration/alas/series/base/rewards.patch"
         ).read_text(encoding="utf-8")
+        patch += (ROOT / "integration/alas/series/activities/raid.patch").read_text(encoding="utf-8")
         self.assertIn("diff --git a/module/raid/daily.py", patch)
         self.assertEqual(patch.count("validate_alas_reward_config("), 2)
         raid_guard = patch.index("reward_config = validate_alas_reward_config(")

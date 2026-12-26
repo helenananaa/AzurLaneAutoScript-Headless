@@ -35,8 +35,8 @@ class AlasSchedulerContractTests(unittest.TestCase):
     def test_patched_tree_scheduler_replay(self):
         result = verify_scheduler_contract(patched_alas_root())
         self.assertTrue(result["passed"])
-        self.assertEqual(result["scheduler_panel_count"], 50)
-        self.assertEqual(result["equivalence_class_count"], 15)
+        self.assertEqual(result["scheduler_panel_count"], 58)
+        self.assertEqual(result["equivalence_class_count"], 16)
         self.assertTrue(result["temporary_config_only"])
         self.assertFalse(result["android_input_injected"])
 
@@ -74,7 +74,7 @@ class AlasSchedulerContractTests(unittest.TestCase):
 
     def test_patch_preserves_upstream_queue_without_global_qualification_gates(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0140-scheduler-contract.patch"
+            "integration/alas/series/runtime/scheduler.patch"
         ).read_text(encoding="utf-8")
         self.assertNotIn("validate_alas_scheduler_config(self.data)", patch)
         self.assertNotIn("validate_alas_task_hoarding_config(self.data)", patch)

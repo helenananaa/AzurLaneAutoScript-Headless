@@ -8,7 +8,7 @@ from .semantic_oracle import SemanticGateClosed
 
 
 PRIVATE_QUARTERS_SHIPS = frozenset(
-    ("anchorage", "noshiro", "sirius", "new_jersey", "taihou", "aegir", "nakhimov")
+    ("anchorage", "noshiro", "sirius", "new_jersey", "taihou", "aegir", "nakhimov", "implacable")
 )
 
 

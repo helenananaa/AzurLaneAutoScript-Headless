@@ -60,6 +60,7 @@ def _verify_declarations(alas_root: Path) -> None:
                 "taihou",
                 "aegir",
                 "nakhimov",
+                "implacable",
             ],
         },
     }
@@ -335,7 +336,7 @@ def verify_private_quarters_config(alas_root: Path) -> dict[str, object]:
                         events = _run_case(run_type, **settings)
                         expected = [
                             ("ui_ensure", "dormmenu"),
-                            ("ui_goto", ("private_quarters", {"get_ship": False})),
+                            ("ui_goto", ("private_quarters", {})),
                             ("info_bar", None),
                             ("pq_run", settings),
                             ("task_delay", {"server_update": True}),

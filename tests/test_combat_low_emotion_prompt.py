@@ -106,16 +106,10 @@ def test_session_routes_exact_named_port_before_combat_aliases():
 
 
 def native_handler():
-    # Compile the actual integration member's complete method, not a duplicate
-    # of the implementation. The patch-tree gate checks its upstream context.
-    patch = (Path(__file__).parents[1] / 'integration/alas/series/1556-combat-native-low-emotion-deferral.patch').read_text(encoding='utf-8')
-    lines = [line[1:] for line in patch.splitlines() if line.startswith((' ', '+')) and not line.startswith('+++')]
-    source = '\n'.join(lines)
-    start = source.index('    def handle_combat_low_emotion(self):')
-    end = source.index('    def handle_use_data_key(self):', start)
-    namespace = {'logger': Mock(), 'AUTO_SEARCH_MAP_OPTION_OFF': object()}
-    exec(compile(ast.parse(textwrap.dedent(source[start:end])), '<native-low-emotion>', 'exec'), namespace)
-    return namespace['handle_combat_low_emotion']
+    from tests.test_alas_config_branch_compatibility import method
+    return method("module/handler/info_handler.py", "InfoHandler", "handle_combat_low_emotion",
+                  AUTO_SEARCH_MAP_OPTION_OFF=object())
+
 
 
 class TaskEnd(Exception):

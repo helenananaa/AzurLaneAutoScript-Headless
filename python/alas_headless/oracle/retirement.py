@@ -508,7 +508,8 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
             4: "keep_none",
             5: "keep_needed" if keep_limit_break else "keep_none",
         }
-        if getattr(getattr(self, "fingerprint", None), "package", None) == en_inventory.EN:
+        if (getattr(getattr(self, "fingerprint", None), "package", None) == en_inventory.EN
+                and not en_inventory.native_schedule()):
             if not keep_limit_break:
                 raise SemanticGateClosed("EN retirement must retain limit break copies")
             desired = {0: "on", 3: "empty", 1: "n", 2: "r", 4: "keep_one", 5: "keep_needed"}
@@ -842,6 +843,14 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
                                   ('actions/destroy_button/Image', '确 定'),
                                   ('actions/cancel_button/Image', '取 消')):
                 values = self._active_retirement_texts(ui, panel + 'destroy_confirm/' + suffix)
+                if en_inventory.english(ui):
+                    if suffix == 'got/title':
+                        # The EN title is localized. Both exact action labels and
+                        # the owned destroy_confirm hierarchy identify this dialog.
+                        if len(values) != 1 or not values[0].text.strip():
+                            raise SemanticGateClosed('equipment disassembly title is missing')
+                        continue
+                    label = en_inventory.RETIRE[label]
                 if len(values) != 1 or values[0].text.replace(' ', '') != label.replace(' ', ''):
                     raise SemanticGateClosed('equipment disassembly confirmation is not reviewed')
 
@@ -854,8 +863,10 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
                 if destruction is None:
                     destruction = self._click_retirement_button(
                         prefix + 'disassemble/confirm', panel + 'destroy_confirm/actions/destroy_button',
-                        identity_text_suffix=panel + 'destroy_confirm/got/title',
-                        identity_text='将获得以下材料:', validate_records=validate_confirmation)
+                        identity_text_suffix=panel + 'destroy_confirm/' + (
+                            'actions/destroy_button/Image' if en_inventory.english(ui) else 'got/title'),
+                        identity_text='确 定' if en_inventory.english(ui) else '将获得以下材料:',
+                        validate_records=validate_confirmation)
                     actions.append(destruction)
                 self._sleep(.2)
                 continue
@@ -939,7 +950,8 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
             raise ValueError("retirement timeout must be positive")
         before = self.retirement_selection_state()
         en = getattr(getattr(self, "fingerprint", None), "package", None) == en_inventory.EN
-        if en and (not preserve_equipment or not keep_limit_break or before.capacity_used < before.capacity_total):
+        if (en and not en_inventory.native_schedule()
+                and (not preserve_equipment or not keep_limit_break or before.capacity_used < before.capacity_total)):
             raise SemanticGateClosed("EN retirement requires a full dock and protected settings")
         if before.selected_count:
             raise SemanticGateClosed("retirement transaction requires empty selection")
@@ -1109,7 +1121,7 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
                 continue
             if kind == "rarity-warning":
                 if getattr(getattr(self, "fingerprint", None), "package", None) == en_inventory.EN:
-                    raise SemanticGateClosed("EN retirement cannot confirm a rarity warning")
+                    raise SemanticGateClosed("missing EN retirement rarity warning text mapping")
                 state, ui_state = self._retirement_records()
                 warning = self._active_retirement_texts(
                     ui_state,

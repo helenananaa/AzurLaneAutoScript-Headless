@@ -65,7 +65,8 @@ def test_native_strategic_cap_interrupts_at_second_battle_before_more_combat():
     config = SimpleNamespace(task_delay=Mock(), task_switched=lambda: False,
                              task_stop=Mock(side_effect=TaskEnd))
     host = SimpleNamespace(
-        config=config, device=SimpleNamespace(semantic_adapter=SimpleNamespace(opsi_limits=policy())),
+        config=config, device=SimpleNamespace(semantic_adapter=SimpleNamespace(opsi_limits=policy()),
+                                             stuck_record_clear=Mock()),
         loop=lambda: range(5), is_in_map=lambda: False, appear=lambda *a, **kw: True,
         is_in_task_cl1_leveling=True, on_auto_search_battle_count_reset=Mock(),
         on_auto_search_battle_count_add=Mock(), hp_reset=Mock(),
@@ -134,7 +135,7 @@ def test_meowfficer_ends_after_post_search_and_preserves_default_switch(managed)
     calls = []
     cfg = SimpleNamespace(
         OpsiMeowfficerFarming_TargetZone='22', OpsiMeowfficerFarming_HazardLevel=3,
-        OpsiMeowfficerFarming_ActionPointPreserve=1000, OpsiAshBeacon_EnsureFullyCollected=False,
+        OpsiMeowfficerFarming_ActionPointPreserve=1000, cross_get=Mock(return_value=False),
         OpsiGeneral_BuyActionPointLimit=0, OpsiFleet_Fleet=1, OpsiFleet_Submarine=False,
         is_task_enabled=lambda _: False, check_task_switch=Mock(side_effect=TaskEnd),
         task_delay=lambda **kw: calls.append(kw), task_stop=Mock(side_effect=TaskEnd))
@@ -147,6 +148,7 @@ def test_meowfficer_ends_after_post_search_and_preserves_default_switch(managed)
         run_auto_search=lambda: calls.append('run'), handle_after_auto_search=lambda: calls.append('post'))
     with pytest.raises(TaskEnd):
         farm(host)
+    cfg.cross_get.assert_called_once_with('OpsiAshBeacon.OpsiAshBeacon.EnsureFullyCollected', True)
     assert calls == ['run', 'post'] + ([{'server_update': True}] if managed else [])
     assert cfg.check_task_switch.called is not managed
     assert cfg.task_stop.called is managed
@@ -455,7 +457,8 @@ def test_en_exact_exchanges_repeat_only_after_proof(tmp_path, monkeypatch):
     session = Mock(purchase_operation_siren_voucher_item_once=verified, open=lambda: adapter)
     runner.bind_opsi_limits(session, policy(), lambda: record, en_exchange_dir=tmp_path)
     call = session.purchase_operation_siren_voucher_item_once
-    for args in [('HECombatPlan', 101, 'Voucher'), ('HECombatPlan', 100, 'Gem'), ('LoggerArchiveT2', 800, 'Voucher')]:
+    invalid = [('HECombatPlan', 101, 'Voucher'), ('HECombatPlan', 100, 'Gem'), ('LoggerArchiveT2', 800, 'Voucher')]
+    for args in invalid:
         with pytest.raises(AlasSemanticActionDeferred):
             call(0, *args)
     for i in [1, 2]:
@@ -549,3 +552,66 @@ def test_managed_obscure_runs_only_one_coordinate_or_resumes_the_existing_map(
     assert host.run_auto_search.call_count == int(entered or (retained and not exit_open))
     assert host.map_exit.call_count == host.handle_after_auto_search.call_count == int(entered or retained)
     host.config.task_delay.assert_called_once_with(server_update=True)
+
+
+def test_normal_schedule_counts_instead_of_limiting_repeated_purchases(tmp_path, monkeypatch):
+    grants = {"shop.purchase": 0, "campaign.sortie": 0}
+    profile = compatibility_profile("legacy-session", grants)
+    ledger = ActionLedger(profile=profile, inventory=DEFAULT_CAPABILITY_INVENTORY, grants=grants,
+                          recovery_policy=RecoveryPolicy.QUALIFICATION_STOP,
+                          policy_sha256=compatibility_policy_sha256(profile.profile_id, grants))
+    session = SimpleNamespace(action_ledger=ledger)
+    def verified(index, *args):
+        ledger.dispatch("shop.purchase", lambda: None)
+        if index == 71:
+            raise TimeoutError
+        return SimpleNamespace(generation=80+index, capability_id="shop.purchase")
+    session.purchase_operation_siren_voucher_item_once = verified
+    monkeypatch.setattr("alas_headless.adapter.task_lifecycle.current_semantic_task", lambda: "opsi_voucher")
+    record = {"command": "opsi_voucher"}
+    assert not ledger.allowed("shop.purchase")
+    with runner.native_task(session, record, tmp_path):
+        call = session.purchase_operation_siren_voucher_item_once
+        assert ledger.allowed("shop.purchase") and ledger.remaining("shop.purchase") is None
+        assert not ledger.allowed("unknown.operation")
+        for i in range(70):
+            call(i, "HECombatPlan", 100, "Voucher")
+        assert ledger.used("shop.purchase") == 70
+        with pytest.raises(TimeoutError):
+            call(71, "HECombatPlan", 100, "Voucher")
+        with pytest.raises(AlasSemanticActionDeferred):
+            call(72, "HECombatPlan", 100, "Voucher")
+    assert record["action_units"] == {"shop.purchase": 71}
+    assert not ledger.allowed("shop.purchase") and ledger.remaining("shop.purchase") == 0
+    assert session.purchase_operation_siren_voucher_item_once is verified
+    assert not hasattr(session, "opsi_current_record")
+    assert (tmp_path / "opsi_voucher.pending.json").exists()
+
+
+def test_native_task_scope_is_synchronous_and_released_on_failure(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from alas_headless.adapter.ledger import ActionNotDispatched
+    grants = {"campaign.sortie": 0, "mission.claim": 1}
+    ledger = ActionLedger(profile=compatibility_profile("legacy-session", grants),
+                          inventory=DEFAULT_CAPABILITY_INVENTORY, grants=grants,
+                          recovery_policy=RecoveryPolicy.QUALIFICATION_STOP,
+                          policy_sha256=compatibility_policy_sha256("legacy-session", grants))
+    session = SimpleNamespace(action_ledger=ledger)
+    record = {"command": "main"}
+    with pytest.raises(RuntimeError, match="test failure"), runner.native_task(session, record, tmp_path):
+        with ThreadPoolExecutor(1) as pool:
+            assert not pool.submit(ledger.allowed, "campaign.sortie").result()
+            assert not pool.submit(ledger.allowed, "mission.claim").result()
+        def rejected():
+            raise ActionNotDispatched(ValueError("stale frame"))
+        with pytest.raises(ValueError, match="stale frame"):
+            ledger.dispatch("campaign.sortie", rejected)
+        assert ledger.used("campaign.sortie") == 0
+        for _ in range(100):
+            before = ledger.checkpoint("campaign.sortie")
+            ledger.dispatch("campaign.sortie", lambda: None)
+            assert ledger.checkpoint("campaign.sortie") == before - 1
+        assert ledger.used("campaign.sortie") == 100
+        raise RuntimeError("test failure")
+    assert not ledger.allowed("campaign.sortie") and ledger.remaining("mission.claim") == 1
+    assert record["action_units"] == {"campaign.sortie": 100}

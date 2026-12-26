@@ -1,0 +1,434 @@
+diff --git a/module/awaken/awaken.py b/module/awaken/awaken.py
+index e9a102006db7a966cd5f8d380640652d352f9552..16430debe83cf9ebecd084d7b7ec1c2ef5f533ed 100644
+--- a/module/awaken/awaken.py
++++ b/module/awaken/awaken.py
+@@ -1,3 +1,5 @@
++from alas_headless import current_semantic_session, validate_alas_awaken_config
++
+ from module.awaken.assets import *
+ from module.base.timer import Timer
+ from module.exception import ScriptError
+@@ -329,6 +331,15 @@ class Awaken(Dock):
+             in: Any
+             out: page_dock
+         """
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            semantic_session.prepare_awaken_phase(use_array)
++            while 1:
++                result = semantic_session.awaken_next(use_array)
++                if result == 'continue':
++                    continue
++                return result
++
+         logger.hr('Awaken run', level=1)
+         self.ui_ensure(page_dock)
+         self.dock_favourite_set(enable=favourite, wait_loading=False)
+@@ -371,25 +382,37 @@ class Awaken(Dock):
+         return result
+ 
+     def run(self):
++        awaken_config = validate_alas_awaken_config(
++            level_cap=self.config.Awaken_LevelCap,
++            favourite=self.config.Awaken_Favourite,
++        )
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            self.ui_ensure(page_dock)
++            semantic_session.begin_awaken_task(awaken_config.favourite)
++
+         # Run Awakening+ first
+-        favourite = self.config.Awaken_Favourite
+-        if self.config.Awaken_LevelCap == 'level125':
++        favourite = awaken_config.favourite
++        if awaken_config.level_cap == 'level125':
+             # Use Cognitive Arrays
+             result = self.awaken_run(use_array=True, favourite=favourite)
+             # Use Cognitive Chips
+             if result != 'timeout':
+                 self.awaken_run(favourite=favourite)
+-        elif self.config.Awaken_LevelCap == 'level120':
++        elif awaken_config.level_cap == 'level120':
+             # Use Cognitive Chips
+             self.awaken_run(favourite=favourite)
+         else:
+-            raise ScriptError(f'Unknown Awaken_LevelCap={self.config.Awaken_LevelCap}')
++            raise ScriptError(f'Unknown Awaken_LevelCap={awaken_config.level_cap}')
+ 
+         # Reset dock filters
+         logger.hr('Awaken run exit', level=1)
+-        if favourite:
+-            self.dock_favourite_set(wait_loading=False)
+-        self.dock_filter_set(wait_loading=False)
++        if semantic_session is not None:
++            semantic_session.finish_awaken_task()
++        else:
++            if favourite:
++                self.dock_favourite_set(wait_loading=False)
++            self.dock_filter_set(wait_loading=False)
+ 
+         # Scheduler
+         self.config.task_delay(server_update=True)
+diff --git a/module/gacha/gacha_reward.py b/module/gacha/gacha_reward.py
+index b05fe9c293bea2ec50d9ab90440e29b58f2d64a2..a7673681bed2fc5f9ba71dcfd498b4f252004c2d 100644
+--- a/module/gacha/gacha_reward.py
++++ b/module/gacha/gacha_reward.py
+@@ -85,6 +85,14 @@ class RewardGacha(GachaUI, Retirement):
+         if ocr_submit is None:
+             raise ScriptError('Failed to identify ocr asset required, '
+                               'cannot continue prep work')
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            state = semantic_session.build_set_count(target)
++            if state.count != target:
++                raise ScriptError('Semantic construction quantity did not converge')
++            return True
++
+         area = ocr_submit.buttons[0]
+         ocr_submit.buttons = [(BUILD_MINUS.button[2] + 3, area[1], BUILD_PLUS.button[0] - 3, area[3])]
+         self.ui_ensure_index(target, letter=ocr_submit, prev_button=BUILD_MINUS,
+@@ -193,6 +201,16 @@ class RewardGacha(GachaUI, Retirement):
+             May exit if unable to flush queue entirely,
+             dock likely full
+         """
++        from alas_headless import current_semantic_session
++        if (
++            current_semantic_session() is not None
++            and 'GET_ITEMS_SHIP_1' not in self.device.stuck_long_wait_list
++        ):
++            # The current client can defer AwardInfoUI after NewShipUI closes.
++            # Keep only this exact already-observed result resource on the
++            # existing bounded long-wait path.
++            self.device.stuck_long_wait_list.append('GET_ITEMS_SHIP_1')
++
+         # Go to Gacha/Orders page
+         self.gacha_side_navbar_ensure(bottom=3)
+ 
+@@ -226,7 +244,9 @@ class RewardGacha(GachaUI, Retirement):
+             if self.handle_popup_confirm('FINISH_ORDERS'):
+                 if confirm_mode:
+                     self.device.sleep((0.5, 0.8))
+-                    self.device.click(BUILD_FINISH_ORDERS)  # Skip animation, safe area
++                    from alas_headless import current_semantic_session
++                    if current_semantic_session() is None:
++                        self.device.click(BUILD_FINISH_ORDERS)  # Skip animation, safe area
+                     confirm_mode = False
+                 confirm_timer.reset()
+                 continue
+@@ -239,7 +259,11 @@ class RewardGacha(GachaUI, Retirement):
+                 continue
+ 
+             if self.appear(BUILD_FINISH_RESULTS, offset=(20, 150), interval=3):
+-                self.device.click(BUILD_FINISH_ORDERS)  # Safe area
++                from alas_headless import current_semantic_session
++                if current_semantic_session() is not None:
++                    self.device.click(BUILD_FINISH_RESULTS)
++                else:
++                    self.device.click(BUILD_FINISH_ORDERS)  # Safe area
+                 confirm_timer.reset()
+                 continue
+ 
+@@ -297,9 +321,15 @@ class RewardGacha(GachaUI, Retirement):
+         # main Build page
+         self.gacha_flush_queue()
+ 
+-        # OCR Gold and Cubes
+-        self.build_coin_count = OCR_COIN.ocr(self.device.image)
+-        self.build_cube_count = OCR_BUILD_CUBE_COUNT.ocr(self.device.image)
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            costs = semantic_session.build_costs()
++            self.build_coin_count = semantic_session.build_coins_owned()
++            self.build_cube_count = costs.cubes_owned
++        else:
++            self.build_coin_count = OCR_COIN.ocr(self.device.image)
++            self.build_cube_count = OCR_BUILD_CUBE_COUNT.ocr(self.device.image)
+ 
+         # Transition to appropriate target construction pool
+         # Returns appropriate costs for gacha as well
+@@ -341,7 +371,7 @@ class RewardGacha(GachaUI, Retirement):
+ 
+         return result
+ 
+-    def run(self):
++    def _run_alas_state_machine(self):
+         """
+         Handle gacha operations if configured to do so.
+ 
+@@ -351,3 +381,21 @@ class RewardGacha(GachaUI, Retirement):
+         """
+         self.gacha_run()
+         self.config.task_delay(server_update=True)
++
++    def run(self):
++        from alas_headless import validate_alas_gacha_config
++        validate_alas_gacha_config(
++            pool=self.config.Gacha_Pool,
++            amount=self.config.Gacha_Amount,
++            use_ticket=self.config.Gacha_UseTicket,
++            use_drill=self.config.Gacha_UseDrill,
++        )
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.begin_build()
++        try:
++            # ALAS still owns pool choice, affordability, and submit scheduling.
++            return self._run_alas_state_machine()
++        finally:
++            if semantic_adapter is not None:
++                semantic_adapter.end_build()
+diff --git a/module/shipyard/shipyard_reward.py b/module/shipyard/shipyard_reward.py
+index 9cb098b888be87f98d56041a32a1035fca372201..c7553d48dbbb5382869904c6f6ff2842044f5c07 100644
+--- a/module/shipyard/shipyard_reward.py
++++ b/module/shipyard/shipyard_reward.py
+@@ -130,12 +130,26 @@ class RewardShipyard(ShipyardUI):
+             if remain is None:
+                 break
+ 
++            from alas_headless import current_semantic_session
++            semantic_session = current_semantic_session()
++            if semantic_session is not None and count == remain:
++                break
++
+             if self._shipyard_bp_rarity == 'DR':
+                 self.config.ShipyardDr_LastRun = datetime.now().replace(microsecond=0)
+             else:
+                 self.config.Shipyard_LastRun = datetime.now().replace(microsecond=0)
+ 
+-            self._shipyard_buy_confirm('BP_BUY')
++            if semantic_session is not None:
++                semantic_session.begin_shipyard_purchase(
++                    self._shipyard_focus_index, self._shipyard_bp_rarity, count - remain,
++                    sum(self._shipyard_get_cost(i) for i in range(prev, prev + count - remain)),
++                )
++            try:
++                self._shipyard_buy_confirm('BP_BUY')
++            finally:
++                if semantic_session is not None:
++                    semantic_session.end_shipyard_purchase()
+ 
+             # Pay for actual amount bought based on 'remain'
+             # which also updates 'start' as a result
+@@ -160,7 +174,17 @@ class RewardShipyard(ShipyardUI):
+             remain = self._shipyard_ensure_index(count)
+             if remain is None:
+                 break
+-            self._shipyard_buy_confirm('BP_USE')
++            from alas_headless import current_semantic_session
++            semantic_session = current_semantic_session()
++            if semantic_session is not None and count == remain:
++                break
++            if semantic_session is not None:
++                semantic_session.begin_shipyard_blueprint_use(index, count - remain)
++            try:
++                self._shipyard_buy_confirm('BP_USE')
++            finally:
++                if semantic_session is not None:
++                    semantic_session.end_shipyard_blueprint_use()
+ 
+             count = self._shipyard_get_bp_count(index)
+ 
+@@ -221,6 +245,19 @@ class RewardShipyard(ShipyardUI):
+             in: Any page
+             out: page_shipyard
+         """
++        from alas_headless import validate_alas_shipyard_config
++        validate_alas_shipyard_config(
++            pr_series=self.config.Shipyard_ResearchSeries,
++            pr_index=self.config.Shipyard_ShipIndex,
++            pr_buy_amount=self.config.Shipyard_BuyAmount,
++            pr_last_run=self.config.Shipyard_LastRun,
++            dr_series=self.config.ShipyardDr_ResearchSeries,
++            dr_index=self.config.ShipyardDr_ShipIndex,
++            dr_buy_amount=self.config.ShipyardDr_BuyAmount,
++            dr_last_run=self.config.ShipyardDr_LastRun,
++            pr_options=getattr(self.config, 'args', {}).get('Shipyard', {}).get('Shipyard', {}),
++            dr_options=getattr(self.config, 'args', {}).get('Shipyard', {}).get('ShipyardDr', {}),
++        )
+         if self.config.Shipyard_BuyAmount <= 0 and self.config.ShipyardDr_BuyAmount <= 0:
+             self.config.Scheduler_Enable = False
+             self.config.task_stop()
+diff --git a/module/shipyard/ui.py b/module/shipyard/ui.py
+index 87d26780a0c008ee12cb28db010e7185d6725640..d603b3568d469a4d656c70f3eb763e9e52d8c6a5 100644
+--- a/module/shipyard/ui.py
++++ b/module/shipyard/ui.py
+@@ -31,6 +31,14 @@ class ShipyardUI(UI):
+         Returns:
+             bool if appear
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            cannot_strengthen = semantic_session.shipyard_cannot_strengthen(self._shipyard_focus_index)
++            if cannot_strengthen:
++                logger.info('Ship at full strength for current level, '
++                            'no more BPs can be consumed')
++            return cannot_strengthen
+         if self.appear(SHIPYARD_PROGRESS_DEV, offset=(20, 20)) \
+                 or self.appear(SHIPYARD_PROGRESS_FATE, offset=(20, 20)) \
+                 or self.appear(SHIPYARD_LEVEL_NOT_ENOUGH_FATE, offset=(20, 20)) \
+@@ -47,6 +55,10 @@ class ShipyardUI(UI):
+         Returns:
+             string 'FATE' or 'DEV'
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            return semantic_session.shipyard_active_phase().upper()
+         if self.appear(SHIPYARD_IN_FATE, offset=(20, 20)):
+             return 'FATE'
+         else:
+@@ -61,6 +73,13 @@ class ShipyardUI(UI):
+         Returns:
+             Button, Button, int (ocr read value)
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            panel = semantic_session.shipyard_strengthen_panel(self._shipyard_focus_index)
++            append = panel.phase.upper()
++            return (globals()[f'SHIPYARD_PLUS_{append}'],
++                    globals()[f'SHIPYARD_MINUS_{append}'], panel.quantity)
+         # Game UI is messy here. Situation varies with DEV/FATE and MAX button.
+         # Having a MAX button is like:
+         # | - |   0   | + | | MAX |
+@@ -110,7 +129,20 @@ class ShipyardUI(UI):
+ 
+             diff = count - current
+             button = plus if diff > 0 else minus
+-            self.device.multi_click(button, n=diff, interval=(0.3, 0.5))
++            from alas_headless import current_semantic_session
++            semantic_session = current_semantic_session()
++            if semantic_session is not None:
++                for _ in range(abs(diff)):
++                    if not semantic_session.shipyard_change_quantity(
++                            self._shipyard_focus_index, 1 if diff > 0 else -1):
++                        self.device.screenshot()
++                        remaining = count - self._shipyard_get_total()[2]
++                        if remaining < 0:
++                            from alas_headless import SemanticGateClosed
++                            raise SemanticGateClosed('shipyard quantity could not be reduced to the ALAS request')
++                        return remaining
++            else:
++                self.device.multi_click(button, n=diff, interval=(0.3, 0.5))
+             self.device.sleep((0.3, 0.5))
+ 
+         logger.info(f'Current interface does not allow consumption of {count} BPs\n')
+@@ -131,6 +163,10 @@ class ShipyardUI(UI):
+             logger.warning(f'Cannot parse for count from index {index}')
+             return -1
+ 
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            return semantic_session.shipyard_blueprint_count(index)
+         result = OCR_SHIPYARD_BP_COUNT_GRID.ocr(self.device.image)
+ 
+         return result[index - 1]
+@@ -163,6 +199,11 @@ class ShipyardUI(UI):
+             logger.warning(f'Research Series {series} is not selectable')
+             return False
+ 
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            semantic_session.shipyard_select_series(series)
++            return True
+         self.ui_click(SHIPYARD_SERIES_SELECT_ENTER, appear_button=self._shipyard_in_ui,
+                       check_button=SHIPYARD_SERIES_SELECT_CHECK,
+                       skip_first_screenshot=skip_first_screenshot)
+@@ -205,6 +246,14 @@ class ShipyardUI(UI):
+                 logger.warning(f'Index for bottom Navbar {left} is not selectable')
+                 return False
+ 
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            if left is None:
++                raise ValueError('semantic shipyard requires a left index')
++            self._shipyard_focus_index = left
++            semantic_session.shipyard_select_ship(left)
++            return True
+         ensured = False
+         if self._shipyard_bottom_navbar.set(self, left=left, right=right, skip_first_screenshot=skip_first_screenshot):
+             ensured = True
+@@ -291,6 +340,19 @@ class ShipyardUI(UI):
+             text (str): for handle_popup_confirm
+             skip_first_screenshot (bool):
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        semantic_use = text == 'BP_USE'
++        if semantic_session is not None:
++            if text not in ('BP_USE', 'BP_BUY'):
++                from alas_headless import SemanticGateClosed
++                raise SemanticGateClosed('shipyard strengthening operation is unknown')
++            completed = (semantic_session.shipyard_blueprint_use_completed if semantic_use
++                         else semantic_session.shipyard_purchase_completed)
++            submit = (semantic_session.shipyard_blueprint_use_submit if semantic_use
++                      else semantic_session.shipyard_purchase_submit)
++            verify = (semantic_session.verify_shipyard_blueprint_use if semantic_use
++                      else semantic_session.verify_shipyard_purchase)
+         success = False
+         append = self._shipyard_get_append()
+         button = globals()[f'SHIPYARD_CONFIRM_{append}']
+@@ -304,7 +366,10 @@ class ShipyardUI(UI):
+             else:
+                 self.device.screenshot()
+ 
+-            if ocr_timer.reached():
++            if semantic_session is not None and completed():
++                success = True
++
++            if semantic_session is None and ocr_timer.reached():
+                 logger.warning('Failed to detect for normal exit routine, resort to OCR check')
+                 _, _, current = self._shipyard_get_total()
+                 if not current:
+@@ -314,10 +379,13 @@ class ShipyardUI(UI):
+                 ocr_timer.reset()
+                 continue
+ 
+-            if self.appear_then_click(button, offset=(20, 20), interval=3):
++            if (submit() if semantic_session is not None
++                    else self.appear_then_click(button, offset=(20, 20), interval=3)):
+                 continue
+ 
+-            if self.handle_popup_confirm(text):
++            if ((False if semantic_use else semantic_session.shipyard_purchase_confirm(text))
++                    if semantic_session is not None
++                    else self.handle_popup_confirm(text)):
+                 self.interval_reset(button)
+                 ocr_timer.reset()
+                 confirm_timer.reset()
+@@ -351,6 +419,8 @@ class ShipyardUI(UI):
+                     break
+             else:
+                 confirm_timer.reset()
++        if semantic_session is not None:
++            verify()
+ 
+     def _shipyard_buy_enter(self):
+         """
+@@ -359,6 +429,20 @@ class ShipyardUI(UI):
+         Returns:
+             bool whether entered
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            if semantic_session.shipyard_active_phase() == 'fate':
++                return True
++            state = semantic_session.shipyard_state(self._shipyard_focus_index)
++            if state.research_status != 'complete':
++                logger.warning('Cannot enter buy interface, focused '
++                               'ship has not yet been fully researched')
++                return False
++            if semantic_session.shipyard_fate_available():
++                semantic_session.shipyard_enter_fate(self._shipyard_focus_index)
++                self.device.screenshot()
++            return True
+         if self.appear(SHIPYARD_RESEARCH_INCOMPLETE, offset=(20, 20)) \
+                 or self.appear(SHIPYARD_RESEARCH_IN_PROGRESS, offset=(20, 20)):
+             logger.warning('Cannot enter buy interface, focused '

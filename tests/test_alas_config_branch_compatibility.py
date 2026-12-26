@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 from functools import lru_cache, partial
 from pathlib import Path
+
+from tests.alas_test_source import pinned_alas_root
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -29,7 +31,7 @@ from tests.semantic_support.observer_fixtures import FakeBackend, make_buttons, 
 
 
 ROOT = Path(__file__).resolve().parents[1]
-UPSTREAM = ROOT.parent / "AzurLaneAutoScript-upstream-readonly"
+UPSTREAM = pinned_alas_root()
 
 
 @lru_cache
@@ -79,7 +81,7 @@ def test_later_main_and_hard_chapters_use_the_original_module_loader(stage):
                   os=SimpleNamespace(path=SimpleNamespace(exists=lambda path: False)),
                   RequestHumanTakeover=RuntimeError)
     with pytest.raises(RuntimeError):
-        load(SimpleNamespace(), route.module_name, route.event)
+        load(SimpleNamespace(module=None), route.module_name, route.event)
     loader.assert_called_once_with("." + route.module_name, "campaign.campaign_main")
     # Syntax admission does not manufacture a typed stage or authorize input.
     backend = FakeBackend(make_buttons([]))

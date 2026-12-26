@@ -165,7 +165,7 @@ class AlasIntegrationPatchTests(unittest.TestCase):
 
     def test_campaign_viewport_replaces_only_final_swipe_dispatch(self):
         self.assertIn(
-            "else semantic_adapter.begin_campaign_map_swipe_vector",
+            "begin_swipe = semantic_adapter.begin_campaign_map_swipe_vector",
             self.patch_text,
         )
         self.assertIn("semantic_intent = begin_swipe(", self.patch_text)
@@ -178,7 +178,7 @@ class AlasIntegrationPatchTests(unittest.TestCase):
             self.patch_text,
         )
         self.assertIn(
-            "else semantic_adapter.end_campaign_map_swipe_vector",
+            "end_swipe = semantic_adapter.end_campaign_map_swipe_vector",
             self.patch_text,
         )
         self.assertIn("end_swipe(semantic_intent)", self.patch_text)
@@ -350,7 +350,7 @@ class AlasIntegrationPatchTests(unittest.TestCase):
         self.assertIn("Book.from_semantic", self.patch_text)
         self.assertIn("semantic_session.tactical_select_book", self.patch_text)
         self.assertIn("semantic_session.dorm_feed_food(index, count)", self.patch_text)
-        self.assertIn("semantic_session.build_submit_state()", self.patch_text)
+        self.assertIn("semantic_session.build_set_count(target)", self.patch_text)
         self.assertIn(
             "ALAS still owns selection, queue filling, retry, and scheduling.",
             self.patch_text,
@@ -398,7 +398,7 @@ class AlasIntegrationPatchTests(unittest.TestCase):
             self.patch_text,
         )
         self.assertIn(
-            "semantic_adapter.campaign_fleet_selected_indices(",
+            "session.campaign_fleet_options(self._semantic_row_key())",
             self.patch_text,
         )
         self.assertIn(
@@ -445,9 +445,8 @@ class AlasIntegrationPatchTests(unittest.TestCase):
 
     def test_hard_official_auto_waits_for_typed_root_and_continues_exactly(self):
         self.assertIn(
-            "elif self.map_is_auto_search:\n+                            if "
-            "semantic_adapter.campaign_auto_search_running():",
-            self.patch_text,
+            "if semantic_adapter.campaign_auto_search_running():",
+            self.patch_text.split("elif self.map_is_auto_search:", 1)[1],
         )
         self.assertIn(
             ".continue_campaign_hard_auto_search()",
@@ -506,7 +505,7 @@ class AlasIntegrationPatchTests(unittest.TestCase):
             "decision = preview_alas_campaign_decision(",
             self.patch_text,
         )
-        self.assertIn("preview_alas_campaign_decision(self, projection)", self.patch_text)
+        self.assertIn("self, projection, initial_fleet_index=initial_fleet_index)", self.patch_text)
         self.assertIn("decision.branch_name", self.patch_text)
         self.assertIn("decision.fleet_index", self.patch_text)
         self.assertIn("decision.target_node", self.patch_text)

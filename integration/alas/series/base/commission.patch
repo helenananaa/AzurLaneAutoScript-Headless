@@ -1,0 +1,458 @@
+diff --git a/module/commission/commission.py b/module/commission/commission.py
+index 8614e2c39d9fb9a73560af698fc36ba091864214..f9c456897872588887d49109f05c4a0e7313f980 100644
+--- a/module/commission/commission.py
++++ b/module/commission/commission.py
+@@ -89,6 +89,21 @@ class RewardCommission(UI, InfoHandler):
+         Returns:
+             SelectedGrids:
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            if semantic_adapter.appear(COMMISSION_DAILY):
++                list_mode = 'daily'
++            elif semantic_adapter.appear(COMMISSION_URGENT):
++                list_mode = 'urgent'
++            else:
++                raise RequestHumanTakeover
++            rows = semantic_adapter.commission_rows()
++            return SelectedGrids([
++                Commission.from_semantic(
++                    row, config=self.config, list_mode=list_mode
++                ) for row in rows
++            ])
++
+         commissions = SelectedGrids([])
+         for _ in range(trial):
+             if skip_first_screenshot:
+@@ -204,6 +219,12 @@ class RewardCommission(UI, InfoHandler):
+ 
+     def _commission_ensure_mode(self, mode):
+         if COMMISSION_SWITCH.set(mode, main=self):
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if semantic_adapter is not None:
++                # Typed row extraction already retries through the tab-change
++                # animation and proves the selected list without pixel lines.
++                semantic_adapter.commission_rows()
++                return True
+             # If daily list has commissions > 4, usually to be 5, and 1 <= urgent <= 4
+             # commission list will have an animation to scroll,
+             # which causes the topmost one undetected.
+@@ -239,6 +260,12 @@ class RewardCommission(UI, InfoHandler):
+         return True
+ 
+     def _commission_swipe(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            state = semantic_adapter.commission_scroll_state()
++            if not state.scrollable or state.at_bottom:
++                return False
++            return semantic_adapter.commission_scroll_next() is not None
+         if COMMISSION_SCROLL.appear(main=self):
+             if COMMISSION_SCROLL.at_bottom(main=self):
+                 return False
+@@ -249,6 +276,12 @@ class RewardCommission(UI, InfoHandler):
+             return False
+ 
+     def _commission_swipe_to_top(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            state = semantic_adapter.commission_scroll_state()
++            if not state.scrollable or state.at_top:
++                return False
++            return semantic_adapter.commission_scroll_to_top() is not None
+         if not COMMISSION_SCROLL.appear(main=self):
+             return False
+         COMMISSION_SCROLL.set_top(main=self, skip_first_screenshot=True)
+@@ -347,6 +380,7 @@ class RewardCommission(UI, InfoHandler):
+         self.interval_clear(COMMISSION_START)
+         comm_timer = Timer(7)
+         count = 0
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+         while 1:
+             if skip_first_screenshot:
+                 skip_first_screenshot = False
+@@ -354,6 +388,38 @@ class RewardCommission(UI, InfoHandler):
+                 self.device.screenshot()
+ 
+             # End
++            if semantic_adapter is not None:
++                if semantic_adapter.commission_start_confirmed():
++                    proof = semantic_adapter.commission_start_proof()
++                    logger.attr(
++                        'SemanticCommissionStart',
++                        f'{proof.name}: {proof.before_duration_seconds}s -> '
++                        f'{proof.after_duration_seconds}s, '
++                        f'{proof.after_status_sprite}',
++                    )
++                    semantic_adapter.close_started_commission_detail()
++                    # A second commission may finish while we dispatch.
++                    # Finish replaces Go on the sidebar. Yield the due task
++                    # so ALAS can receive rewards and rescan in a new run.
++                    self.device.screenshot()
++                    if semantic_adapter.commission_reward_pending():
++                        self.config.task_stop('Commission finished during dispatch')
++                    self.ui_ensure(page_commission)
++                    break
++                if semantic_adapter.commission_selection_active():
++                    # Keep original ALAS' recommendation-bug recovery reachable.
++                    if count >= 3:
++                        logger.warning('Triggered commission list flashing bug')
++                        raise GameStuckError('Triggered commission list flashing bug')
++                    if self.handle_popup_confirm('COMMISSION_START'):
++                        continue
++                    if self.appear(COMMISSION_ADVICE, offset=(5, 20), interval=7):
++                        logger.info('Selected exact typed commission row')
++                        self.device.click(COMMISSION_ADVICE)
++                        count += 1
++                    elif self.appear(COMMISSION_START, offset=(5, 20), interval=7):
++                        self.device.click(COMMISSION_START)
++                    continue
+             if self.info_bar_count():
+                 break
+             if count >= 3:
+@@ -381,19 +447,22 @@ class RewardCommission(UI, InfoHandler):
+                 continue
+             # Check if is the right commission
+             if self.appear(COMMISSION_ADVICE, offset=(5, 20), interval=7):
+-                area = (0, 0, image_size(self.device.image)[0], COMMISSION_ADVICE.button[1])
+-                current = self.commission_detect(area=area)
+-                if is_urgent:
+-                    current.call('convert_to_night')  # Convert extra commission to night
+-                if current.count >= 1:
+-                    current = current[0]
+-                    if current == comm:
+-                        logger.info('Selected to the correct commission')
+-                    else:
+-                        logger.warning('Selected to the wrong commission')
+-                        return False
++                if semantic_adapter is not None:
++                    logger.info('Selected exact typed commission row')
+                 else:
+-                    logger.warning('No selected commission detected, assuming correct')
++                    area = (0, 0, image_size(self.device.image)[0], COMMISSION_ADVICE.button[1])
++                    current = self.commission_detect(area=area)
++                    if is_urgent:
++                        current.call('convert_to_night')  # Convert extra commission to night
++                    if current.count >= 1:
++                        current = current[0]
++                        if current == comm:
++                            logger.info('Selected to the correct commission')
++                        else:
++                            logger.warning('Selected to the wrong commission')
++                            return False
++                    else:
++                        logger.warning('No selected commission detected, assuming correct')
+                 self.device.click(COMMISSION_ADVICE)
+                 count += 1
+                 self.interval_reset(COMMISSION_ADVICE)
+@@ -431,9 +500,33 @@ class RewardCommission(UI, InfoHandler):
+                 # Update commission position.
+                 # In different scans, they have the same information, but have different locations.
+                 current = None
+-                for new_comm in new:
+-                    if new_comm == comm:
+-                        current = new_comm
++                semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++                if semantic_adapter is not None:
++                    # Unity list indices are positional and can shift after a
++                    # preceding commission starts. Rebind by the immutable
++                    # typed commission fields, then use the fresh row signature
++                    # for the actual click.
++                    semantic_identity = (
++                        comm.name,
++                        getattr(comm, 'semantic_level', None),
++                        int(comm.duration.total_seconds()),
++                        comm.status,
++                        getattr(comm, 'semantic_type_sprite', None),
++                    )
++                    for new_comm in new:
++                        if (
++                            new_comm.name,
++                            getattr(new_comm, 'semantic_level', None),
++                            int(new_comm.duration.total_seconds()),
++                            new_comm.status,
++                            getattr(new_comm, 'semantic_type_sprite', None),
++                        ) == semantic_identity:
++                            current = new_comm
++                            break
++                else:
++                    for new_comm in new:
++                        if new_comm == comm:
++                            current = new_comm
+                 if current is not None:
+                     if self._commission_start_click(current, is_urgent=is_urgent):
+                         self.device.click_record_clear()
+@@ -473,22 +566,66 @@ class RewardCommission(UI, InfoHandler):
+         """
+         self._commission_scan_all()
+ 
++        # An unclaimed completion still occupies a fleet. If it appeared
++        # during the scan, do not start from the now outdated selection.
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and any(
++                comm.status == 'finished' for rows in (self.daily, self.urgent) for comm in rows):
++            self.ui_ensure(page_reward)
++            if not semantic_adapter.commission_reward_pending():
++                from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                raise AlasSemanticActionDeferred(
++                    'commission.start: completed row has no confirmed reward on the sidebar')
++            self.config.task_stop('Commission finished during list scan')
++
+         logger.hr('Commission run', level=1)
+         if self.daily_choose:
+             for comm in self.daily_choose:
++                semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++                if (
++                    semantic_adapter is not None
++                    and not semantic_adapter.commission_start_allowed()
++                ):
++                    logger.info('Semantic commission start budget exhausted')
++                    break
+                 self._commission_ensure_mode('daily')
+                 self._commission_swipe_to_top()
+                 self.handle_info_bar()
+                 if self._commission_find_and_start(comm, is_urgent=False):
+                     comm.convert_to_running()
++                    if (
++                        semantic_adapter is not None
++                        and not semantic_adapter.commission_start_allowed()
++                    ):
++                        logger.info(
++                            'Semantic commission start budget exhausted after '
++                            'proven start; skip mode reset'
++                        )
++                        break
+                 self._commission_mode_reset()
+         if self.urgent_choose:
+             for comm in self.urgent_choose:
++                semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++                if (
++                    semantic_adapter is not None
++                    and not semantic_adapter.commission_start_allowed()
++                ):
++                    logger.info('Semantic commission start budget exhausted')
++                    break
+                 self._commission_ensure_mode('urgent')
+                 self._commission_swipe_to_top()
+                 self.handle_info_bar()
+                 if self._commission_find_and_start(comm, is_urgent=True):
+                     comm.convert_to_running()
++                    if (
++                        semantic_adapter is not None
++                        and not semantic_adapter.commission_start_allowed()
++                    ):
++                        logger.info(
++                            'Semantic commission start budget exhausted after '
++                            'proven start; skip mode reset'
++                        )
++                        break
+                 self._commission_mode_reset()
+         if not self.daily_choose and not self.urgent_choose:
+             logger.info('No commission chose')
+@@ -606,34 +743,85 @@ class RewardCommission(UI, InfoHandler):
+             in: Any
+             out: page_commission
+         """
+-        self.ui_ensure(page_reward)
+-        self.commission_receive()
+-
+-        # info_bar appears when get ship in Launch Ceremony commissions
+-        # This is a game bug, the info_bar shows get ship, will appear over and over again, until you click get_ship.
+-        self.handle_info_bar()
+-        self.commission_start()
+-
+-        # Scheduler
+-        total = self.daily.add_by_eq(self.urgent)
+-        future_finish = sorted([f for f in total.get('finish_time') if f is not None])
+-        logger.info(f'Commission finish: {[str(f) for f in future_finish]}')
+-        if len(future_finish):
+-            self.config.task_delay(target=future_finish)
+-        else:
+-            logger.info('No commission running')
+-            self.config.task_delay(success=False)
+-
+-        # Delay GemsFarming
+-        if self.config.cross_get(keys='GemsFarming.GemsFarming.CommissionLimit', default=False):
+-            daily = self.daily.select(category_str='daily', status='pending').count
+-            filtered_urgent = self.comm_choose.intersect_by_eq(self.urgent.select(status='pending')).count
+-            logger.info(f'Daily commission: {daily}, filtered_urgent: {filtered_urgent}')
+-            if daily > 0 and filtered_urgent >= 1:
+-                logger.info('Having daily commissions to do, delay task `GemsFarming`')
+-                self.config.task_delay(
+-                    minute=120, target=future_finish if len(future_finish) else None, task='GemsFarming')
+-            elif filtered_urgent >= 4:
+-                logger.info('Having too many urgent commissions, delay task `GemsFarming`')
+-                self.config.task_delay(
+-                    minute=120, target=future_finish if len(future_finish) else None, task='GemsFarming')
++        from alas_headless import validate_alas_commission_config
++        validate_alas_commission_config(
++            preset_filter=self.config.Commission_PresetFilter,
++            custom_filter=self.config.Commission_CustomFilter,
++            do_major_commission=self.config.Commission_DoMajorCommission,
++        )
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.begin_commission()
++        try:
++            self.ui_ensure(page_reward)
++            if (
++                semantic_adapter is not None
++                and semantic_adapter.commission_reward_pending()
++                and not semantic_adapter.commission_reward_allowed()
++            ):
++                logger.info(
++                    'Semantic commission reward pending; reward budget is closed '
++                    'or no finished row is available'
++                )
++                return
++            self.commission_receive()
++            if (
++                semantic_adapter is not None
++                and semantic_adapter.commission_reward_claimed()
++            ):
++                proof = semantic_adapter.confirm_commission_reward()
++                logger.attr(
++                    'SemanticCommissionReward',
++                    f'{proof.before_finished_count} -> '
++                    f'{proof.after_finished_count}, '
++                    f'close={list(proof.close_semantic_ids)}',
++                )
++                from alas_headless.oracle.errors import SemanticInputTargetMissing
++
++                # A second commission may complete between the proven empty
++                # counter and the next Go click. Let a new ALAS invocation
++                # acquire its own claim context and recheck the actual count.
++                self.device.screenshot()
++                if semantic_adapter.commission_reward_arrived_after_claim(proof.generation):
++                    self.config.task_stop('New commission reward after settled claim')
++                try:
++                    self.ui_ensure(page_commission)
++                except SemanticInputTargetMissing as exc:
++                    if exc.semantic_id != 'reward/commission/go':
++                        raise
++                    self.device.screenshot()
++                    if not semantic_adapter.commission_reward_arrived_after_claim(exc.generation):
++                        raise
++                    self.config.task_stop('Commission finished during sidebar navigation')
++
++            # info_bar appears when get ship in Launch Ceremony commissions
++            # This is a game bug, the info_bar shows get ship, will appear over and over again, until you click get_ship.
++            self.handle_info_bar()
++            self.commission_start()
++
++            # Scheduler
++            total = self.daily.add_by_eq(self.urgent)
++            future_finish = sorted([f for f in total.get('finish_time') if f is not None])
++            logger.info(f'Commission finish: {[str(f) for f in future_finish]}')
++            if len(future_finish):
++                self.config.task_delay(target=future_finish)
++            else:
++                logger.info('No commission running')
++                self.config.task_delay(success=False)
++
++            # Delay GemsFarming
++            if self.config.cross_get(keys='GemsFarming.GemsFarming.CommissionLimit', default=False):
++                daily = self.daily.select(category_str='daily', status='pending').count
++                filtered_urgent = self.comm_choose.intersect_by_eq(self.urgent.select(status='pending')).count
++                logger.info(f'Daily commission: {daily}, filtered_urgent: {filtered_urgent}')
++                if daily > 0 and filtered_urgent >= 1:
++                    logger.info('Having daily commissions to do, delay task `GemsFarming`')
++                    self.config.task_delay(
++                        minute=120, target=future_finish if len(future_finish) else None, task='GemsFarming')
++                elif filtered_urgent >= 4:
++                    logger.info('Having too many urgent commissions, delay task `GemsFarming`')
++                    self.config.task_delay(
++                        minute=120, target=future_finish if len(future_finish) else None, task='GemsFarming')
++        finally:
++            if semantic_adapter is not None:
++                semantic_adapter.end_commission()
+diff --git a/module/commission/project.py b/module/commission/project.py
+index cd88c16282b4f6c8bcf9eac2202e836797869e3c..11f047416da3c397b5cb8a836a533336845b5f3a 100644
+--- a/module/commission/project.py
++++ b/module/commission/project.py
+@@ -106,6 +106,61 @@ class Commission:
+     # Value: 1:30, 1:45, 2:00, 8:00, 12:00, ...
+     duration_hm: str
+ 
++    @classmethod
++    def from_semantic(cls, state, config, list_mode):
++        """Build the normal ALAS commission model from one typed Unity row."""
++        if list_mode not in ('daily', 'urgent'):
++            raise ValueError('Unknown semantic commission list mode')
++        self = cls.__new__(cls)
++        self.config = config
++        self.name = state.name
++        self.duration = timedelta(seconds=state.duration_seconds)
++        self.expire = timedelta(seconds=0)
++        self.status = state.status.value
++        # Keep known running occupancy even when one row's type Image has
++        # not mounted. The original invalid-row filter excludes it from
++        # selection; independent complete rows remain available.
++        self.valid = bool(state.type_sprite)
++        self.semantic_signature = state.signature
++        self.semantic_row_key = (list_mode, state.index)
++        self.genre = self.commission_name_parse(self.name)
++        if not self.genre:
++            self.valid = False
++        self.suffix_image = None
++        self.suffix_hash = ''
++        self.repeat_count = 1
++        self.create_time = datetime.now()
++        self.category_str = 'unknown'
++        self.genre_str = 'unknown'
++        self.duration_hour = 'unknown'
++        self.duration_hm = 'unknown'
++        if self.valid:
++            self.category_str, self.genre_str = self.genre.split('_', 1)
++            self.duration_hour = str(
++                int(self.duration.total_seconds() / 36) / 100).strip('.0')
++            self.duration_hm = str(self.duration).rsplit(':', 1)[0]
++
++        bounds = state.button.bounds
++        if bounds is None:
++            self.valid = False
++            area = (0, 0, 0, 0)
++        else:
++            area = tuple(int(round(value)) for value in (
++                bounds.left, bounds.top, bounds.right, bounds.bottom))
++        self.area = area
++        self.y = area[3]
++        self.image = None
++        self.button = Button(
++            area=area,
++            color=(),
++            button=area,
++            name=f'COMMISSION_ROW_{state.index}',
++        )
++        self.button.semantic_commission_signature = state.signature
++        self.semantic_level = state.level
++        self.semantic_type_sprite = state.type_sprite
++        return self
++
+     def __init__(self, image, y, config):
+         self.config = config
+         self.y = y
+@@ -342,6 +397,11 @@ class Commission:
+         """
+         if not isinstance(other, Commission):
+             return False
++        if hasattr(self, 'semantic_row_key') or hasattr(other, 'semantic_row_key'):
++            return (
++                getattr(self, 'semantic_row_key', None)
++                == getattr(other, 'semantic_row_key', None)
++            )
+         threshold = timedelta(seconds=120)
+         if not self.valid or not other.valid:
+             return False
+@@ -514,6 +574,11 @@ class Commission:
+         Returns:
+             bool:
+         """
++        # Typed Unity rows carry no screenshot. Event commissions need a
++        # separate reviewed semantic classifier; never fall back to pixels.
++        if getattr(self, 'semantic_signature', None) is not None:
++            return False
++
+         # Event commission in Vacation Lane, with pink area on the left.
+         # area = area_offset((5, 5, 30, 30), self.area[0:2])
+         # return color_similar(color1=get_color(self.image, area), color2=(239, 166, 231))

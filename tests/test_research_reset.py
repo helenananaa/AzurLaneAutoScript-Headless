@@ -90,6 +90,10 @@ def test_native_reset_stabilizes_cards_then_selection_stabilizes_detail(monkeypa
     oracle.research_detail_state = Mock(wraps=oracle.research_detail_state)
     host = Mock()
     host.appear_then_click.return_value = False
+    # Recent ALAS uses match_template_color both for the initial availability
+    # check and the two polls around the already-owned reset confirmation.
+    # A bare Mock stays truthy forever and the native loop cannot advance.
+    host.match_template_color.side_effect = [True, False, False]
     def confirm_once(_):
         if adapter._research_context.reset_confirm_receipt is None:
             return adapter.click('POPUP_CONFIRM')

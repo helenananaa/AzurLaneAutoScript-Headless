@@ -1,0 +1,154 @@
+diff --git a/module/os_shop/port_shop.py b/module/os_shop/port_shop.py
+index 88db8530bfb1a864bd650f21636d0586bd2b2797..e69ce612aa8a1924946b20b6b7a53283525c094b 100644
+--- a/module/os_shop/port_shop.py
++++ b/module/os_shop/port_shop.py
+@@ -1,6 +1,6 @@
+ from typing import List
+ 
+-from module.base.button import ButtonGrid
++from module.base.button import Button, ButtonGrid
+ from module.base.decorator import cached_property
+ from module.base.template import Template
+ from module.logger import logger
+@@ -14,6 +14,12 @@ from module.statistics.utils import load_folder
+ 
+ 
+ class PortShop(OSStatus, OSShopUI, Selector, MapEventHandler):
++    def _semantic_unified_os_shop(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is None:
++            return None
++        return semantic_adapter.operation_siren_shop_items()
++
+     @cached_property
+     def TEMPLATES(self) -> List[Template]:
+         TEMPLATES = []
+@@ -124,6 +130,35 @@ class PortShop(OSStatus, OSShopUI, Selector, MapEventHandler):
+         Returns:
+             list[Item]:
+         """
++        records = self._semantic_unified_os_shop()
++        if records is not None:
++            logger.info(f'Unified OpsiShop: {len(records)} items')
++            items = []
++            synthetic = __import__('numpy').zeros((720, 1280, 3), dtype=__import__('numpy').uint8)
++            for record in records:
++                bounds = record.bounds
++                button = Button(
++                    area=(int(bounds.left), int(bounds.top), int(bounds.right), int(bounds.bottom)),
++                    color=(0, 0, 0),
++                    button=(int(bounds.left), int(bounds.top), int(bounds.right), int(bounds.bottom)),
++                    name=f'OS_SHOP_SEMANTIC_{record.index}',
++                )
++                item = Item(synthetic, button)
++                item.is_valid = True
++                item.name = record.canonical_name
++                item.amount = record.amount
++                item.count = record.remaining
++                item.total_count = record.total
++                item.cost = record.currency
++                item.price = record.price
++                item.shop_index = record.index // 5
++                item.scroll_pos = float(record.index // 5)
++                item.semantic_index = record.index
++                items.append(item)
++            logger.info(f'Unified OpsiShop currency: {getattr(self.device, "semantic_adapter").operation_siren_shop_currency()}')
++            logger.info(f'Unified OpsiShop items: {[str(item) for item in items]}')
++            return items
++
+         items = []
+         self.device.click_record.clear()
+ 
+diff --git a/module/os_shop/selector.py b/module/os_shop/selector.py
+index 8f2803a1785e134fa8c0b68bfa0f96a1ff311f69..5a0ed08238bc9e5b5c1527ae0458e0834af92b31 100644
+--- a/module/os_shop/selector.py
++++ b/module/os_shop/selector.py
+@@ -1,5 +1,11 @@
+ import re
+ from typing import List
++from alas_headless import (
++    validate_alas_opsi_akashi_filter,
++    validate_alas_opsi_shop_custom_filter,
++    validate_alas_opsi_shop_filter,
++    validate_alas_opsi_shop_preset,
++)
+ from module.config.config_generated import GeneratedConfig
+ from module.os_shop.preset import *
+ from module.os_shop.item import OSShopItem as Item
+@@ -97,10 +103,11 @@ class Selector():
+         Returns:
+             list[Item]:
+         """
+-        items = self.pretreatment(items)
+         parser = self.config.OpsiGeneral_AkashiShopFilter
+-        if not parser.strip():
++        if isinstance(parser, str) and not parser.strip():
+             parser = GeneratedConfig.OpsiGeneral_AkashiShopFilter
++        parser = validate_alas_opsi_akashi_filter(FILTER, parser)
++        items = self.pretreatment(items)
+         FILTER.load(parser)
+         return FILTER.applys(items, funcs=[self.check_cl1_purple_coins, self.enough_coins_in_akashi])
+ 
+@@ -114,14 +121,20 @@ class Selector():
+         Returns:
+             list[Item]:
+         """
+-        items = self.pretreatment(items)
+-        preset = self.config.OpsiShop_PresetFilter
++        preset = validate_alas_opsi_shop_preset(
++            OS_SHOP,
++            self.config.OpsiShop_PresetFilter,
++        )
+         parser = ''
+         if preset == 'custom':
+-            parser = self.config.OpsiShop_CustomFilter
++            parser = validate_alas_opsi_shop_custom_filter(
++                self.config.OpsiShop_CustomFilter,
++            )
+             if not parser.strip():
+                 parser = OS_SHOP[GeneratedConfig.OpsiShop_PresetFilter]
+         else:
+             parser = OS_SHOP[preset]
++        parser = validate_alas_opsi_shop_filter(FILTER, parser)
++        items = self.pretreatment(items)
+         FILTER.load(parser)
+         return FILTER.applys(items, funcs=[self.check_cl1_purple_coins, self.check_item_count])
+diff --git a/module/os_shop/shop.py b/module/os_shop/shop.py
+index 9ecc443e0839d1148a4b3ecf95ab33797b0be836..04f3460fe7619c64d9b0bebd9bc1e9f026849e2a 100644
+--- a/module/os_shop/shop.py
++++ b/module/os_shop/shop.py
+@@ -215,6 +215,7 @@ class OSShop(PortShop, AkashiShop):
+         Pages:
+             in: PORT_SUPPLY_CHECK
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+         items = self.scan_all()
+         if not len(items):
+             logger.warning('Empty OS shop.')
+@@ -231,6 +232,26 @@ class OSShop(PortShop, AkashiShop):
+         else:
+             logger.info("There are still yellow coin items to buy.")
+             self.config.cross_set("OpsiShop.Storage.Storage.BoughtAllYellowCoinItems", False)
++        if semantic_adapter is not None:
++            currency = semantic_adapter.operation_siren_shop_currency()
++            bought = 0
++            for item in items:
++                if item.count <= 0 or item.price > currency:
++                    continue
++                if not semantic_adapter.shop_purchase_allowed():
++                    logger.info('Unified OpsiShop purchase budget exhausted')
++                    break
++                logger.info(
++                    f'Buying unified OpsiShop item: {item.name}, '
++                    f'index={item.semantic_index}, price={item.price}'
++                )
++                semantic_adapter.purchase_operation_siren_shop_item_once(
++                    item.semantic_index, item.name, item.price
++                )
++                currency -= item.price
++                bought += 1
++            logger.info(f'Bought {bought} unified OpsiShop items')
++            return True
+         self.os_shop_get_coins()
+         skip_get_coins = True
+         items.reverse()

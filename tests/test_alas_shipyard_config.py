@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 import itertools
 import unittest
 from pathlib import Path
+
+from tests.alas_test_source import patched_alas_root
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -18,7 +20,6 @@ from alas_headless.semantic_oracle import SemanticGateClosed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 
 
 class AlasShipyardConfigTests(unittest.TestCase):
@@ -66,9 +67,10 @@ class AlasShipyardConfigTests(unittest.TestCase):
                 validate_alas_shipyard_config(**{**case, **change}, **options)
 
     def test_exact_live_tree_replay_when_available(self):
-        if not LIVE_ALAS.joinpath("module/shipyard/shipyard_reward.py").is_file():
+        live_alas = patched_alas_root()
+        if not live_alas.joinpath("module/shipyard/shipyard_reward.py").is_file():
             self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        result = verify_shipyard_config(LIVE_ALAS)
+        result = verify_shipyard_config(live_alas)
         self.assertTrue(result["passed"])
         self.assertEqual(result["field_count"], 8)
         self.assertEqual(result["accepted_case_count"], 1_437)
@@ -205,7 +207,7 @@ class AlasShipyardConfigTests(unittest.TestCase):
 
     def test_patch_gates_original_shipyard_entry(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0070-shipyard-flow-ports.patch"
+            "integration/alas/series/dock/ships.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(patch.count("validate_alas_shipyard_config("), 1)
 

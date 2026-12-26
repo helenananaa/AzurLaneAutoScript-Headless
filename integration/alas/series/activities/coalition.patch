@@ -1,0 +1,128 @@
+diff --git a/module/coalition/coalition.py b/module/coalition/coalition.py
+index 5220039c694fdb3656c6956796c074d35af53994..6d7155debac79061b2422f62574b387864a8ae03 100644
+--- a/module/coalition/coalition.py
++++ b/module/coalition/coalition.py
+@@ -1,3 +1,5 @@
++from alas_headless import validate_alas_coalition_config
++
+ import re
+ 
+ from module.campaign.campaign_event import CampaignEvent
+@@ -140,12 +142,17 @@ class Coalition(CoalitionCombat, CampaignEvent):
+             in: in_coalition
+             out: in_coalition
+         """
++        coalition_config = validate_alas_coalition_config(
++            mode=self.config.Coalition_Mode,
++            fleet=self.config.Coalition_Fleet,
++        )
++
+         self.config.override(
+             Campaign_Name=f'{event}_{stage}',
+             Campaign_UseAutoSearch=False,
+             Fleet_FleetOrder='fleet1_all_fleet2_standby',
+         )
+-        if self.config.Coalition_Fleet == 'single' and self.config.Emotion_Fleet1Control == 'prevent_red_face':
++        if coalition_config.fleet == 'single' and self.config.Emotion_Fleet1Control == 'prevent_red_face':
+             logger.warning('AL does not allow single coalition with emotion < 30, '
+                            'emotion control is forced to prevent_yellow_face')
+             self.config.override(Emotion_Fleet1Control='prevent_yellow_face')
+@@ -176,9 +183,14 @@ class Coalition(CoalitionCombat, CampaignEvent):
+         return event, stage
+ 
+     def run(self, event='', mode='', fleet='', total=0):
++        coalition_config = validate_alas_coalition_config(
++            mode=mode if mode else self.config.Coalition_Mode,
++            fleet=fleet if fleet else self.config.Coalition_Fleet,
++        )
++
+         event = event if event else self.config.Campaign_Event
+-        mode = mode if mode else self.config.Coalition_Mode
+-        fleet = fleet if fleet else self.config.Coalition_Fleet
++        mode = coalition_config.mode
++        fleet = coalition_config.fleet
+         if not event or not mode or not fleet:
+             raise ScriptError(f'Coalition arguments unfilled. name={event}, mode={mode}, fleet={fleet}')
+ 
+diff --git a/module/coalition/combat.py b/module/coalition/combat.py
+index 18290c05314601a475020f7bbe75038e47e995ec..f719d4a6db6cc700f915e3a93738600ddeff3dd1 100644
+--- a/module/coalition/combat.py
++++ b/module/coalition/combat.py
+@@ -1,3 +1,5 @@
++from alas_headless import validate_alas_coalition_config
++
+ from module.base.timer import Timer
+ from module.campaign.campaign_base import CampaignBase
+ from module.coalition.assets import *
+@@ -65,6 +67,11 @@ class CoalitionCombat(CoalitionUI, CampaignBase):
+             in: is_coalition
+             out: is_coalition
+         """
++        coalition_config = validate_alas_coalition_config(
++            mode=self.config.Coalition_Mode,
++            fleet=self.config.Coalition_Fleet,
++        )
++
+         self.battle_count = 0
+         self.combat_preparation(emotion_reduce=False)
+ 
+@@ -72,7 +79,7 @@ class CoalitionCombat(CoalitionUI, CampaignBase):
+             while 1:
+                 logger.hr(f'{self.FUNCTION_NAME_BASE}{self.battle_count}', level=2)
+                 self.auto_search_combat_execute(
+-                    emotion_reduce=self.battle_count == 0 or self.config.Coalition_Fleet == 'single',
++                    emotion_reduce=self.battle_count == 0 or coalition_config.fleet == 'single',
+                     fleet_index=1
+                 )
+                 self.coalition_combat_re_enter()
+diff --git a/module/event_hospital/combat.py b/module/event_hospital/combat.py
+index 370412ca5fec342be11a9dcefb06eee05674567c..d997d3b5500238ad8ceb8512d74245179466d95b 100644
+--- a/module/event_hospital/combat.py
++++ b/module/event_hospital/combat.py
+@@ -1,3 +1,5 @@
++from alas_headless import validate_alas_hospital_config
++
+ from module.base.decorator import run_once
+ from module.base.timer import Timer
+ from module.campaign.campaign_event import CampaignEvent
+@@ -43,6 +45,10 @@ class HospitalCombat(Combat, HospitalUI, CampaignEvent):
+             auto (bool):
+             fleet_index (int):
+         """
++        hospital_config = validate_alas_hospital_config(
++            use_recommend_fleet=self.config.Hospital_UseRecommendFleet,
++        )
++
+         logger.info('Combat preparation.')
+         skip_first_screenshot = True
+ 
+@@ -82,7 +88,7 @@ class HospitalCombat(Combat, HospitalUI, CampaignEvent):
+                 continue
+             # Handle fleet preparation
+             if self.appear(RAID_FLEET_PREPARATION, offset=(30, 30), interval=2):
+-                if self.handle_fleet_recommend(recommend=self.config.Hospital_UseRecommendFleet):
++                if self.handle_fleet_recommend(recommend=hospital_config.use_recommend_fleet):
+                     self.interval_clear(RAID_FLEET_PREPARATION)
+                     continue
+                 self.device.click(RAID_FLEET_PREPARATION)
+diff --git a/module/event_hospital/hospital.py b/module/event_hospital/hospital.py
+index d3ac330586e2f77de067b6d140f1061746c7c408..f9191275f17c37bc904adf90439c81e8aab59874 100644
+--- a/module/event_hospital/hospital.py
++++ b/module/event_hospital/hospital.py
+@@ -1,3 +1,5 @@
++from alas_headless import validate_alas_hospital_config
++
+ from module.base.timer import Timer
+ from module.base.utils import random_rectangle_vector
+ from module.config.config import TaskEnd
+@@ -230,6 +232,10 @@ class Hospital(HospitalClue, HospitalCombat):
+                 continue
+ 
+     def run(self):
++        validate_alas_hospital_config(
++            use_recommend_fleet=self.config.Hospital_UseRecommendFleet,
++        )
++
+         # Check if event available
+         if self.event_time_limit_triggered():
+             self.config.task_stop()

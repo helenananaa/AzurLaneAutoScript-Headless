@@ -22,7 +22,10 @@ from alas_headless import (  # noqa: E402
 )
 
 
-PINNED_ALAS_SHA = "81ccf63b4540f00241628c82a58c02c7a2bb11af"
+if __package__:
+    from .verify_alas_patch_tree import pinned_upstream_commit
+else:
+    from verify_alas_patch_tree import pinned_upstream_commit
 
 
 def parse_args() -> argparse.Namespace:
@@ -96,7 +99,8 @@ def main() -> int:
         capture_output=True,
         text=True,
     )
-    if completed.stdout.strip() != PINNED_ALAS_SHA:
+    commit = pinned_upstream_commit()
+    if completed.stdout.strip() != commit:
         raise SystemExit("ALAS checkout is not at the pinned revision")
     campaign_file = alas_root / "campaign" / "campaign_main" / "campaign_12_4.py"
     if not campaign_file.is_file():
@@ -122,6 +126,7 @@ def main() -> int:
             {
                 "schema": "alas-headless.g21-combat-fixture-compile-result/v1",
                 "passed": True,
+                "upstream_commit": commit,
                 "traces": [str(path.resolve()) for path in args.trace],
                 "fixture": str(args.output.resolve()),
                 "candidates": str(candidates_output.resolve()),

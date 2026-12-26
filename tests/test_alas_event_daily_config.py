@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_event_daily_config_contract import (
     validate_alas_event_daily_last_stage,
     validate_alas_event_daily_stage_filter,
@@ -11,7 +13,7 @@ from scripts.python.verify_alas_event_daily_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasEventDailyConfigTests(unittest.TestCase):
@@ -105,7 +107,7 @@ class AlasEventDailyConfigTests(unittest.TestCase):
 
     def test_patch_preserves_original_run_and_gates_both_fields(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0040-campaign-flow-ports.patch"
+            "integration/alas/series/activities/events.patch"
         ).read_text(encoding="utf-8")
         self.assertIn("class CampaignABCD(EventBase):", patch)
         self.assertIn("validate_alas_event_daily_stage_filter", patch)

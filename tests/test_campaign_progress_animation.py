@@ -15,7 +15,7 @@ def native_method(relative, name):
     source = Path(root) / relative
     tree = ast.parse(source.read_text(encoding='utf-8'))
     method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
-    scope = {'logger': Mock(), 'MAP_PREPARATION': object()}
+    scope = {'logger': Mock(), 'MAP_PREPARATION': object(), 'MAP_PREPARATION_HARD': object()}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])), str(source), 'exec'), scope)
     return scope[name], tree
 
@@ -32,12 +32,16 @@ def test_native_preparation_waits_for_animation_without_inventing_full_clear(val
         info_bar_count=Mock(return_value=0), get_map_clear_percentage=Mock(side_effect=values),
         map_clear_percentage_prev=-1,
         map_clear_percentage_timer=SimpleNamespace(reset=Mock(), reached=Mock(side_effect=[False, True])))
-    assert [method(host) for _ in values] == expected
+    observed = [method(host) for _ in values]
+    assert observed == [method.__globals__['MAP_PREPARATION'] if ready else None for ready in expected]
     enter = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == 'enter_map')
     semantic_branch = next(n for n in ast.walk(enter) if isinstance(n, ast.If)
                           and 'semantic_adapter.campaign_pre_sortie_active()' in ast.unparse(n.test))
-    assert any(isinstance(n, ast.If) and ast.unparse(n.test) == 'self.handle_map_preparation()'
-               for n in ast.walk(semantic_branch))
+    assert 'prep_button = self.handle_map_preparation()' in ast.unparse(semantic_branch)
+    guarded = next(n for n in ast.walk(semantic_branch) if isinstance(n, ast.If)
+                   and ast.unparse(n.test) == 'prep_button')
+    assert 'self.device.click(prep_button)' in ast.unparse(guarded)
+    assert 'self.map_fleet_checked = False' in ast.unparse(guarded)
 
 
 @pytest.mark.parametrize('clear_percentage, one_time', [(False, False), (True, True)])

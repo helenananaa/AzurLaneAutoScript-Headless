@@ -33,7 +33,7 @@ except ImportError:  # Direct script execution.
 
 
 ROOT = Path(__file__).resolve().parents[2]
-INVENTORY_PATH = ROOT / "integration" / "alas" / "pixel-access-inventory-e04.json"
+INVENTORY_PATH = ROOT / "integration" / "alas" / "pixel-access-inventory.json"
 PATCH_PATH = ROOT / "integration" / "alas" / "0001-semantic-oracle-hooks.patch"
 SERIES_MANIFEST_PATH = ROOT / "integration" / "alas" / "series" / "series.json"
 DEFENSIVE_REPLAY_PATH = (
@@ -94,11 +94,13 @@ def validate_inventory(value: Mapping[str, Any]) -> None:
 
     validate_inventory_structure(value)
     try:
-        check_generated_patch(SERIES_MANIFEST_PATH, PATCH_PATH, root=ROOT)
+        identity = check_generated_patch(SERIES_MANIFEST_PATH, PATCH_PATH, root=ROOT)
     except AlasPatchSeriesError as exc:
         raise PixelInventoryVerificationError(
             "generated combined patch differs from authoritative series"
         ) from exc
+    if value.get("upstream_commit") != identity["upstream_commit"]:
+        raise PixelInventoryVerificationError("pixel inventory upstream changed")
     if value.get("combined_patch_sha256") != _sha256(PATCH_PATH):
         raise PixelInventoryVerificationError("pixel inventory patch hash drifted")
     if value.get("patch_series_manifest_sha256") != _sha256(SERIES_MANIFEST_PATH):

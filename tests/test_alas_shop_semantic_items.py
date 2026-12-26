@@ -1,6 +1,8 @@
 """Original ALAS shop receives typed, in-stock items without pixel substitutes."""
 
 from pathlib import Path
+
+from tests.alas_test_source import pinned_alas_root
 import ast
 import json
 import re
@@ -51,7 +53,7 @@ def test_sold_out_typed_item_is_excluded_without_pixel_array(tmp_path):
     # Materialize the actual canonical method, not a historical artifacts path.
     # Execute the real method and Item classes without importing ALAS's unrelated
     # device, OCR and GUI dependencies into the portable controller test suite.
-    upstream = ROOT.parent / 'AzurLaneAutoScript-upstream-readonly'
+    upstream = pinned_alas_root()
     commit = json.loads((ROOT / 'integration/alas/upstream-lock.json').read_text())['commit']
     relative = 'module/shop/base.py'
     target = tmp_path / relative

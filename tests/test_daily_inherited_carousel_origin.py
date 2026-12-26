@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 from alas_headless import SemanticGateClosed
+from alas_headless.oracle.errors import DailyPlaceholder
 
 from tests.test_alas_config_branch_compatibility import method
 
@@ -12,7 +13,7 @@ from tests.test_alas_config_branch_compatibility import method
 def test_first_native_daily_pass_resets_inherited_position_before_assigning_index(inherited):
     position = [inherited]
     pages = []
-    class BeforeResource(Exception):
+    class BeforeResource(SemanticGateClosed):
         pass
     adapter = SimpleNamespace(open=lambda: SimpleNamespace(oracle=SimpleNamespace(
         daily_battle_result_visible=lambda: False)), daily_precombat_visible=lambda: False,
@@ -33,7 +34,7 @@ def test_first_native_daily_pass_resets_inherited_position_before_assigning_inde
     run = method('module/daily/daily.py', 'Daily', 'daily_run_one',
         page_daily='daily', page_campaign_menu='campaign',
         ENTRANCE_EMERGENCY_MODULE_DEVELOPMENT='emergency', logger=Mock(),
-        SemanticGateClosed=SemanticGateClosed)
+        DailyPlaceholder=DailyPlaceholder)
     with pytest.raises(BeforeResource):
         run(runner)
     assert position[0] == 0

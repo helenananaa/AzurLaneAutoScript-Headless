@@ -26,7 +26,7 @@ def loader(error=None, module=None):
 def test_missing_requested_map_defers_only_native_task_without_input(missing):
     load, importer = loader(ModuleNotFoundError(name=missing))
     device = SimpleNamespace(semantic_adapter=object(), click=Mock())
-    host = SimpleNamespace(device=device)
+    host = SimpleNamespace(module=None, device=device)
     session = SimpleNamespace(discard_task_state=Mock(), trace=None)
     with pytest.raises(TaskCapabilityUnavailable) as caught:
         with semantic_task_scope(session, 'event'):
@@ -49,7 +49,7 @@ def test_missing_requested_map_defers_only_native_task_without_input(missing):
 def test_other_import_failures_keep_original_human_takeover(semantic, missing):
     load, _ = loader(ModuleNotFoundError(name=missing))
     with pytest.raises(HumanTakeover):
-        load(SimpleNamespace(device=SimpleNamespace(semantic_adapter=object() if semantic else None)),
+        load(SimpleNamespace(module=None, device=SimpleNamespace(semantic_adapter=object() if semantic else None)),
              'd3', 'event_20260908_cn')
 
 
@@ -58,9 +58,12 @@ def test_available_newer_map_still_uses_original_loader_and_campaign_constructor
     module = SimpleNamespace(Config=Mock(return_value='map config'), Campaign=Mock(return_value='native campaign'))
     load, importer = loader(module=module)
     device = SimpleNamespace(semantic_adapter=object())
-    host = SimpleNamespace(device=device, config=config)
+    host = SimpleNamespace(module=None, device=device, config=config)
     assert load(host, 'd3', 'event_newer_cn')
     importer.assert_called_once_with('.d3', 'campaign.event_newer_cn')
     module.Campaign.assert_called_once()
     assert module.Campaign.call_args.kwargs['device'] is device
     assert host.campaign == 'native campaign'
+    assert host.module is module and host.name == 'd3' and host.folder == 'event_newer_cn'
+    assert load(host, 'd3', 'event_newer_cn') is False
+    module.Campaign.assert_called_once()

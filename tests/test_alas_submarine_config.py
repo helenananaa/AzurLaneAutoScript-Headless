@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import patched_alas_root
+
 from alas_headless.alas_submarine_config_contract import (
     SUBMARINE_AUTO_SEARCH_MODES,
     SUBMARINE_BOSS_DISTANCES,
@@ -13,14 +15,14 @@ from alas_headless.semantic_oracle import SemanticGateClosed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 
 
 class AlasSubmarineConfigTests(unittest.TestCase):
     def test_exact_live_tree_replay_when_available(self):
-        if not LIVE_ALAS.joinpath("module/combat/submarine.py").is_file():
+        live_alas = patched_alas_root()
+        if not live_alas.joinpath("module/combat/submarine.py").is_file():
             self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        result = verify_submarine_config(LIVE_ALAS)
+        result = verify_submarine_config(live_alas)
         self.assertTrue(result["passed"])
         self.assertEqual(result["field_count"], 4)
         self.assertEqual(result["panel_count"], 12)
@@ -69,7 +71,7 @@ class AlasSubmarineConfigTests(unittest.TestCase):
 
     def test_patch_validates_before_campaign_context(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0050-combat-flow-ports.patch"
+            "integration/alas/series/sortie/campaign.patch"
         ).read_text(encoding="utf-8")
         validation = patch.index("validate_campaign_submarine_config(")
         self.assertLess(

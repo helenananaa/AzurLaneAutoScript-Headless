@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_main_shared_config_contract import (
     MAIN_SHARED_GROUPS,
     STOP_CONDITION_MAP_ACHIEVEMENTS,
@@ -12,7 +14,7 @@ from alas_headless.semantic_oracle import SemanticGateClosed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasMainSharedConfigTests(unittest.TestCase):
@@ -43,7 +45,7 @@ class AlasMainSharedConfigTests(unittest.TestCase):
 
     def test_runtime_member_guards_all_six_fields_before_navigation(self):
         member = ROOT.joinpath(
-            "integration/alas/series/0410-main-shared-config-runtime.patch"
+            "integration/alas/series/sortie/campaign.patch"
         ).read_text(encoding="utf-8")
         for field in (
             "OilLimit",
@@ -54,6 +56,7 @@ class AlasMainSharedConfigTests(unittest.TestCase):
             "ReachLevel",
         ):
             self.assertIn("self.config.StopCondition_" + field, member)
+        member = member[member.index("def run_stage("):]
         route = member.index("self._validate_main_campaign_route_config")
         stop = member.index("self._validate_main_stop_condition_config()")
         switches = member.index("self._validate_campaign_switch_config()")

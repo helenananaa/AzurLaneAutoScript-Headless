@@ -143,6 +143,31 @@ def test_en_retirement_confirmation(change):
             validate_retirement_batch(o, None, ui, current, 2)
 
 
+def test_native_en_uses_alas_selection_and_checks_identity():
+    from alas_headless.adapter.en_restart import current_profile
+
+    view = NS(capacity_used=850, capacity_total=990, selected_count=1)
+    ui = NS(skipped_count=0, image_truncated=False, snapshot={}, images=[])
+    ship = NS(level=2, rarity_frame="2", button=NS(path="card/2"))
+    settings = RetirementSettingsState(generation=12, unique_ship_protection=True,
+                                       priority=("R", "SR", "N"), full_star_policy="keep_none",
+                                       no_full_star_policy="keep_none")
+    oracle = NS(fingerprint=NS(package=EN), retirement_settings_state=lambda: settings,
+                retirement_selection_state=lambda records: view,
+                _retirement_cv_cards_from_records=lambda s, u: [ship])
+    token = current_profile.set(NS(native_schedule=True))
+    try:
+        assert RetirementOracle.configure_retirement_settings(oracle, False) == (settings, ())
+        validate_retirement_batch(oracle, None, ui, view, 1)
+        with pytest.raises(SemanticGateClosed):
+            validate_retirement_batch(oracle, None, ui, view, 2)
+        ui.image_truncated = True
+        with pytest.raises(SemanticGateClosed):
+            validate_retirement_batch(oracle, None, ui, view, 1)
+    finally:
+        current_profile.reset(token)
+
+
 def test_owned_storage_candidates(monkeypatch):
     def item(**kw):
         return NS(**dict(dict(selected=False, fully_visible=True, background_sprite="bg1",
@@ -156,6 +181,8 @@ def test_owned_storage_candidates(monkeypatch):
         SessionTasksPorts.storage_equipment_items(s)
     monkeypatch.setattr("alas_headless.adapter.task_lifecycle.current_semantic_task", lambda: "storage_capacity")
     assert [c.amount for c in SessionTasksPorts.storage_equipment_items(s)] == [7]
+    monkeypatch.setattr("alas_headless.oracle.en_inventory.native_schedule", lambda: True)
+    assert [c.amount for c in SessionTasksPorts.storage_equipment_items(s)] == [7, 101, 7, 7, 7, 7]
 
 
 @pytest.mark.parametrize("change", ["none", "space", "selected", "no_receipt", "wrong_delta"])

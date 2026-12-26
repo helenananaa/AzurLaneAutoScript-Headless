@@ -14,6 +14,8 @@ import unittest
 import uuid
 from dataclasses import replace
 from pathlib import Path
+
+from tests.alas_test_source import pinned_alas_root
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -102,8 +104,8 @@ from scripts.python.run_alas_event_task_live_validation import (
 TEST_TOKEN = b"alas-headless-test-token-32byte!"[:32]
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-PINNED_ALAS_ROOT = PROJECT_ROOT.parent / "AzurLaneAutoScript-upstream-readonly"
-PINNED_ALAS_COMMIT = "81ccf63b4540f00241628c82a58c02c7a2bb11af"
+PINNED_ALAS_ROOT = pinned_alas_root()
+PINNED_ALAS_COMMIT = "d6b0e87e0ae7783231e72d7b3a283f951fc37928"
 CANONICAL_ALAS_PATCH = (
     PROJECT_ROOT / "integration/alas/0001-semantic-oracle-hooks.patch"
 )
@@ -163,7 +165,7 @@ PINNED_TEMPLATE_BYTES = subprocess.run(
     timeout=30,
 ).stdout
 if hashlib.sha256(PINNED_TEMPLATE_BYTES).hexdigest() != (
-    "2de0a47643d9ad73417473f66be75dadcc1a82e11d405e1f2421ade3e31eaced"
+    "2521a49482659a77dfd51598ca652a81b150641d13cf32f2c554755e3e24049b"
 ):
     raise RuntimeError("pinned ALAS template fixture digest changed")
 
@@ -258,7 +260,7 @@ def synthetic_seed_source(binding: RunBinding) -> SeedSource:
         root_identity=file_identity_from_path(root),
         identity=FileIdentity(1, 13),
         size=50013,
-        sha256=("2de0a47643d9ad73417473f66be75dadcc1a82e11d405e1f2421ade3e31eaced"),
+        sha256=("2521a49482659a77dfd51598ca652a81b150641d13cf32f2c554755e3e24049b"),
     )
 
 

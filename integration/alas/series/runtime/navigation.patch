@@ -1,0 +1,498 @@
+diff --git a/module/handler/info_handler.py b/module/handler/info_handler.py
+index 12321543983a7928ae1ac5b0c0741c5f710b2217..cdb2839454f02bebea326ca5846abd768a6ddb8e 100644
+--- a/module/handler/info_handler.py
++++ b/module/handler/info_handler.py
+@@ -42,6 +42,19 @@ class InfoHandler(ModuleBase):
+         Returns:
+             int:
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            ambush_count = getattr(semantic_adapter, 'campaign_ambush_info_count', lambda: 0)()
++            if ambush_count:
++                return ambush_count
++            from alas_headless import current_semantic_session
++            session = current_semantic_session()
++            if session is not None:
++                count = session.operation_siren_auto_search_info_count()
++                if count:
++                    return count
++            # Other top info bars remain optional legacy pixel signals.
++            return 0
+         image = self.image_crop(INFO_BAR_AREA, copy=False)
+         line = cv2.reduce(image, 1, cv2.REDUCE_AVG)
+         line = color_similarity_2d(line, color=(107, 158, 255))[:, 0]
+@@ -92,6 +105,12 @@ class InfoHandler(ModuleBase):
+     _popup_offset = (3, 30)
+ 
+     def handle_popup_confirm(self, name='', offset=None, interval=2):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and name == 'WITHDRAW':
++            if semantic_adapter.appear('CAMPAIGN_WITHDRAW_CONFIRM'):
++                semantic_adapter.click('CAMPAIGN_WITHDRAW_CONFIRM')
++                return True
++            return False
+         if offset is None:
+             offset = self._popup_offset
+         if self.appear(POPUP_CANCEL, offset=offset) \
+@@ -185,6 +204,20 @@ class InfoHandler(ModuleBase):
+         return appear
+ 
+     def handle_combat_low_emotion(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            if not semantic_adapter.appear('COMBAT_LOW_EMOTION'):
++                return False
++            if self.emotion.is_ignore:
++                semantic_adapter.click('COMBAT_LOW_EMOTION_CONFIRM')
++                self.interval_reset(AUTO_SEARCH_MAP_OPTION_OFF)
++                return True
++            # The game warning contradicts the local estimate. Preserve the
++            # records, cancel once, and let the native scheduler defer this task.
++            semantic_adapter.click('COMBAT_LOW_EMOTION_CANCEL')
++            logger.warning('Game reported low emotion; defer with configured failure interval')
++            self.config.task_delay(success=False)
++            self.config.task_stop()
+         if not self.emotion.is_ignore:
+             return False
+ 
+@@ -403,6 +436,15 @@ class InfoHandler(ModuleBase):
+         return buttons
+ 
+     def _is_story_black(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            from alas_headless import AlasSemanticUnmapped
++            try:
++                return semantic_adapter.campaign_story_black()
++            except AlasSemanticUnmapped:
++                # A normal page transition is not a story. Exact modern story
++                # overlays are handled before this legacy black-story probe.
++                return False
+         color = get_color(self.device.image, area=STORY_LETTER_BLACK.area)
+         # Story with dark background and a few rows of letters
+         # STORY_LETTER_BLACK.color is (16, 20, 16)
+@@ -450,6 +492,65 @@ class InfoHandler(ModuleBase):
+         2023.09.14 Story options changed with big white options in the middle,
+             Check STORY_SKIP_3 but click the original STORY_SKIP.
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            oracle = semantic_adapter.open().oracle
++            observation = semantic_adapter.open()._frame_or_live_observation_oracle()
++            if observation.event_story_skip_prompt_visible():
++                logger.info('Modern event story skip -> semantic confirm')
++                semantic_adapter.refresh_frame()
++                semantic_adapter.click_event_story_skip_confirm()
++                self.story_popup_timeout = Timer(10)
++                return True
++            if observation.event_story_dialogue_visible():
++                option_count = observation.event_story_option_count()
++                from alas_headless.adapter.task_lifecycle import current_semantic_task
++                arbiter = current_semantic_task() == 'opsi_month_boss'
++                if option_count:
++                    if arbiter and observation.operation_siren_arbiter_clear_confirmation():
++                        semantic_adapter.click_operation_siren_arbiter_confirmation()
++                        self.story_popup_timeout.reset()
++                        return True
++                    logger.attr('Story_options', option_count)
++                    semantic_adapter.refresh_frame()
++                    from alas_headless import SemanticGateClosed
++                    dispatch_count = oracle.input_dispatch_count
++                    try:
++                        semantic_adapter.click_event_story_option(self.config.STORY_OPTION)
++                    except SemanticGateClosed:
++                        # Auto-search can advance a story between observation
++                        # and input. Only a proven zero-input, absent surface
++                        # may return to the original map-event loop.
++                        if (oracle.input_dispatch_count == dispatch_count
++                                and oracle.event_story_surface_absent()):
++                            return False
++                        raise
++                    self.story_popup_timeout.reset()
++                    return True
++                if self.config.STORY_ALLOW_SKIP:
++                    logger.info('Modern event story -> semantic skip')
++                    from alas_headless import SemanticGateClosed
++                    prior = observation.read_state() if arbiter else None
++                    dispatch_count = oracle.input_dispatch_count
++                    semantic_adapter.refresh_frame()
++                    try:
++                        semantic_adapter.click_event_story_skip()
++                    except SemanticGateClosed as exc:
++                        # A phase drop can replace the dialogue between the
++                        # ALAS observation and the input guard. Never retry a
++                        # submitted skip, or infer a victory from the drop.
++                        if (arbiter and str(exc) == 'event story dialogue identity is absent'
++                                and oracle.input_dispatch_count == dispatch_count
++                                and semantic_adapter.operation_siren_story_replaced_by_arbiter_award(prior)):
++                            return False
++                        raise
++                    self.story_popup_timeout.reset()
++                    return True
++                return False
++            # Native story observations own the semantic boundary. A proven
++            # idle branch must not continue into legacy image probes.
++            if observation.event_story_surface_absent():
++                return False
+         if self.story_popup_timeout.started() and not self.story_popup_timeout.reached():
+             if self.handle_popup_confirm('STORY_SKIP'):
+                 self.story_popup_timeout = Timer(10)
+@@ -522,6 +623,12 @@ class InfoHandler(ModuleBase):
+         self.interval_clear(STORY_LETTERS_ONLY)
+ 
+     def handle_story_skip(self, drop=None):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if (
++            semantic_adapter is not None
++            and semantic_adapter.campaign_combat_active()
++        ):
++            return False
+         # Rerun events in clear mode but still have stories.
+         # No stories in clear mode
+         # but B3/D3 still have stories til threat safe
+@@ -529,6 +636,11 @@ class InfoHandler(ModuleBase):
+         if self.map_is_threat_safe and self.config.Campaign_Event != 'event_20201012_cn':
+             return False
+ 
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            observation = semantic_adapter.open()._frame_or_live_observation_oracle()
++            if observation.daily_combat_visible() or observation.daily_battle_result_visible():
++                return False
+         return self.story_skip(drop=drop)
+ 
+     def ensure_no_story(self, skip_first_screenshot=True):
+@@ -561,6 +673,11 @@ class InfoHandler(ModuleBase):
+         Returns:
+             bool: If handled
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            # GAME_TIPS is a pixel-only fallback; semantic mode handles only
++            # observer-proven overlays and must not inspect guarded pixels.
++            return False
+         if self.appear(GAME_TIPS, offset=(20, 20), interval=2) and self.image_color_count(
+                 GAME_TIPS.button, color=(40, 40, 40), threshold=15, count=50):
+             self.device.click(GAME_TIPS)
+diff --git a/module/ui/navbar.py b/module/ui/navbar.py
+index 6b0671d2555cddafedc458c2689d34d63230474b..b437eb5b99cfd675aa4f27a85b47c7637e674a86 100644
+--- a/module/ui/navbar.py
++++ b/module/ui/navbar.py
+@@ -122,6 +122,14 @@ class Navbar:
+         Returns:
+             bool:
+         """
++        # Gacha acquisition rewards can mount after queue-empty was read.
++        # Keep their handling in ALAS' existing navigation loop and reuse its
++        # original ship-item handler before inspecting or clicking the tab.
++        if self.name == 'GACHA_SIDE_NAVBAR':
++            from alas_headless import current_semantic_session
++            if current_semantic_session() is not None:
++                return main.handle_get_items_ship()
++
+         # Check name, identifies if NavBar
+         # instance belongs to shop module
+         if self.name not in ['SHOP_BOTTOM_NAVBAR', 'GUILD_SIDE_NAVBAR']:
+diff --git a/module/ui/page.py b/module/ui/page.py
+index 9ed43aaf554c3fe7f9779610a8c4e0ea27893272..676ebff30350dbe3424df53b75e6286bfd8c329f 100644
+--- a/module/ui/page.py
++++ b/module/ui/page.py
+@@ -421,3 +421,13 @@ page_rpg_city.link(button=RPG_HOME, destination=page_main)
+ page_hospital = Page(HOSIPITAL_CHECK)
+ page_hospital.link(button=GOTO_MAIN_WHITE, destination=page_main)
+ page_campaign_menu.link(button=CAMPAIGN_MENU_GOTO_EVENT, destination=page_hospital)
++
++
++# A new game menu is an ordinary ALAS navigation edge in semantic mode.
++# Legacy PTPanel clients can still reach page_meta directly from research.
++import os as _semantic_os
++if _semantic_os.environ.get('ALAS_SEMANTIC_MODE') == '1':
++    from types import SimpleNamespace as _SemanticButton
++    page_meta_menu = Page(_SemanticButton(name='META_MENU_CHECK'))
++    page_meta_menu.link(button=_SemanticButton(name='META_MENU_SYNC'), destination=page_meta)
++    page_meta_menu.link(button=GOTO_MAIN, destination=page_main)
+diff --git a/module/ui/scroll.py b/module/ui/scroll.py
+index 5b86d7bb9b8d5e495edcb489f72dd064bfa1cc00..d887566d9687a42028ee334ba2d2f15e2c4c6dc3 100644
+--- a/module/ui/scroll.py
++++ b/module/ui/scroll.py
+@@ -61,6 +61,18 @@ class Scroll:
+         Returns:
+             float: 0 to 1.
+         """
++        semantic_adapter = getattr(main.device, 'semantic_adapter', None)
++        retirement_scope = getattr(semantic_adapter, 'retirement_preconfirm_scroll_active', lambda _: False)(self)
++        if retirement_scope:
++            state = semantic_adapter.retirement_preconfirm_scroll_state()
++            self.length = self.total * state.size
++            return semantic_adapter.retirement_preconfirm_scroll_position(state)
++        if semantic_adapter is not None and self.name == 'METERIAL_SCROLL':
++            state = semantic_adapter.storage_material_scroll_state()
++            self.length = self.total * state.size
++            return semantic_adapter.open().oracle._storage_vertical_position(state)
++        if semantic_adapter is not None and self.name == 'MINIGAME_SCROLL_AREA':
++            return semantic_adapter.open().oracle.minigame_scroll_position()
+         mask = self.match_color(main)
+         middle = np.mean(np.where(mask)[0])
+ 
+@@ -109,6 +121,15 @@ class Scroll:
+         Returns:
+             bool
+         """
++        semantic_adapter = getattr(main.device, 'semantic_adapter', None)
++        retirement_scope = getattr(semantic_adapter, 'retirement_preconfirm_scroll_active', lambda _: False)(self)
++        if retirement_scope:
++            return semantic_adapter.retirement_preconfirm_scroll_visible()
++        if semantic_adapter is not None and self.name == 'METERIAL_SCROLL':
++            state = semantic_adapter.storage_material_scroll_state()
++            return state.size < 1 and all(c.active_in_hierarchy for c in state.controls)
++        if semantic_adapter is not None and self.name == 'MINIGAME_SCROLL_AREA':
++            return semantic_adapter.minigame_scroll_visible()
+         return np.mean(self.match_color(main)) > 0.1
+ 
+     def at_top(self, main):
+@@ -131,6 +152,10 @@ class Scroll:
+         Returns:
+             bool: If dragged.
+         """
++        semantic_adapter = getattr(main.device, 'semantic_adapter', None)
++        retirement_scope = getattr(semantic_adapter, 'retirement_preconfirm_scroll_active', lambda _: False)(self)
++        if semantic_adapter is not None and self.name == 'MINIGAME_SCROLL_AREA':
++            return int(semantic_adapter.minigame_scroll_set(float(position)))
+         logger.info(f'{self.name} set to {position}')
+         self.drag_interval.clear()
+         self.drag_timeout.reset()
+@@ -147,7 +172,9 @@ class Scroll:
+                 main.device.screenshot()
+ 
+             current = self.cal_position(main)
+-            if abs(position - current) < self.drag_threshold:
++            tolerance = (.001 if semantic_adapter is not None and self.name == 'METERIAL_SCROLL'
++                         and position in (0, 1) else self.drag_threshold)
++            if abs(position - current) < tolerance:
+                 break
+             if self.length:
+                 self.drag_timeout.reset()
+@@ -159,9 +186,14 @@ class Scroll:
+                     continue
+ 
+             if self.drag_interval.reached():
+-                p1 = random_rectangle_point(self.position_to_screen(current), n=1)
+-                p2 = random_rectangle_point(self.position_to_screen(position, random_range=random_range), n=1)
+-                main.device.swipe(p1, p2, name=self.name, distance_check=distance_check)
++                if retirement_scope:
++                    semantic_adapter.retirement_preconfirm_scroll_drag_toward(float(position))
++                elif semantic_adapter is not None and self.name == 'METERIAL_SCROLL':
++                    semantic_adapter.storage_material_scroll_drag_toward(float(position))
++                else:
++                    p1 = random_rectangle_point(self.position_to_screen(current), n=1)
++                    p2 = random_rectangle_point(self.position_to_screen(position, random_range=random_range), n=1)
++                    main.device.swipe(p1, p2, name=self.name, distance_check=distance_check)
+                 self.drag_interval.reset()
+                 dragged += 1
+ 
+diff --git a/module/ui/ui.py b/module/ui/ui.py
+index 296849966a905ec6848390a8ff4c5734fdd12971..e8a02c716990c5efc2a2542d08320e1b71205af5 100644
+--- a/module/ui/ui.py
++++ b/module/ui/ui.py
+@@ -17,7 +17,7 @@ from module.ocr.ocr import Ocr
+ from module.os_handler.assets import (AUTO_SEARCH_REWARD, EXCHANGE_CHECK, RESET_FLEET_PREPARATION, RESET_TICKET_POPUP)
+ from module.raid.assets import *
+ from module.ui.assets import *
+-from module.ui.page import Page, page_academy, page_campaign, page_event, page_main, page_main_white, page_sp, \
++from module.ui.page import Page, page_academy, page_campaign, page_event, page_mail, page_main, page_main_white, page_sp, \
+     page_tactical
+ from module.ui_white.assets import *
+ 
+@@ -154,6 +154,23 @@ class UI(InfoHandler):
+         else:
+             return self.appear(check_button, offset=offset)
+ 
++    def _check_semantic_client_version(self):
++        semantic_adapter = getattr(self.device, "semantic_adapter", None)
++        if semantic_adapter is not None and semantic_adapter.client_version_update_required():
++            from module.exception import GameBugError
++            raise GameBugError("Client version warning requires native Restart/update")
++
++    def _handle_semantic_orphan_result(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if (semantic_adapter is not None
++                and semantic_adapter.orphan_combat_result_visible()):
++            # An exact result stack owns the foreground before any retained
++            # page underneath it. Reuse the existing recovery and postcondition.
++            logger.info("Recover exact ownerless combat result stack")
++            semantic_adapter.recover_orphan_combat_result()
++            return True
++        return False
++
+     def ui_get_current_page(self, skip_first_screenshot=True):
+         """
+         Args:
+@@ -189,7 +206,22 @@ class UI(InfoHandler):
+             if timeout.reached():
+                 break
+ 
++            self._check_semantic_client_version()
++
++            if self._handle_semantic_orphan_result():
++                timeout.reset()
++                continue
++
+             # Known pages
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if (
++                    semantic_adapter is not None
++                    and semantic_adapter.mail_reward_active()
++                    and self.ui_page_appear(page=page_mail)
++            ):
++                logger.attr("UI", page_mail.name)
++                self.ui_current = page_mail
++                return page_mail
+             for page in Page.iter_pages():
+                 if page.check_button is None:
+                     continue
+@@ -252,6 +284,11 @@ class UI(InfoHandler):
+             else:
+                 self.device.screenshot()
+ 
++            self._check_semantic_client_version()
++
++            if self._handle_semantic_orphan_result():
++                continue
++
+             # Destination page
+             if self.ui_page_appear(page=destination, offset=offset):
+                 logger.info(f'Page arrive: {destination}')
+@@ -260,6 +297,24 @@ class UI(InfoHandler):
+ 
+             # Other pages
+             clicked = False
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if (
++                    semantic_adapter is not None
++                    and semantic_adapter.mail_reward_active()
++                    and self.appear(page_mail.check_button, offset=offset, interval=5)
++            ):
++                logger.info(f'Page switch: {page_mail} -> {page_mail.parent}')
++                # Mail's white HOME control returns to the same live new-main
++                # surface recognized by page_main_white, although upstream's
++                # static graph records its destination as page_main.
++                button = page_mail.links.get(page_mail.parent)
++                if button is None and destination == page_main_white:
++                    button = page_mail.links[page_main]
++                if button is None:
++                    raise GamePageUnknownError('Mail page has no route to destination')
++                self.device.click(button)
++                self.ui_button_interval_reset(button)
++                continue
+             for page in Page.iter_pages():
+                 if page.parent is None or page.check_button is None:
+                     continue
+@@ -267,13 +322,37 @@ class UI(InfoHandler):
+                     self.ui_current = page
+                     logger.info(f'Page switch: {page} -> {page.parent}')
+                     button = page.links[page.parent]
+-                    self.device.click(button)
++                    if semantic_adapter is not None:
++                        from alas_headless.oracle.errors import SemanticInputBlocked
++                        try:
++                            self.device.click(button)
++                        except SemanticInputBlocked as exc:
++                            if not (exc.blockers == ('bulletin',) or
++                                    (exc.semantic_id == 'os/page/back'
++                                     and exc.blockers in (('loading',), ('opsi-exit',), ('award-info',),
++                                                          ('award-info1',), ('ship-exp',)))):
++                                raise
++                            # No navigation input was sent. Loading or a
++                            # reviewed overlay can mount after the screenshot. Refresh
++                            # this loop; ui_additional owns its handling.
++                            logger.info(f'Navigation covered by {exc.blockers[0]}; refresh native UI loop')
++                            self.device.screenshot()
++                            break
++                    else:
++                        self.device.click(button)
+                     self.ui_button_interval_reset(button)
+                     clicked = True
+                     break
+             if clicked:
+                 continue
+ 
++            if (semantic_adapter is not None
++                    and self.appear(GOTO_MAIN, offset=offset, interval=2)):
++                # A popup can reveal a reviewed page outside Page.iter_pages().
++                # Reuse native unknown-page recovery and its typed Home port.
++                self.ui_get_current_page()
++                continue
++
+             # Additional
+             if self.ui_additional():
+                 continue
+@@ -291,6 +370,14 @@ class UI(InfoHandler):
+             bool: If UI switched.
+         """
+         logger.hr("UI ensure")
++        self._handle_semantic_orphan_result()
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and self.ui_page_appear(
++                page=destination, offset=(30, 30), interval=0
++        ):
++            logger.info('Already at %s' % destination)
++            self.ui_current = destination
++            return False
+         self.ui_get_current_page(skip_first_screenshot=skip_first_screenshot)
+         if self.ui_current == destination:
+             logger.info("Already at %s" % destination)
+@@ -473,12 +560,28 @@ class UI(InfoHandler):
+         """
+         Handle all annoying popups during UI switching.
+         """
++        self._check_semantic_client_version()
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and semantic_adapter.server_maintenance_visible():
++            logger.warning('Game server is under maintenance')
++            raise GamePageUnknownError
++        if semantic_adapter is not None and semantic_adapter.restart_game_after_update():
++            logger.info('Client-version update prompt requires a cold restart')
++            self.device.stuck_record_clear()
++            self.device.click_record_clear()
++            return True
+         # Popups appear at page_os
+         # Has a popup_confirm variant
+         # so must take precedence
+         if self.ui_page_os_popups():
+             return True
+ 
++        # Semantic withdrawal still uses the original typed confirmation
++        # handler, which requires this campaign's opening action receipt.
++        if (getattr(self.device, 'semantic_adapter', None) is not None
++                and self.handle_popup_confirm('WITHDRAW')):
++            return True
++
+         # Research popup, lost connection popup
+         if self.handle_popup_confirm("UI_ADDITIONAL"):
+             return True
+@@ -489,6 +592,11 @@ class UI(InfoHandler):
+         if self.ui_page_main_popups():
+             return True
+ 
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and self.appear_then_click(
++                LOGIN_CHECK, offset=(30, 30), interval=3):
++            return True
++
+         # Story
+         if self.handle_story_skip():
+             return True
+@@ -584,6 +692,12 @@ class UI(InfoHandler):
+         #     return True
+ 
+         # Idle page
++        if semantic_adapter is not None:
++            # Semantic mode routes supported pages and overlays through exact
++            # Unity controls. IDLE is only a legacy luma guess and cannot be
++            # evaluated against the guarded semantic frame; treat it as an
++            # absent optional recovery surface for every semantic flow.
++            return False
+         if self.handle_idle_page():
+             return True
+         # Switch on ui_white, no offset just color match

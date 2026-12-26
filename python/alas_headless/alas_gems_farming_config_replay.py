@@ -206,12 +206,16 @@ def _run_entry(
 def _verify_consumers(root: Path) -> tuple[dict[str, list[str]], bool, dict[str, object]]:
     campaign = root / "module/campaign/gems_farming.py"; retirement = root / "module/retire/retirement.py"; equipment = root / "module/equipment/equipment_code.py"; method = _method(campaign); guarded = _first_guard(method)
     paths = {field: [] for field in FIELDS}
-    for source in (campaign, retirement, equipment):
+    for source in (campaign, retirement, retirement.with_name("enhancement.py"), equipment):
         tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute) and node.attr in paths:
                 paths[node.attr].append(source.name)
-    expected = {"GemsFarming_ChangeFlagship": ["gems_farming.py"], "GemsFarming_CommonCV": ["gems_farming.py", "retirement.py"], "GemsFarming_ChangeVanguard": ["gems_farming.py"], "GemsFarming_CommonDD": ["gems_farming.py"], "GemsFarming_CommissionLimit": ["gems_farming.py"], "EquipmentCode_ExportToConfig": ["equipment_code.py", "gems_farming.py"]}
+            if (isinstance(node, ast.Call) and ast.unparse(node.func) == "self.config.cross_get"
+                    and node.args and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == "GemsFarming.GemsFarming.CommonCV"):
+                paths["GemsFarming_CommonCV"].append(source.name)
+    expected = {"GemsFarming_ChangeFlagship": ["gems_farming.py"], "GemsFarming_CommonCV": ["enhancement.py", "gems_farming.py"], "GemsFarming_ChangeVanguard": ["gems_farming.py"], "GemsFarming_CommonDD": ["gems_farming.py"], "GemsFarming_CommissionLimit": ["gems_farming.py"], "EquipmentCode_ExportToConfig": ["equipment_code.py", "gems_farming.py"]}
     if {field: sorted(set(values)) for field, values in paths.items()} != expected: raise AssertionError("GemsFarming source consumer audit drifted")
     decisions: dict[str, object] = {}
     if guarded:

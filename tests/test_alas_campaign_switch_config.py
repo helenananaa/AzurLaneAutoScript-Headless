@@ -4,6 +4,8 @@ import unittest
 import tempfile
 from pathlib import Path
 
+from tests.alas_test_source import patched_alas_root
+
 from alas_headless.alas_campaign_switch_config_contract import (
     validate_alas_campaign_switch_config,
 )
@@ -15,7 +17,6 @@ from alas_headless.semantic_oracle import SemanticGateClosed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 
 
 class AlasCampaignSwitchConfigTests(unittest.TestCase):
@@ -30,7 +31,7 @@ class AlasCampaignSwitchConfigTests(unittest.TestCase):
             ("        self.navigate()\n", False),
         ):
             source = ("class CampaignRun:\n    def _validate_campaign_switch_config(self):\n"
-                      + fields + "\n    def run(self, name, folder, mode):\n"
+                      + fields + "\n    def run_stage(self, name, folder, mode):\n"
                       "        self._validate_main_campaign_route_config(name, folder, mode)\n"
                       + middle + "        self._validate_campaign_switch_config()\n")
             with tempfile.TemporaryDirectory() as directory:
@@ -43,9 +44,10 @@ class AlasCampaignSwitchConfigTests(unittest.TestCase):
                         _verify_guard(path)
 
     def test_exact_live_tree_replay_when_available(self):
-        if not LIVE_ALAS.joinpath("module/campaign/run.py").is_file():
+        live_alas = patched_alas_root()
+        if not live_alas.joinpath("module/campaign/run.py").is_file():
             self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        result = verify_campaign_switch_config(LIVE_ALAS)
+        result = verify_campaign_switch_config(live_alas)
         self.assertTrue(result["passed"])
         self.assertEqual(result["field_count"], 4)
         self.assertEqual(result["panel_count"], 16)
@@ -96,7 +98,7 @@ class AlasCampaignSwitchConfigTests(unittest.TestCase):
 
     def test_patch_gates_original_campaign_runner(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0050-combat-flow-ports.patch"
+            "integration/alas/series/sortie/campaign.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(
             patch.count("self._validate_campaign_switch_config()"), 1

@@ -1,0 +1,43 @@
+diff --git a/module/os_combat/combat.py b/module/os_combat/combat.py
+index 7eb21142c71ea8aa2e52ad9fa41cf172cbf4189c..9b651ff56550858075093c5a0b4134eec9e78eea 100644
+--- a/module/os_combat/combat.py
++++ b/module/os_combat/combat.py
+@@ -46,6 +46,7 @@ class Combat(Combat_, MapEventHandler):
+         self.device.stuck_record_clear()
+         self.device.click_record_clear()
+         skip_first_screenshot = True
++        semantic_session = getattr(self.device, 'semantic_adapter', None)
+ 
+         # if emotion_reduce:
+         #     self.emotion.wait(fleet=fleet_index)
+@@ -54,6 +55,30 @@ class Combat(Combat_, MapEventHandler):
+ 
+         for _ in self.loop():
+ 
++            if semantic_session is not None:
++                if semantic_session.open().oracle.daily_battle_result_visible():
++                    return
++                pause = self.is_combat_executing()
++                if pause:
++                    logger.attr('BattleUI', pause)
++                    return
++                if semantic_session.operation_siren_precombat_info_visible():
++                    semantic_session.click_operation_siren_precombat_info()
++                    continue
++                if semantic_session.operation_siren_precombat_visible():
++                    semantic_session.click_operation_siren_precombat_start()
++                    for _ in range(90):
++                        self.device.screenshot()
++                        pause = self.is_combat_executing()
++                        if pause:
++                            logger.attr('BattleUI', pause)
++                            return
++                        self.device.sleep(0.25)
++                    from alas_headless import SemanticGateClosed
++                    raise SemanticGateClosed(
++                        'Operation Siren combat did not start after precombat'
++                    )
++
+             if self.appear(BATTLE_PREPARATION):
+                 if self.handle_combat_automation_set(auto=auto == 'combat_auto'):
+                     continue

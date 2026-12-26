@@ -35,7 +35,7 @@ PATCH_PATH = ROOT / "integration" / "alas" / "0001-semantic-oracle-hooks.patch"
 SERIES_MANIFEST_PATH = ROOT / "integration" / "alas" / "series" / "series.json"
 SCHEMA = "alas-headless.login-flow-replay/v1"
 PATCHED_LOGIN_SHA256 = (
-    "5581e448854dada9b84a3d9855d3519930e24a8a677bff1eb215efb085254a76"
+    "57f4e2a72b5c61442b240d259cd080a433c3ea450cb9ffede4b7cc00ae6b7dc3"
 )
 
 
@@ -110,6 +110,7 @@ RESOURCE_NAMES = (
     "AVATAR_EXPIRED",
     "BACK_ARROW",
     "EVENT_LIST_CHECK",
+    "RERUN_SELECT_CHECK",
     "GET_MISSION",
     "GOTO_MAIN",
     "LOGIN_ANNOUNCE",
@@ -178,7 +179,7 @@ def install_import_stubs(
     buttons = {name: ReplayButton(name) for name in RESOURCE_NAMES}
     asset_attributes = dict(buttons)
     asset_attributes["__all__"] = tuple(buttons)
-    for name in ("module.handler.assets", "module.map.assets", "module.ui.assets"):
+    for name in ("module.handler.assets", "module.map.assets", "module.ui.assets", "module.ui_white.assets"):
         sys.modules[name] = _module(name, **asset_attributes)
 
     sys.modules["module.base.timer"] = _module("module.base.timer", Timer=ReplayTimer)
@@ -204,6 +205,7 @@ class ReplayOracle:
 
     def __init__(self, scenario: str) -> None:
         self.scenario = scenario
+        self._login_update_seen = False
         self.events: list[tuple[str, str]] = []
         self.enabled_values = {
             "login/enter": scenario == "entry",
@@ -225,6 +227,21 @@ class ReplayOracle:
     def enabled(self, semantic_id: str) -> bool:
         self.events.append(("enabled", semantic_id))
         return self.enabled_values.get(semantic_id, False)
+
+    def new_ship_reward_page_visible(self) -> bool:
+        return False
+
+    def new_ship_reward_visible(self) -> bool:
+        return False
+
+    def event_campaign_page_visible(self) -> bool:
+        return False
+
+    def observation_prompt_kind(self):
+        return None
+
+    def award_info_page_visible(self) -> bool:
+        return False
 
     def server_maintenance_visible(self) -> bool:
         return False

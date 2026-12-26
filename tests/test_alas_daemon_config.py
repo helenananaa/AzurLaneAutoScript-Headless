@@ -64,7 +64,7 @@ class AlasDaemonConfigTests(unittest.TestCase):
 
     def test_patch_gates_both_polling_entries(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0100-tool-flow-ports.patch"
+            "integration/alas/series/runtime/tools.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(patch.count("validate_alas_daemon_config("), 1)
         self.assertEqual(patch.count("validate_alas_opsi_daemon_config("), 1)
@@ -76,8 +76,10 @@ class AlasDaemonConfigTests(unittest.TestCase):
 
     def test_phase2_runtime_patch_owns_typed_mutation_boundaries(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0400-opsi-general-daemon-runtime.patch"
+            "integration/alas/series/runtime/tools.patch"
         ).read_text(encoding="utf-8")
+        for group in ("map", "inventory"):
+            patch += (ROOT / "integration/alas/series/opsi" / (group + ".patch")).read_text(encoding="utf-8")
         for marker in (
             "operation_siren_port_repair_allowed",
             "operation_siren_nearest_daemon_target",
@@ -90,7 +92,9 @@ class AlasDaemonConfigTests(unittest.TestCase):
             "Typed oil action point purchase was not proven",
         ):
             self.assertIn(marker, patch)
-        self.assertNotIn("ACTION_POINTS_BUY[current]", patch)
+        # The original price table remains in the rendered branch.
+        additions = "\n".join(line for line in patch.splitlines() if line.startswith("+"))
+        self.assertNotIn("ACTION_POINTS_BUY[current]", additions)
 
     def test_live_oil_transition_proof_is_exact(self):
         proof = json.loads(

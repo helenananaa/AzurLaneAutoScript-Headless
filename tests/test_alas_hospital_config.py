@@ -2,13 +2,15 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_hospital_config_contract import validate_alas_hospital_config
 from alas_headless.semantic_oracle import SemanticGateClosed
 from scripts.python.verify_alas_hospital_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasHospitalConfigTests(unittest.TestCase):
@@ -33,7 +35,7 @@ class AlasHospitalConfigTests(unittest.TestCase):
 
     def test_patch_gates_before_hospital_ui_and_preparation_loop(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0165-hospital-config-contract.patch"
+            "integration/alas/series/activities/coalition.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(patch.count("validate_alas_hospital_config("), 2)
         preparation_guard = patch.index("validate_alas_hospital_config(")

@@ -153,8 +153,9 @@ def test_oracle_rebuild_keeps_one_session_failure_diagnostic():
     harness += '\n    return bind_runtime\n'
     namespace = dict(module.__dict__)
     owners = Mock(return_value={})
+    monitor = Mock()
     namespace.update(presence_failure_owners=owners, presence_failure_frame=lambda _: None,
-                     opsi_limits=None, en_profile=None)
+                     runtime=None, opsi_limits=None, en_profile=None, monitor=monitor)
     exec(compile(harness, '<actual runtime recording fixture>', 'exec'), namespace)
     native_appear = Mock(side_effect=RuntimeError('native observation refusal'))
     from alas_headless.semantic_oracle import ActionReceipt, Point, Bounds
@@ -176,6 +177,7 @@ def test_oracle_rebuild_keeps_one_session_failure_diagnostic():
     bind_runtime()
     selected.oracle = make_oracle(FakeBackend([]))
     bind_runtime()
+    monitor.bind.assert_called_once_with(session)
     assert session.click_operation_siren_port_repair(True) is repair_receipt
     native_repair.assert_called_once_with(True)
     assert len(record['actions']) == 1
@@ -281,6 +283,16 @@ def test_persistent_resume_uses_native_saved_timers_and_progress(tmp_path):
     assert config['OpsiExplore']['Storage']['LastZone'] == 121
     assert config['Alas']['Error']['HandleError'] is True
     assert seed['OpsiExplore']['Storage']['LastZone'] == 111
+
+
+def test_native_idle_navigation_only_for_the_configured_return_to_port():
+    from types import SimpleNamespace
+    config = SimpleNamespace(Optimization_WhenTaskQueueEmpty="goto_main")
+    assert module.native_idle_navigation(True, "goto_main", config)
+    assert not module.native_idle_navigation(False, "goto_main", config)
+    assert not module.native_idle_navigation(True, "commission", config)
+    config.Optimization_WhenTaskQueueEmpty = "stay_there"
+    assert not module.native_idle_navigation(True, "goto_main", config)
 
 
 def test_continuous_mode_leaves_failed_task_delay_and_reselection_to_alas():
@@ -394,6 +406,12 @@ def test_duration_selection_is_explicit_and_mutually_exclusive():
     _, args = module.parse_args(base + ['--continuous'])
     assert args.continuous and args.max_tasks is None and args.continue_after_failure
     assert args.resume_task is None
+    assert args.dock_equipment_policy == 'preserve'
+    managed = base + ['--continuous', '--runtime-config', 'runtime.json']
+    _, native = module.parse_args(managed)
+    assert native.native_task_settings and native.dock_equipment_policy == 'disassemble'
+    _, explicit = module.parse_args(managed + ['--dock-equipment-policy', 'preserve'])
+    assert explicit.dock_equipment_policy == 'preserve'
     _, resumed = module.parse_args(base + ['--continuous', '--resume-task', 'Tactical'])
     assert resumed.resume_task == 'Tactical'
     with pytest.raises(SystemExit):

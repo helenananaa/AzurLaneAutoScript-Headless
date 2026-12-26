@@ -241,6 +241,9 @@ def _zone_fixtures(map_data_path: Path) -> _ResolverZones:
             return _ResolverZones(
                 _ResolverZone(
                     zone_id=zone_id,
+                    # The replay sorts by a stub; pass the native location
+                    # identity through instead of inventing a center zone.
+                    location=data['area_pos'],
                     is_port=zone_id in (0, 1, 2, 3, 4, 5, 6, 7, 154),
                     **data,
                 )
@@ -424,9 +427,13 @@ def _consumer_methods(path: Path, owner: str, fields: tuple[str, ...]):
             if not isinstance(child, ast.FunctionDef):
                 continue
             if any(
-                isinstance(node, ast.Attribute)
-                and isinstance(node.ctx, ast.Load)
-                and node.attr == field
+                (isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and node.attr == field)
+                or (field == "OpsiAshBeacon_EnsureFullyCollected"
+                    and isinstance(node, ast.Call)
+                    and ast.unparse(node.func) == "self.config.cross_get"
+                    and len(node.args) == 2 and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value == "OpsiAshBeacon.OpsiAshBeacon.EnsureFullyCollected"
+                    and isinstance(node.args[1], ast.Constant) and node.args[1].value is True)
                 for node in ast.walk(child)
             ):
                 methods.append(child.name)
@@ -514,6 +521,11 @@ class _Config(SimpleNamespace):
         )
         self.events: list[Any] = []
         self.ash_beacon_enabled = ash_beacon_enabled
+
+    def cross_get(self, path, default):
+        if path != "OpsiAshBeacon.OpsiAshBeacon.EnsureFullyCollected" or default is not True:
+            raise AssertionError(f"unexpected cross-task read {path}")
+        return self.OpsiAshBeacon_EnsureFullyCollected
 
     def task_delay(self, **kwargs):
         self.events.append(["task_delay", kwargs])
@@ -807,6 +819,7 @@ def _hazard_case(
         device=SimpleNamespace(semantic_adapter=None),
         _ash_fully_collected=not ash_beacon_pending,
         _action_point_total=0,
+        yellow_coins_preserve=100,
         zone=SimpleNamespace(zone_id=99),
         is_zone_name_hidden=True,
     )

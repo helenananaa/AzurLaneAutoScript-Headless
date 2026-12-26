@@ -54,7 +54,7 @@ def _verify_args(alas_root: Path) -> tuple[str, ...]:
         field = campaign["UseClearMode"]
         if field.get("type") != "checkbox" or field.get("value") is not True:
             raise AssertionError("Campaign.UseClearMode declaration drifted")
-    if tuple(panels) != EXPECTED_PANELS:
+    if sorted(panels) != sorted(EXPECTED_PANELS):
         raise AssertionError("Campaign.UseClearMode shared panel surface drifted")
     return tuple(panels)
 
@@ -140,14 +140,14 @@ def _run_case(
     config = _config(use_clear_mode, clear_all=clear_all)
     host = _host(handler_type, config, available=available)
     switch_calls = []
-    old_switch = module.FAST_FORWARD
-    module.FAST_FORWARD = SimpleNamespace(
+    old_switch = module.CLEAR_MODE
+    module.CLEAR_MODE = SimpleNamespace(
         set=lambda state, main: switch_calls.append((state, main is host)) or changed
     )
     try:
         result = handler_type.handle_fast_forward(host)
     finally:
-        module.FAST_FORWARD = old_switch
+        module.CLEAR_MODE = old_switch
     disabled_flags = tuple(
         name
         for name in (

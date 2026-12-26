@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_private_quarters_config_contract import (
     PRIVATE_QUARTERS_SHIPS,
     validate_alas_private_quarters_config,
@@ -11,7 +13,7 @@ from scripts.python.verify_alas_private_quarters_config import verify_clean_upst
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasPrivateQuartersConfigTests(unittest.TestCase):
@@ -21,7 +23,7 @@ class AlasPrivateQuartersConfigTests(unittest.TestCase):
         result = verify_clean_upstream(PINNED_UPSTREAM)
         self.assertTrue(result["passed"])
         self.assertEqual(result["field_count"], 4)
-        self.assertEqual(result["accepted_case_count"], 56)
+        self.assertEqual(result["accepted_case_count"], 64)
         self.assertEqual(result["invalid_case_count"], 25)
         self.assertEqual(result["mutation_budget"], 0)
         self.assertFalse(result["android_input_injected"])
@@ -56,7 +58,7 @@ class AlasPrivateQuartersConfigTests(unittest.TestCase):
 
     def test_patch_gates_before_private_quarters_ui_or_currency_branches(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0180-private-quarters-config-contract.patch"
+            "integration/alas/series/base/private-quarters.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(patch.count("validate_alas_private_quarters_config("), 3)
         self.assertLess(

@@ -157,7 +157,7 @@ GAME_PACKAGE = "com.bilibili.azurlane"
 EVENT_SP_SEED_NAME = "template"
 EVENT_SP_SEED_CAPABILITY = "alas.eventsp.pinned-template/v1"
 EVENT_SP_TEMPLATE_SHA256 = (
-    "2de0a47643d9ad73417473f66be75dadcc1a82e11d405e1f2421ade3e31eaced"
+    "2521a49482659a77dfd51598ca652a81b150641d13cf32f2c554755e3e24049b"
 )
 EVENT_SP_TEMPLATE_UNPROVEN = "event_sp.template_seed_unproven"
 EVENT_SP_TEMPLATE_CHANGED = "event_sp.template_seed_changed"
@@ -169,10 +169,10 @@ MATERIALIZED_ALAS_RELATIVE_PATH = Path("module/map/map_operation.py")
 MATERIALIZED_ALAS_MODULE_NAME = "module.map.map_operation"
 MATERIALIZED_ALAS_LOADER_ID = "python-import-source-audit/v1"
 MATERIALIZED_ALAS_CANONICAL_SOURCE_SHA256 = (
-    "695d50bdacfdf860e098005e7ad53997df80a4a88b322d02ad3e803e03a4201f"
+    "916ae56d50e8affd0976fc26923a53e3484e3f6a9f2106a862ed65fb6591042a"
 )
 MATERIALIZED_ALAS_SEMANTIC_BRANCH_SHA256 = (
-    "e6868451eff9daad2f81abee2b6c86d44c9bd0d27799946ef30680c0f19333b7"
+    "44e936814d3e95264e992c83bd87cc753eb86f0a4267467b6dd6e8878dfef616"
 )
 MATERIALIZED_ALAS_MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MATERIALIZED_ALAS_UNPROVEN = "event_sp.materialized_fleet_noop_guard_unproven"

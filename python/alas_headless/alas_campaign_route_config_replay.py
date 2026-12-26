@@ -56,6 +56,7 @@ def _load_run_module(alas_root: Path):
 
 def _original_route(module: Any, stage: str) -> tuple[str, str]:
     host = object.__new__(module.CampaignRun)
+    host.device = SimpleNamespace(semantic_adapter=None)
     host.config = SimpleNamespace(
         task=SimpleNamespace(command="Main"),
         STAGE_ENTRANCE=(),

@@ -70,7 +70,7 @@ def test_submarine_distance_and_second_fleet_are_temporary_config_only():
 
 
 def test_original_loop_refreshes_completed_preparation_before_entry_admission():
-    member = Path(__file__).resolve().parents[1] / "integration/alas/series/0540-campaign-repeat-preparation.patch"
+    member = Path(__file__).resolve().parents[1] / "integration/alas/series/sortie/campaign.patch"
     source = member.read_text(encoding="utf-8")
     assert source.index("semantic_adapter.prepare_campaign_run()") < source.index("semantic_adapter.campaign_stage_entry_allowed()")
 

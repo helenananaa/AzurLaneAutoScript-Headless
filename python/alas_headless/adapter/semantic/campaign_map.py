@@ -185,9 +185,8 @@ class CampaignMapAdapterPorts:
             input_generation=state.generation,
         )
         context.submarine_planned_destination = decision.submarine_destination_node
-        if self._action_ledger.remaining("campaign.grid_click") < len(
-            admission.input_nodes
-        ):
+        remaining = self._action_ledger.remaining("campaign.grid_click")
+        if remaining is not None and remaining < len(admission.input_nodes):
             return None
         targets = tuple(
             self.oracle.campaign_map_cell_viewport_target(state, node)

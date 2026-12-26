@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-import os
 from typing import Optional, Tuple
 from ...semantic_oracle import (
     ActionReceipt,
@@ -19,7 +18,7 @@ from ...semantic_oracle import (
 from .contracts import (AlasSemanticActionDeferred, AlasSemanticUnmapped,
                         AlasSemanticDormFeedResultUnproven, _DormFlowContext)
 from .dispatch_result import UNHANDLED
-from .dorm_food_purchase import AUTH_ENV, purchase_food_once, note_food_purchase_result
+from .dorm_food_purchase import food_receipt, purchase_food_once, note_food_purchase_result
 from .resources import DORM_VIRTUAL_RESOURCES
 from ...oracle.errors import SemanticTargetNotActionable
 
@@ -303,7 +302,8 @@ class DormAdapterPorts:
         context = self._dorm_context
         if count > 0:
             self._require_action_grant("dorm.feed")
-        if count > self._action_ledger.remaining("dorm.feed"):
+        remaining = self._action_ledger.remaining("dorm.feed")
+        if remaining is not None and count > remaining:
             raise AlasSemanticActionDeferred("dorm feed count exceeds the remaining budget")
         receipts = []
         consumed = 0
@@ -436,7 +436,7 @@ class DormAdapterPorts:
             if name == "DORM_FEED_CHECK":
                 try:
                     feed = self.oracle.dorm_feed_state()
-                    if os.environ.get(AUTH_ENV):
+                    if food_receipt():
                         note_food_purchase_result(feed, self.oracle.read_state().generation)
                     self._dorm_context.feed_panel_observed = True
                     return True
@@ -573,7 +573,7 @@ class DormAdapterPorts:
             if name == 'DORM_BUY_FOOD_CONFIRM':
                 oracle = self._fresh_input_oracle()
                 proposal = oracle.dorm_food_shop_state()
-                stock = oracle.dorm_food_shop_curry_stock() if os.environ.get(AUTH_ENV) else None
+                stock = oracle.dorm_food_shop_curry_stock() if food_receipt() else None
                 return purchase_food_once(proposal, stock,
                     lambda: oracle.click('dorm/feed/shop/confirm'),
                     lambda: self._live_oracle.input_dispatch_count)

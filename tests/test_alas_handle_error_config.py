@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_handle_error_config_contract import (
     validate_alas_handle_error_config,
 )
@@ -10,7 +12,7 @@ from scripts.python.verify_alas_handle_error_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasHandleErrorConfigTests(unittest.TestCase):
@@ -35,10 +37,10 @@ class AlasHandleErrorConfigTests(unittest.TestCase):
                 validate_alas_handle_error_config(value)
 
     def test_all_direct_reads_are_guarded(self):
-        core = ROOT.joinpath("integration/alas/series/0002-session-lifecycle.patch").read_text(
+        core = ROOT.joinpath("integration/alas/series/runtime/device.patch").read_text(
             encoding="utf-8"
         )
-        combat = ROOT.joinpath("integration/alas/series/0050-combat-flow-ports.patch").read_text(
+        combat = ROOT.joinpath("integration/alas/series/sortie/campaign.patch").read_text(
             encoding="utf-8"
         )
         self.assertEqual(

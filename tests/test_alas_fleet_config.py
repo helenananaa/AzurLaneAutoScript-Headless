@@ -2,13 +2,14 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import patched_alas_root
+
 from alas_headless.alas_fleet_config_contract import validate_alas_fleet_config
 from alas_headless.alas_fleet_config_replay import verify_fleet_config
 from alas_headless.semantic_oracle import SemanticGateClosed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 
 
 def defaults():
@@ -27,9 +28,10 @@ def defaults():
 
 class AlasFleetConfigTests(unittest.TestCase):
     def test_exact_live_tree_replay_when_available(self):
-        if not LIVE_ALAS.joinpath("module/map/fleet.py").is_file():
+        live_alas = patched_alas_root()
+        if not live_alas.joinpath("module/map/fleet.py").is_file():
             self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        result = verify_fleet_config(LIVE_ALAS)
+        result = verify_fleet_config(live_alas)
         self.assertTrue(result["passed"])
         self.assertEqual(result["field_count"], 9)
         self.assertGreaterEqual(result["case_count"], 50)
@@ -105,7 +107,7 @@ class AlasFleetConfigTests(unittest.TestCase):
 
     def test_patch_validates_before_campaign_context(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0050-combat-flow-ports.patch"
+            "integration/alas/series/sortie/campaign.patch"
         ).read_text(encoding="utf-8")
         self.assertIn("semantic_adapter.validate_campaign_fleet_config(", patch)
         self.assertLess(

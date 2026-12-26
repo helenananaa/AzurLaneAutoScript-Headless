@@ -2,6 +2,8 @@ import ast
 import re
 import unittest
 from pathlib import Path
+
+from tests.alas_test_source import pinned_alas_root
 from types import SimpleNamespace
 
 from alas_headless.alas_reward_shop_config_contract import (
@@ -13,7 +15,7 @@ from alas_headless.semantic_oracle import SemanticGateClosed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 FILTER = SimpleNamespace(
     regex=re.compile(r"^(array|cube|book(red|blue|yellow)?t[1-4])$", re.I)
 )
@@ -65,7 +67,7 @@ class AlasRewardShopConfigTests(unittest.TestCase):
                 validate_alas_merit_shop_refresh(refresh=value)
 
     def test_runtime_patch_guards_all_three_fields(self):
-        path = ROOT / "integration/alas/series/0401-shop-transactions-runtime.patch"
+        path = ROOT / "integration/alas/series/base/shop.patch"
         if not path.is_file():
             self.skipTest("phase-3 patch member has not been generated yet")
         patch = path.read_text(encoding="utf-8")

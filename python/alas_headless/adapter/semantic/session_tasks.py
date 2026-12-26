@@ -861,6 +861,9 @@ class SessionTasksPorts:
     def campaign_fleet_dropdown_opened(self) -> bool:
         return self.open().campaign_fleet_dropdown_opened()
 
+    def campaign_fleet_options(self, row_key: str) -> Tuple[Tuple[int, bool], ...]:
+        return self.open().campaign_fleet_options(row_key)
+
     def campaign_fleet_selected_indices(self, row_key: str) -> List[int]:
         return self.open().campaign_fleet_selected_indices(row_key)
 
@@ -1201,7 +1204,8 @@ class SessionTasksPorts:
             self._storage_equipment_filter_applied = pending_filter
             self._storage_equipment_filter_pending = None
         items = observed.items
-        if getattr(self, "package", None) == "com.YoStarEN.AzurLane":
+        from ...oracle import en_inventory
+        if getattr(self, "package", None) == en_inventory.EN and not en_inventory.native_schedule():
             from ..task_lifecycle import current_semantic_task
             if current_semantic_task() != "storage_capacity" or observed.selected_count:
                 raise SemanticGateClosed("EN equipment needs an empty, owned recovery selection")

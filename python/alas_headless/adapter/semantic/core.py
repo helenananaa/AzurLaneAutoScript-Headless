@@ -558,6 +558,14 @@ class CoreAdapterPorts:
         name = button if isinstance(button, str) else getattr(button, "name", None)
         if not isinstance(name, str) or not name:
             raise AlasSemanticUnmapped("ALAS resource has no stable name")
+        # These extra templates detect the same Unity view as their originals.
+        # Keep the existing task, stage and action preconditions on both paths.
+        if name == "MAP_PREPARATION_HARD":
+            return "MAP_PREPARATION"
+        if name == "RAID_CHECK_20260827":
+            return "RAID_CHECK"
+        if name == "TACTICAL_CHECK_2":
+            return "TACTICAL_CHECK"
         # Native InfoHandler annotates these shared objects for logging. Their
         # object identity, not the caller's arbitrary suffix, identifies the
         # reviewed base resource. Do not import assets here (which could load

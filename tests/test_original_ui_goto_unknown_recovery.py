@@ -23,6 +23,6 @@ def test_native_goto_uses_existing_recovery_only_for_reviewed_semantic_home(sema
         host.ui_additional.assert_not_called()
     else:
         host.ui_get_current_page.assert_not_called()
-        host.ui_additional.assert_called_once_with(get_ship=True)
+        host.ui_additional.assert_called_once_with()
     host.device.click.assert_not_called()
     page.clear_connection.assert_called_once_with()

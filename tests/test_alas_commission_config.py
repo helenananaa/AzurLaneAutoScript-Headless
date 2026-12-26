@@ -3,6 +3,8 @@ import itertools
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import patched_alas_root
+
 from alas_headless.alas_commission_config_contract import (
     COMMISSION_PRESETS,
     parse_alas_commission_custom_filter,
@@ -13,16 +15,16 @@ from alas_headless.semantic_oracle import SemanticGateClosed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 
 
 class AlasCommissionConfigTests(unittest.TestCase):
     default_filter = "DailyEvent > Major > shortest"
 
     def test_exact_live_tree_replay_when_available(self):
-        if not LIVE_ALAS.joinpath("module/commission/commission.py").is_file():
+        live_alas = patched_alas_root()
+        if not live_alas.joinpath("module/commission/commission.py").is_file():
             self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        result = verify_commission_config(LIVE_ALAS)
+        result = verify_commission_config(live_alas)
         self.assertTrue(result["passed"])
         self.assertEqual(result["field_count"], 3)
         self.assertEqual(result["accepted_case_count"], 12)
@@ -104,7 +106,7 @@ class AlasCommissionConfigTests(unittest.TestCase):
 
     def test_patch_gates_original_commission_entry(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0020-commission-tactical-flow-ports.patch"
+            "integration/alas/series/base/commission.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(patch.count("validate_alas_commission_config("), 1)
 

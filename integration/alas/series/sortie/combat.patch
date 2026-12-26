@@ -1,0 +1,633 @@
+diff --git a/module/combat/auto_search_combat.py b/module/combat/auto_search_combat.py
+index f4609f479ec4995b50be2af001e513f92ab4bc98..849edebab4162d49ee6b094f50e71fb61f364a64 100644
+--- a/module/combat/auto_search_combat.py
++++ b/module/combat/auto_search_combat.py
+@@ -41,6 +41,13 @@ class AutoSearchCombat(MapOperation, Combat, CampaignStatus):
+         self.interval_reset(AUTO_SEARCH_MAP_OPTION_ON)
+         for _ in self.loop():
+ 
++            if getattr(self.device, 'semantic_adapter', None) is not None:
++                if self.handle_popup_confirm('AUTO_SEARCH_MAP_OFFENSIVE'):
++                    continue
++                if self.handle_urgent_commission():
++                    continue
++                if self.handle_guild_popup_cancel():
++                    continue
+             if self.handle_auto_search_map_option():
+                 self.interval_reset(AUTO_SEARCH_MAP_OPTION_ON)
+                 continue
+@@ -172,6 +179,13 @@ class AutoSearchCombat(MapOperation, Combat, CampaignStatus):
+         checked_coin = False
+         for _ in self.loop():
+ 
++            if getattr(self.device, 'semantic_adapter', None) is not None:
++                if self.handle_popup_confirm('AUTO_SEARCH_MOVING'):
++                    continue
++                if self.handle_urgent_commission():
++                    continue
++                if self.handle_guild_popup_cancel():
++                    continue
+             if self.is_auto_search_running():
+                 checked_fleet = self.auto_search_watch_fleet(checked_fleet)
+                 if not checked_oil or not checked_coin:
+@@ -202,6 +216,19 @@ class AutoSearchCombat(MapOperation, Combat, CampaignStatus):
+             if self.is_in_auto_search_menu() or self._handle_auto_search_menu_missing():
+                 raise CampaignEnd
+ 
++        # A new official sortie may start directly in CombatUI. The last
++        # displayed fleet then still belongs to the previous boss battle.
++        self._opening_emotion_slot = None
++        session = getattr(self.device, 'semantic_adapter', None)
++        if (session is not None and not checked_fleet
++                and getattr(self, 'battle_count', None) == 0 and self._map_battle > 1):
++            roles = session.campaign_auto_search_sortie_roles()
++            if roles is not None:
++                self._opening_emotion_slot = {
++                    ('mob', 'boss'): 1, ('boss', 'mob'): 2,
++                    ('all', 'standby'): 1, ('standby', 'all'): 2,
++                }.get((roles.fleet1_role, roles.fleet2_role))
++
+     def auto_search_combat_end(self):
+         """
+         A custom combat end that used in coalition
+@@ -226,6 +253,13 @@ class AutoSearchCombat(MapOperation, Combat, CampaignStatus):
+ 
+             if self.handle_combat_automation_confirm():
+                 continue
++            if getattr(self.device, 'semantic_adapter', None) is not None:
++                if self.handle_popup_confirm('AUTO_SEARCH_COMBAT_LOADING'):
++                    continue
++                if self.handle_urgent_commission():
++                    continue
++                if self.handle_guild_popup_cancel():
++                    continue
+             if self.handle_story_skip():
+                 continue
+             if self.handle_vote_popup():
+@@ -240,6 +274,10 @@ class AutoSearchCombat(MapOperation, Combat, CampaignStatus):
+                 break
+ 
+         logger.info('Auto Search combat execute')
++        session = getattr(self.device, 'semantic_adapter', None)
++        marker = getattr(session, 'campaign_auto_search_battle_marker', None)
++        self._semantic_status_battle = None
++        executing = marker() if marker is not None else None
+         self.submarine_call_reset()
+         submarine_mode = 'do_not_use'
+         if self.config.Submarine_Fleet:
+@@ -249,7 +287,12 @@ class AutoSearchCombat(MapOperation, Combat, CampaignStatus):
+         self.device.stuck_record_clear()
+         self.device.click_record_clear()
+         if emotion_reduce:
+-            self.emotion.reduce(fleet_index)
++            # Duties predict emotion cost only. Never use them as a map
++            # observation or to change combat controls.
++            opening = getattr(self, '_opening_emotion_slot', None)
++            if opening is not None:
++                logger.info(f'Opening emotion from verified auto-search duties: fleet {opening}')
++            self.emotion.reduce(opening if opening is not None else fleet_index)
+         auto = self.config.Fleet_Fleet1Mode if fleet_index == 1 else self.config.Fleet_Fleet2Mode
+ 
+         for _ in self.loop():
+@@ -287,7 +330,9 @@ class AutoSearchCombat(MapOperation, Combat, CampaignStatus):
+                 continue
+             if self.appear(BATTLE_STATUS_S) or self.appear(BATTLE_STATUS_A) or self.appear(BATTLE_STATUS_B) \
+                     or self.appear(EXP_INFO_S) or self.appear(EXP_INFO_A) or self.appear(EXP_INFO_B) \
+-                    or self.is_auto_search_running():
++                    or self.is_auto_search_running() \
++                    or (session is not None and session.campaign_dock_full_visible()):
++                self._semantic_status_battle = executing
+                 self.device.screenshot_interval_set()
+                 break
+             if self.auto_search_combat_end():
+@@ -305,6 +350,13 @@ class AutoSearchCombat(MapOperation, Combat, CampaignStatus):
+         exp_info = False  # This is for the white screen bug in game
+ 
+         for _ in self.loop():
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if (semantic_adapter is not None
++                    and semantic_adapter.close_campaign_battle_fail_tip_if_present()):
++                # The game pauses official search on defeat. Reuse the native
++                # manual result/statistics handlers after its exact tip closes.
++                self._auto_search_status_confirm = True
++                continue
+ 
+             # End
+             if self.is_auto_search_running():
+@@ -313,6 +365,25 @@ class AutoSearchCombat(MapOperation, Combat, CampaignStatus):
+             if self.is_in_auto_search_menu() or self._handle_auto_search_menu_missing():
+                 raise CampaignEnd
+ 
++            # Dock-full can cover the map before its first running frame.
++            # Leave recovery to auto_search_moving and the native retirement
++            # handler. This is neither a campaign result nor a new sortie.
++            if (semantic_adapter is not None and not self._auto_search_status_confirm
++                    and semantic_adapter.campaign_dock_full_visible()):
++                logger.info('Dock full after combat, return to auto search moving')
++                break
++
++            # The official client can advance from results to a new battle
++            # between two map polls. Return to the native moving/loading loop
++            # only for a different combat object after this battle ended.
++            previous = getattr(self, '_semantic_status_battle', None)
++            if previous is not None and semantic_adapter is not None and not self._auto_search_status_confirm:
++                current = semantic_adapter.campaign_auto_search_battle_marker()
++                if (current is not None and current[0] == previous[0]
++                        and current[1] > previous[1] and current[2] != previous[2]):
++                    logger.info('New official battle after result without a map frame')
++                    break
++
+             # Combat status
+             if self.handle_get_ship():
+                 continue
+diff --git a/module/combat/combat.py b/module/combat/combat.py
+index 56b651c269ee192ee4ee3ed9579b6d6b910bd163..bfa1d8a7e0de52cfff9513dfdd778bbc9beed9fc 100644
+--- a/module/combat/combat.py
++++ b/module/combat/combat.py
+@@ -1,3 +1,5 @@
++import time
++
+ import numpy as np
+ 
+ from module.base.timer import Timer
+@@ -27,6 +29,13 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+         Returns:
+             bool: If enter combat.
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            if semantic_adapter.campaign_result_ready():
++                return True
++            if semantic_adapter.combat_is_loading():
++                return True
++
+         if self.config.Campaign_UseFleetLock and not self.is_in_map():
+             if self.is_combat_loading():
+                 return True
+@@ -70,6 +79,9 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+         Returns:
+             bool:
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            return semantic_adapter.combat_is_loading()
+         image = self.image_crop((0, 620, 1280, 690), copy=False)
+         # note that CN/EN/TW are the same, but JP character is smaller
+         similarity, button = TEMPLATE_COMBAT_LOADING.match_luma_result(image)
+@@ -85,6 +97,13 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+         Returns:
+             Button: PAUSE button that appears
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            # Preserve ALAS's native long-wait classification while the
++            # semantic observer replaces PAUSE pixel matching. Boss fights
++            # can legitimately exceed the normal 60-second stuck threshold.
++            self.device.stuck_record_add(PAUSE)
++            return PAUSE if semantic_adapter.combat_is_executing() else False
+         self.device.stuck_record_add(PAUSE)
+         return self.combat_get_pause()
+ 
+@@ -125,12 +144,19 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+             emotion_reduce (bool):
+             auto (str):
+             fleet_index (int):
++
++        Returns:
++            bool: Campaign result already appeared before preparation was polled.
+         """
+         logger.info('Combat preparation.')
++        if getattr(self.device, 'semantic_adapter', None) is not None and auto != 'combat_auto':
++            from alas_headless import AlasSemanticUnmapped
++            raise AlasSemanticUnmapped('Manual combat mode needs typed directional and weapon input')
+         self.device.stuck_record_clear()
+         self.device.click_record_clear()
+         skip_first_screenshot = True
+         interval_set = False
++        semantic_daily_start_at = 0.0
+ 
+         if emotion_reduce:
+             self.emotion.wait(fleet_index=fleet_index)
+@@ -139,6 +165,42 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+ 
+         for _ in self.loop():
+ 
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if semantic_adapter is not None:
++                if semantic_adapter.campaign_result_ready():
++                    return True
++                # These are observations of the current native screenshot.
++                # Input ports below independently refresh and revalidate the
++                # actionable target before dispatch.
++                oracle = semantic_adapter.open()._frame_or_live_observation_oracle()
++                if self.handle_combat_automation_confirm():
++                    continue
++                if semantic_adapter.meta_beacon_active() \
++                        and oracle.meta_assist_sortie_prompt_visible():
++                    semantic_adapter.click_meta_beacon_sortie_confirm()
++                    continue
++                if oracle.daily_precombat_visible():
++                    from alas_headless.oracle.errors import SemanticInputBlocked
++                    try:
++                        semantic_adapter.click_daily_precombat_start()
++                    except SemanticInputBlocked as exc:
++                        if exc.semantic_id != 'daily/precombat/start' or exc.blockers != ('loading',):
++                            raise
++                        # No start input was sent. The original screenshot
++                        # loop owns waiting for the temporary loading cover.
++                        continue
++                    semantic_daily_start_at = time.time()
++                    continue
++                if oracle.daily_combat_visible():
++                    pause = self.is_combat_executing()
++                    if pause:
++                        logger.attr('BattleUI', pause)
++                        if not interval_set:
++                            self.device.screenshot_interval_set('combat')
++                        break
++                if semantic_daily_start_at and time.time() - semantic_daily_start_at < 20:
++                    continue
++
+             if self.appear(BATTLE_PREPARATION, offset=(20, 20)):
+                 if self.handle_combat_automation_set(auto=auto == 'combat_auto'):
+                     continue
+@@ -170,14 +232,29 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+                 if not interval_set:
+                     self.device.screenshot_interval_set('combat')
+                 break
++        return False
+ 
+     def handle_battle_preparation(self):
+         """
+         Returns:
+             bool:
+         """
+-        if self.appear_then_click(BATTLE_PREPARATION, offset=(20, 20), interval=2):
+-            return True
++        from alas_headless import SemanticTargetMissing
++        try:
++            if self.appear_then_click(BATTLE_PREPARATION, offset=(20, 20), interval=2):
++                return True
++        except SemanticTargetMissing:
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if semantic_adapter is None:
++                raise
++            # Automatic start can remove the observed button before dispatch.
++            # No input was sent. Only a fresh typed battle/loading observation
++            # may hand control back to this original preparation loop.
++            self.device.screenshot()
++            oracle = semantic_adapter.open()._frame_or_live_observation_oracle()
++            if oracle.daily_combat_visible() or oracle.daily_battle_loading_visible():
++                return True
++            raise
+ 
+         return False
+ 
+@@ -217,6 +294,13 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+     def handle_emergency_repair_use(self):
+         if not self.config.HpControl_UseEmergencyRepair:
+             return False
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            postcondition = semantic_adapter.campaign_repair_postcondition()
++            if postcondition == 'pending':
++                return True
++            if postcondition == 'complete':
++                self.hp_get()
+ 
+         if self.appear_then_click(EMERGENCY_REPAIR_CONFIRM, offset=True, interval=3):
+             return True
+@@ -226,10 +310,13 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+             # After a short animation, everything shows as usual.
+             # Using fleet power number as a stable checker.
+             # First wait for it to be non-zero, then wait for it to be stable.
+-            self.wait_until_disappear(MAIN_FLEET_POWER_ZERO, offset=(20, 20))
+-            stable_checker = Button(
+-                area=MAIN_FLEET_POWER_ZERO.area, color=(), button=MAIN_FLEET_POWER_ZERO.button, name='STABLE_CHECKER')
+-            self.wait_until_stable(stable_checker)
++            if semantic_adapter is not None:
++                semantic_adapter.wait_campaign_repair_ready()
++            else:
++                self.wait_until_disappear(MAIN_FLEET_POWER_ZERO, offset=(20, 20))
++                stable_checker = Button(
++                    area=MAIN_FLEET_POWER_ZERO.area, color=(), button=MAIN_FLEET_POWER_ZERO.button, name='STABLE_CHECKER')
++                self.wait_until_stable(stable_checker)
+             if not self.appear(EMERGENCY_REPAIR_AVAILABLE):
+                 return False
+ 
+@@ -271,7 +358,8 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+ 
+         for _ in self.loop():
+ 
+-            if not confirm_timer.reached():
++            if (not confirm_timer.reached()
++                    or getattr(self.device, 'semantic_adapter', None) is not None):
+                 if self.handle_combat_automation_confirm():
+                     continue
+ 
+@@ -316,12 +404,39 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+         """
+         if self.is_combat_executing():
+             return False
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if (
++            semantic_adapter is not None
++            and semantic_adapter.operation_siren_combat_committed()
++            and semantic_adapter.operation_siren_battle_result_visible()
++        ):
++            grade = semantic_adapter.operation_siren_battle_result_grade()
++            if drop:
++                drop.handle_add(self)
++            else:
++                self.device.sleep((0.25, 0.5))
++            semantic_adapter.click_operation_siren_battle_result()
++            if grade == 'DEFEAT':
++                logger.warning('Battle Status D')
++                semantic_adapter.mark_operation_siren_combat_fleet_defeated()
++            return True
+         if self.appear(BATTLE_STATUS_S, interval=self.battle_status_click_interval):
+             if drop:
+                 drop.handle_add(self)
+             else:
+                 self.device.sleep((0.25, 0.5))
+-            self.device.click(BATTLE_STATUS_S)
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if (
++                semantic_adapter is not None
++                and (
++                    semantic_adapter.daily_execution_active()
++                    or semantic_adapter.current_raid_result_active()
++                )
++                and semantic_adapter.open().oracle.daily_battle_result_visible()
++            ):
++                semantic_adapter.complete_daily_battle_result()
++            else:
++                self.device.click(BATTLE_STATUS_S)
+             return True
+         if self.appear(BATTLE_STATUS_A, interval=self.battle_status_click_interval):
+             logger.warning('Battle status A')
+@@ -460,15 +575,65 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+         self.device.click_record_clear()
+         battle_status = False
+         exp_info = False  # This is for the white screen bug in game
++        semantic_daily_result = False
+         for _ in self.loop():
+ 
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if (
++                semantic_adapter is not None
++                and not semantic_adapter.open().campaign_combat_committed()
++                and not semantic_adapter.open().operation_siren_combat_committed()
++            ):
++                oracle = semantic_adapter.open().oracle
++                if oracle.daily_battle_result_visible():
++                    semantic_adapter.complete_daily_battle_result()
++                    battle_status = True
++                    semantic_daily_result = True
++                    break
++                if semantic_daily_result and oracle.daily_page_visible():
++                    break
++                if semantic_daily_result:
++                    continue
++
+             # Expected end
++            semantic_campaign_result_wait = bool(
++                semantic_adapter is not None
++                and expected_end in ('with_searching', 'no_searching')
++                and battle_status
++                and semantic_adapter.open().campaign_combat_committed()
++            )
++            semantic_campaign_map_state = (
++                semantic_adapter.campaign_is_in_map_after_combat()
++                if semantic_campaign_result_wait
++                else False
++            )
++            if semantic_campaign_map_state is None:
++                continue
++            semantic_campaign_map_stable = bool(semantic_campaign_map_state)
++            if semantic_campaign_result_wait and semantic_campaign_map_stable:
++                # Typed observer reads can be slower than the brief enemy
++                # searching animation. Once the exact result was clicked and
++                # all result overlays are gone, do not enter the legacy inner
++                # searching loop: the adapter proves target removal and ammo
++                # consumption after combat() returns.
++                logger.info(
++                    'Semantic combat result returned to stable campaign map'
++                )
++                break
+             if isinstance(expected_end, str):
+                 if expected_end == 'in_stage' and self.handle_in_stage():
+                     break
+-                if expected_end == 'with_searching' and self.handle_in_map_with_enemy_searching(drop=drop):
++                if (
++                    not semantic_campaign_result_wait
++                    and expected_end == 'with_searching'
++                    and self.handle_in_map_with_enemy_searching(drop=drop)
++                ):
+                     break
+-                if expected_end == 'no_searching' and self.handle_in_map_no_enemy_searching(drop=drop):
++                if (
++                    not semantic_campaign_result_wait
++                    and expected_end == 'no_searching'
++                    and self.handle_in_map_no_enemy_searching(drop=drop)
++                ):
+                     break
+                 if expected_end == 'in_ui' and self.appear(BACK_ARROW, offset=(30, 30)):
+                     break
+@@ -503,6 +668,12 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+                 if not exp_info and self.handle_battle_status(drop=drop):
+                     battle_status = True
+                     continue
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if (
++                semantic_adapter is not None
++                and semantic_adapter.close_campaign_battle_fail_tip_if_present()
++            ):
++                continue
+             # bunch of popup handlers
+             if self.handle_popup_confirm('COMBAT_STATUS'):
+                 continue
+@@ -562,10 +733,18 @@ class Combat(Level, HPBalancer, Retirement, SubmarineCall, CombatAuto, CombatMan
+                 drop = None
+             elif isinstance(save_get_items, DropImage):
+                 drop = save_get_items
+-            self.combat_preparation(
+-                balance_hp=balance_hp, emotion_reduce=emotion_reduce, auto=auto_mode, fleet_index=fleet_index)
+-            self.combat_execute(
+-                auto=auto_mode, submarine=submarine_mode, drop=drop)
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            semantic_campaign_result_ready = bool(
++                semantic_adapter is not None
++                and semantic_adapter.campaign_result_ready()
++            )
++            if not semantic_campaign_result_ready:
++                semantic_campaign_result_ready = self.combat_preparation(
++                    balance_hp=balance_hp, emotion_reduce=emotion_reduce,
++                    auto=auto_mode, fleet_index=fleet_index)
++                if not semantic_campaign_result_ready:
++                    self.combat_execute(
++                        auto=auto_mode, submarine=submarine_mode, drop=drop)
+             self.combat_status(
+                 drop=drop, expected_end=expected_end)
+             # self.handle_map_after_combat_story()
+diff --git a/module/combat/combat_auto.py b/module/combat/combat_auto.py
+index 85540486b708b8d6029bd67f6f4c8ea465ca2b15..e2d397f08c88597b51503e246a456793aa06fb58 100644
+--- a/module/combat/combat_auto.py
++++ b/module/combat/combat_auto.py
+@@ -37,6 +37,9 @@ class CombatAuto(ModuleBase):
+         Returns:
+             bool: If executed
+         """
++        if getattr(self.device, 'semantic_adapter', None) is not None and auto != 'combat_auto':
++            from alas_headless import AlasSemanticUnmapped
++            raise AlasSemanticUnmapped('Manual combat mode needs typed directional and weapon input')
+         if self.auto_mode_checked:
+             return False
+         if self.auto_mode_click_timer.reached():
+diff --git a/module/combat/emotion.py b/module/combat/emotion.py
+index 325cb56d01d35080b96350a6ba5eaaad9c3d2844..682ac64391986bc75a68e54a3f91082755c4b6f5 100644
+--- a/module/combat/emotion.py
++++ b/module/combat/emotion.py
+@@ -154,6 +154,22 @@ class Emotion:
+         Args:
+             config (AzurLaneConfig):
+         """
++        from alas_headless import validate_alas_emotion_config
++
++        validate_alas_emotion_config(
++            mode=config.Emotion_Mode,
++            fleet1_value=config.Emotion_Fleet1Value,
++            fleet1_record=config.Emotion_Fleet1Record,
++            fleet1_control=config.Emotion_Fleet1Control,
++            fleet1_recover=config.Emotion_Fleet1Recover,
++            fleet1_oath=config.Emotion_Fleet1Oath,
++            fleet2_value=config.Emotion_Fleet2Value,
++            fleet2_record=config.Emotion_Fleet2Record,
++            fleet2_control=config.Emotion_Fleet2Control,
++            fleet2_recover=config.Emotion_Fleet2Recover,
++            fleet2_oath=config.Emotion_Fleet2Oath,
++        )
++
+         self.config = config
+         self.fleet_1 = FleetEmotion(self.config, fleet=1)
+         self.fleet_2 = FleetEmotion(self.config, fleet=2)
+diff --git a/module/combat/hp_balancer.py b/module/combat/hp_balancer.py
+index a152e88b92e78770b86f1471dc2fd78ad212cc30..d6cd1b98454264f1f44ccb064e9b723edaf13083 100644
+--- a/module/combat/hp_balancer.py
++++ b/module/combat/hp_balancer.py
+@@ -92,12 +92,32 @@ class HPBalancer(ModuleBase):
+             logger.info(f'HpControl_HpBalanceWeight {self.config.HpControl_HpBalanceWeight} is revised to {weight}')
+             self.config.HpControl_HpBalanceWeight = weight
+ 
+-        hp = [self._calculate_hp(button.area) for button in self._hp_grid().buttons]
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        typed_presence = None
++        if semantic_session is not None:
++            if (self.config.HpControl_UseLowHpRetreat or self.config.HpControl_UseEmergencyRepair
++                    or self.config.HpControl_UseHpBalance):
++                # combat_status may return after a live map probe while the last
++                # screenshot still belongs to settlement. Refresh before HP.
++                self.device.screenshot()
++                vitals = semantic_session.campaign_hp_control_snapshot(self.fleet_current_index)
++            else:
++                vitals = None
++            if vitals is not None:
++                hp, typed_presence = vitals
++                hp = list(hp)
++            else:
++                hp = list(semantic_session.campaign_fleet_hp())
++        else:
++            hp = [self._calculate_hp(button.area) for button in self._hp_grid().buttons]
+         weight = to_list(weight)
+         scout = np.array(hp[3:]) * np.array(weight) / np.max(weight)
+ 
+         self.hp = hp[:3] + scout.tolist()
+-        if self.fleet_current_index not in self._hp_has_ship:
++        if typed_presence is not None:
++            self.hp_has_ship = list(typed_presence)
++        elif self.fleet_current_index not in self._hp_has_ship:
+             self.hp_has_ship = [bool(hp > 0.3) for hp in self.hp]
+ 
+         logger.attr('HP', ' '.join(
+@@ -122,6 +142,9 @@ class HPBalancer(ModuleBase):
+             p1 (int): Origin position [0, 2].
+             p2 (int): Target position [0, 2].
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            return semantic_adapter.change_campaign_scout_position(p1, p2)
+         logger.info('scout_position_change (%s, %s)' % (p1, p2))
+         self.device.drag(p1=SCOUT_POSITION[p1], p2=SCOUT_POSITION[p2], segments=3)
+ 
+@@ -162,8 +185,7 @@ class HPBalancer(ModuleBase):
+ 
+         return order
+ 
+-    @Config.when(DEVICE_CONTROL_METHOD='minitouch')
+-    def _gen_exchange_step(self, target):
++    def _gen_exchange_step_drag(self, target):
+         """
+         Minitouch swiping is more like human, when it drag the first ship to the third ship,
+         [0, 1, 2] becomes [1, 2, 0], while in adb/uiautomator2, it becomes [2, 1, 0].
+@@ -194,12 +216,21 @@ class HPBalancer(ModuleBase):
+             # Target is the same as origin. Do nothing
+             pass
+ 
++    @Config.when(DEVICE_CONTROL_METHOD='minitouch')
++    def _gen_exchange_step(self, target):
++        yield from self._gen_exchange_step_drag(target)
++
+     @Config.when(DEVICE_CONTROL_METHOD=None)
+     def _gen_exchange_step(self, target):
+         """
+         Args:
+             target (list[int]): Such as [2, 0, 1].
+         """
++        from alas_headless import current_semantic_session
++        if current_semantic_session() is not None:
++            yield from self._gen_exchange_step_drag(target)
++            return
++
+         diff = np.array(target) - np.array((0, 1, 2))
+         count = np.count_nonzero(diff)
+         if count == 3:
+diff --git a/module/combat/level.py b/module/combat/level.py
+index ec6e3cc97f6e186eecfccb387ace080afdc1e2df..5bc86474a98b956bd9c1e813a6537829250d4163 100644
+--- a/module/combat/level.py
++++ b/module/combat/level.py
+@@ -62,8 +62,13 @@ class Level(ModuleBase):
+ 
+         self._lv_before_battle = self.lv if after_battle else [-1] * 6
+ 
+-        ocr = LevelOcr(self._lv_grid().buttons, name='LevelOcr')
+-        self.lv = ocr.ocr(self.device.image)
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            self.lv = list(semantic_session.campaign_fleet_levels())
++        else:
++            ocr = LevelOcr(self._lv_grid().buttons, name='LevelOcr')
++            self.lv = ocr.ocr(self.device.image)
+         logger.attr('LEVEL', ', '.join(str(data) for data in self.lv))
+ 
+         if after_battle:
+diff --git a/module/combat/submarine.py b/module/combat/submarine.py
+index cceb3813943002c2cb2c894eea52b834abf98489..b029a3ce43e96947c0fb2d5de3172fe22767bb39 100644
+--- a/module/combat/submarine.py
++++ b/module/combat/submarine.py
+@@ -21,6 +21,14 @@ class SubmarineCall(ModuleBase):
+         Returns:
+             str: If call.
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and submarine in ('every_combat', 'boss_only'):
++            battle = semantic_adapter.campaign_submarine_call_battle()
++            if battle is not False and battle != getattr(self, '_semantic_submarine_battle', None):
++                self._semantic_submarine_battle = battle
++                self.submarine_call_reset()
++            if battle is None:
++                return False
+         if self.submarine_call_flag:
+             return False
+         if submarine in ['do_not_use', 'hunt_only', 'hunt_and_boss']:

@@ -34,7 +34,7 @@ class AlasAdapterBaselineTests(unittest.TestCase):
         self.assertEqual(document["schema"], "alas-headless.adapter-baseline/v1")
         self.assertEqual(
             document["upstream_alas_commit"],
-            "81ccf63b4540f00241628c82a58c02c7a2bb11af",
+            "d6b0e87e0ae7783231e72d7b3a283f951fc37928",
         )
         # Inventory follows the current canonical patch; historical release
         # hashes and membership are enforced by the patch-series verifier.

@@ -2,6 +2,8 @@ import ast
 import re
 import unittest
 from pathlib import Path
+
+from tests.alas_test_source import pinned_alas_root
 from types import SimpleNamespace
 
 from alas_headless.alas_medal_shop_config_contract import (
@@ -14,7 +16,7 @@ from scripts.python.verify_alas_medal_shop_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 FILTER_CONTRACT = SimpleNamespace(
     regex=re.compile(
         r"^(dr|pr|book(red|yellow|blue)t[23]|retrofit|foodt[56]|plate(general|wild)?t[1-3])$",
@@ -74,7 +76,7 @@ class AlasMedalShopConfigTests(unittest.TestCase):
 
     def test_patch_gates_medal_shop_entry_decisions(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0060-shop-flow-ports.patch"
+            "integration/alas/series/base/shop.patch"
         ).read_text(encoding="utf-8")
         self.assertIn("diff --git a/module/shop/shop_medal.py", patch)
         self.assertEqual(patch.count("validate_alas_medal_shop_filter("), 1)

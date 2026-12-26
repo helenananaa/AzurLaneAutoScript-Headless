@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_supply_pack_config_contract import (
     validate_alas_supply_pack_config,
 )
@@ -10,7 +12,7 @@ from scripts.python.verify_alas_supply_pack_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasSupplyPackConfigTests(unittest.TestCase):
@@ -64,13 +66,13 @@ class AlasSupplyPackConfigTests(unittest.TestCase):
 
     def test_patch_gates_freebies_and_supply_pack_entries(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0080-current-task-flow-ports.patch"
+            "integration/alas/series/base/rewards.patch"
         ).read_text(encoding="utf-8")
         self.assertIn("diff --git a/module/freebies/freebies.py", patch)
         self.assertEqual(patch.count("validate_alas_supply_pack_config("), 2)
         guard = patch.index("supply_pack_config = validate_alas_supply_pack_config(")
-        mail = patch.index("if self.config.BattlePass_Collect:", guard)
-        self.assertLess(guard, mail)
+        first_action = patch.index("if battle_pass_config.collect:", guard)
+        self.assertLess(guard, first_action)
 
     def test_sources_compile(self):
         for relative in (

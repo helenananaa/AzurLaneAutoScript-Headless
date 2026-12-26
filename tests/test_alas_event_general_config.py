@@ -3,6 +3,8 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tests.alas_test_source import patched_alas_root
+
 from alas_headless.alas_event_general_config_contract import (
     TASK_BALANCER_CALLS,
     validate_alas_event_general_config,
@@ -14,7 +16,6 @@ from alas_headless.semantic_oracle import SemanticGateClosed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 
 
 def defaults():
@@ -29,9 +30,10 @@ def defaults():
 
 class AlasEventGeneralConfigTests(unittest.TestCase):
     def test_exact_live_tree_replay_when_available(self):
-        if not LIVE_ALAS.joinpath("module/campaign/campaign_event.py").is_file():
+        live_alas = patched_alas_root()
+        if not live_alas.joinpath("module/campaign/campaign_event.py").is_file():
             self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        result = verify_event_general_config(LIVE_ALAS)
+        result = verify_event_general_config(live_alas)
         self.assertTrue(result["passed"])
         self.assertEqual(result["field_count"], 5)
         self.assertEqual(result["accepted_case_count"], 30)
@@ -91,7 +93,7 @@ class AlasEventGeneralConfigTests(unittest.TestCase):
 
     def test_patch_gates_every_original_decision_method(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0040-campaign-flow-ports.patch"
+            "integration/alas/series/sortie/campaign.patch"
         ).read_text(encoding="utf-8")
         self.assertIn("diff --git a/module/campaign/campaign_event.py", patch)
         self.assertEqual(patch.count("self._validate_event_general_config()"), 4)

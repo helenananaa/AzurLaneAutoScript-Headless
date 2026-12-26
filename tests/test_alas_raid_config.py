@@ -3,6 +3,8 @@ import itertools
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_raid_config_contract import (
     RAID_DAILY_STAGES,
     validate_alas_raid_daily_stage_filter,
@@ -14,11 +16,8 @@ from scripts.python.verify_alas_raid_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
-RAID_REMAIN_PATCH = ROOT / "integration/alas/series/0450-raid-daily-remain-port.patch"
-RAID_CONFIG_PATCH = ROOT / "integration/alas/series/0170-raid-config-contract.patch"
-RAID_DAILY_CONFIG_PATCH = ROOT / "integration/alas/series/0010-mission-mail-flow-ports.patch"
-CURRENT_RAID_PATCH = ROOT / "integration/alas/series/0480-current-raid-runtime.patch"
+PINNED_UPSTREAM = pinned_alas_root()
+RAID_PATCH = ROOT / "integration/alas/series/activities/raid.patch"
 
 
 class AlasRaidConfigTests(unittest.TestCase):
@@ -55,16 +54,16 @@ class AlasRaidConfigTests(unittest.TestCase):
                 function(value)
 
     def test_patch_gates_before_ticket_or_daily_ui(self):
-        patch = RAID_CONFIG_PATCH.read_text(encoding="utf-8")
-        daily_patch = RAID_DAILY_CONFIG_PATCH.read_text(encoding="utf-8")
-        current_patch = CURRENT_RAID_PATCH.read_text(encoding="utf-8")
+        patch = RAID_PATCH.read_text(encoding="utf-8")
+        daily_patch = RAID_PATCH.read_text(encoding="utf-8")
+        current_patch = RAID_PATCH.read_text(encoding="utf-8")
 
-        self.assertEqual(patch.count("validate_alas_raid_use_ticket("), 2)
+        self.assertEqual(patch.count("validate_alas_raid_use_ticket("), 3)
         self.assertLess(
             daily_patch.index("validate_alas_raid_daily_stage_filter("),
             daily_patch.index("reward_config = validate_alas_reward_config("),
         )
-        self.assertLess(patch.rindex("validate_alas_raid_use_ticket("), patch.index("if self.appear(TICKET_USE_CONFIRM"))
+        self.assertLess(patch.index("use_ticket = validate_alas_raid_use_ticket("), patch.index("if self.appear(TICKET_USE_CONFIRM"))
         self.assertIn(
             "+        semantic_use_ticket = (",
             current_patch,
@@ -75,7 +74,7 @@ class AlasRaidConfigTests(unittest.TestCase):
         )
 
     def test_daily_remain_patch_preserves_pixel_mode_and_uses_semantic_port(self):
-        patch = RAID_REMAIN_PATCH.read_text(encoding="utf-8")
+        patch = RAID_PATCH.read_text(encoding="utf-8")
         self.assertIn("semantic_adapter.raid_remain(", patch)
         self.assertIn("event=self.config.Campaign_Event", patch)
         self.assertIn("mode=mode", patch)
@@ -91,7 +90,7 @@ class AlasRaidConfigTests(unittest.TestCase):
         )
 
     def test_current_raid_patch_is_scoped_and_single_dispatch(self):
-        patch = CURRENT_RAID_PATCH.read_text(encoding="utf-8")
+        patch = RAID_PATCH.read_text(encoding="utf-8")
 
         self.assertIn("semantic_adapter.supports_raid_layout(raid)", patch)
         self.assertNotIn("raid == 'raid_20260827'", patch)
@@ -135,8 +134,9 @@ class AlasRaidConfigTests(unittest.TestCase):
         )
         self.assertNotIn("advanced", patch)
         self.assertNotIn("+                self.device.click(", patch)
-        self.assertIn("or semantic_adapter.current_raid_result_active()", patch)
-        self.assertIn("semantic_adapter.complete_daily_battle_result()", patch)
+        combat = (ROOT / "integration/alas/series/sortie/combat.patch").read_text(encoding="utf-8")
+        self.assertIn("or semantic_adapter.current_raid_result_active()", combat)
+        self.assertIn("semantic_adapter.complete_daily_battle_result()", combat)
         self.assertNotIn("if semantic_current_raid and use_ticket:", patch)
         self.assertIn(
             "semantic_adapter.raid_multiple_sortie_state(",
@@ -185,13 +185,14 @@ class AlasRaidConfigTests(unittest.TestCase):
         self.assertLess(zero_closed_phase, zero_reentry_guard)
         self.assertLess(zero_reentry_guard, ordinary_start)
 
-    def test_current_raid_config_is_cn_only_and_keeps_pinned_baseline(self):
-        patch = CURRENT_RAID_PATCH.read_text(encoding="utf-8")
-
-        self.assertEqual(patch.count('+          "raid_20260827"'), 6)
-        self.assertEqual(patch.count('-          "raid_20260212"'), 6)
-        self.assertEqual(patch.count('+          "raid_20260212",'), 4)
-        self.assertNotIn('-          "raid_20260827"', patch)
+    def test_current_raid_is_upstream_for_both_clients(self):
+        import json
+        from tests.alas_test_source import pinned_alas_root
+        args = json.loads((pinned_alas_root() / "module/config/argument/args.json").read_text(encoding="utf-8"))
+        for task in ("Raid", "RaidDaily"):
+            for server in ("cn", "en"):
+                self.assertEqual(args[task]["Campaign"]["Event"]["option_" + server], ["raid_20260827"])
+        self.assertNotIn("module/config/argument/args.json", RAID_PATCH.read_text(encoding="utf-8"))
 
     def test_sources_compile(self):
         for relative in (

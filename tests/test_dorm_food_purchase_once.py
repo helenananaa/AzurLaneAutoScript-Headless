@@ -62,3 +62,25 @@ def test_stock_delta_and_generation_are_required_for_confirmation_record(tmp_pat
     assert json.loads(path.read_text(encoding='utf-8'))['state']=='dispatched'
     note_food_purchase_result(SimpleNamespace(items=[SimpleNamespace(item_id=50004,count=351)]),receipt.generation)
     assert json.loads(path.read_text(encoding='utf-8'))['state']=='dispatched'
+
+
+def test_native_commission_uses_typed_quote_and_persists_uncertainty(tmp_path, monkeypatch):
+    from alas_headless.adapter.semantic.dorm_food_purchase import commission_food
+    _, backend, oracle, adapter = approved(tmp_path, monkeypatch)
+    monkeypatch.delenv(AUTH_ENV)
+    task = {"command": "commission"}
+    with commission_food(tmp_path, task):
+        proposal = oracle.dorm_food_shop_state()
+        with pytest.raises(AlasSemanticActionDeferred):
+            purchase_food_once(replace(proposal, total_cost=501), 341, lambda: pytest.fail("input"), lambda: 0)
+        receipt = adapter.click("DORM_BUY_FOOD_CONFIRM")
+        assert not task["food_purchase"]["verified"]
+        with pytest.raises(AlasSemanticActionDeferred):
+            adapter.click("DORM_BUY_FOOD_CONFIRM")
+    with commission_food(tmp_path, {"command": "commission"}):
+        with pytest.raises(AlasSemanticActionDeferred):
+            adapter.click("DORM_BUY_FOOD_CONFIRM")
+    with commission_food(tmp_path, task):
+        note_food_purchase_result(SimpleNamespace(items=[SimpleNamespace(item_id=50004, count=351)]),
+                                  receipt.generation + 1)
+    assert len(backend.taps) == 1 and task["food_purchase"]["verified"]

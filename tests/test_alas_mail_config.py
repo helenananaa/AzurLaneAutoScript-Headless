@@ -34,8 +34,9 @@ class AlasMailConfigTests(unittest.TestCase):
 
     def test_patch_validates_before_mail_context_and_navigation(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0010-mission-mail-flow-ports.patch"
+            "integration/alas/series/base/rewards.patch"
         ).read_text(encoding="utf-8")
+        patch = patch.split("diff --git a/module/freebies/mail_white.py", 1)[1].split("diff --git", 1)[0]
         validation = patch.index("semantic_adapter.validate_mail_config(")
         self.assertLess(validation, patch.index("semantic_adapter.begin_mail()"))
         self.assertLess(validation, patch.index("self.ui_ensure("))

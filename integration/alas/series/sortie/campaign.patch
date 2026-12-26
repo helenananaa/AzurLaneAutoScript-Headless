@@ -1,0 +1,1324 @@
+diff --git a/module/campaign/campaign_base.py b/module/campaign/campaign_base.py
+index 15ebf478374930a8d8b186f6b29ee5e3959e15c1..4d5cd785ebf2d9fc45d6251d9061ba35ade6cb7f 100644
+--- a/module/campaign/campaign_base.py
++++ b/module/campaign/campaign_base.py
+@@ -1,7 +1,8 @@
+ from module.base.decorator import Config, cached_property
++from alas_headless import validate_alas_handle_error_config
+ from module.campaign.campaign_ui import CampaignUI
+ from module.combat.auto_search_combat import AutoSearchCombat
+-from module.exception import CampaignEnd, MapEnemyMoved, ScriptError
++from module.exception import CampaignEnd, MapEnemyMoved, ScriptEnd, ScriptError
+ from module.logger import logger
+ from module.map.map import Map
+ from module.map.map_base import CampaignMap
+@@ -11,6 +12,91 @@ class CampaignBase(CampaignUI, Map, AutoSearchCombat):
+     FUNCTION_NAME_BASE = 'battle_'
+     MAP: CampaignMap
+ 
++    def semantic_campaign_map_state(self):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is None:
++            return None
++        campaign_map = self.MAP
++        return semantic_adapter.campaign_map_state(
++            columns=campaign_map.shape[0] + 1,
++            rows=campaign_map.shape[1] + 1,
++            land_cells=tuple(
++                grid.location for grid in campaign_map if grid.is_land
++            ),
++            expected_fleet_count=sum((
++                bool(self.config.Fleet_Fleet1),
++                bool(self.config.Fleet_Fleet2),
++            )),
++        )
++
++    def semantic_prepare_a_battle(self, initial_fleet_index=None):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is None:
++            return
++        previous = semantic_adapter.complete_campaign_combat_round(
++            self.battle_count
++        )
++        if previous is not None:
++            logger.info(
++                'Semantic ALAS combat completed: '
++                f'battle={previous.battle_count_after}, '
++                f'target={previous.target_node}, '
++                f'ammo={previous.ammo_before}->{previous.ammo_after}'
++            )
++
++        state = self.semantic_campaign_map_state()
++        boss_enemies = tuple(
++            enemy for enemy in state.enemies
++            if enemy.genre.lower() == 'boss'
++        )
++        boss_battle = None
++        if boss_enemies:
++            boss_battles = tuple(
++                item['battle'] for item in self.MAP.spawn_data
++                if item.get('boss', 0) and 'battle' in item
++            )
++            if len(boss_enemies) != 1 or len(boss_battles) != 1:
++                raise ScriptError('Semantic boss progression is ambiguous')
++            boss_battle = boss_battles[0]
++        from alas_headless import (
++            preview_alas_campaign_decision,
++            synchronize_alas_campaign_map,
++        )
++        projection = synchronize_alas_campaign_map(self, state)
++        if boss_battle is not None:
++            # map_data_init() resets ALAS's per-run counter, so restore the
++            # boss spawn index only after the semantic map projection owns it.
++            self.battle_count = boss_battle
++            logger.info(
++                'Semantic ALAS resumed boss progression: '
++                f'battle={self.battle_count}, target={boss_enemies[0].node}'
++            )
++        projection_map = self.map
++        decision = preview_alas_campaign_decision(
++            self, projection, initial_fleet_index=initial_fleet_index)
++        admission = semantic_adapter.authorize_campaign_combat(
++            decision, state
++        )
++        if admission is None:
++            raise ScriptEnd('Semantic campaign combat budget is zero')
++        logger.info(
++            'Semantic ALAS battle authorized: '
++            f'battle={decision.battle_count}, '
++            f'branch={decision.branch_name}, '
++            f'fleet={decision.fleet_index}:{decision.fleet_marker}, '
++            f'target={decision.target_kind}:{decision.target_node}, '
++            f'route={list(decision.route_nodes)}'
++        )
++        # The preview transaction restores the class-level MAP grid objects.
++        # Keep the already-populated instance map; that is the map the real
++        # ALAS branch must own after authorization.
++        self.map = projection_map
++        self.find_path_initial()
++        logger.info(
++            'Semantic ALAS execution map restored: '
++            f'enemies={self.map.select(is_enemy=True)}'
++        )
++
+     def battle_default(self):
+         if self.clear_enemy():
+             return True
+@@ -92,12 +178,35 @@ class CampaignBase(CampaignUI, Map, AutoSearchCombat):
+         return result
+ 
+     def execute_a_battle(self):
++        # Urgent-commission information can be raised after the previous
++        # result has already returned to the campaign map.  In semantic mode
++        # it must be dismissed through the reviewed GET_MISSION mapping before
++        # the next battle preview asks for an unobstructed grid.
++        if getattr(getattr(self, 'device', None), 'semantic_adapter', None) is not None:
++            self.handle_popup_single(name='CAMPAIGN_MAP')
++        self.semantic_prepare_a_battle()
++        if getattr(self.device, 'semantic_adapter', None) is not None:
++            self.device.screenshot()
++            self.update()
+         logger.hr(f'{self.FUNCTION_NAME_BASE}{self.battle_count}', level=2)
+         prev = self.battle_count
+         result = False
+         for _ in range(10):
+             try:
+-                result = self.battle_function()
++                if getattr(self.device, 'semantic_adapter', None) is not None:
++                    from alas_headless.alas_campaign_map_binding import bind_alas_campaign_execution_map
++                    with bind_alas_campaign_execution_map(self):
++                        result = self.battle_function()
++                else:
++                    result = self.battle_function()
++                semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++                if (
++                    result
++                    and semantic_adapter is not None
++                    and semantic_adapter.campaign_boss_returned_to_stage()
++                ):
++                    logger.info('Semantic campaign boss completion is stable')
++                    raise CampaignEnd
+                 break
+             except MapEnemyMoved:
+                 if self.battle_count > prev:
+@@ -108,7 +217,7 @@ class CampaignBase(CampaignUI, Map, AutoSearchCombat):
+ 
+         if not result:
+             logger.warning('ScriptError, No combat executed.')
+-            if self.config.Error_HandleError:
++            if validate_alas_handle_error_config(self.config.Error_HandleError):
+                 logger.warning('ScriptError, No combat executed, Withdrawing')
+                 self.withdraw()
+             else:
+@@ -124,15 +233,20 @@ class CampaignBase(CampaignUI, Map, AutoSearchCombat):
+         self.ENTRANCE.area = self.ENTRANCE.button
+         self.enter_map(self.ENTRANCE, mode=self.config.Campaign_Mode)
+ 
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+         # Map init
+         if not self.map_is_auto_search:
+             self.handle_map_fleet_lock()
++            self.semantic_campaign_map_state()
+             self.map_init(self.MAP)
+         else:
+             self.map = self.MAP
+             self.battle_count = 0
+             self.lv_reset()
+-            self.lv_get()
++            # A semantic sortie can already be loading its first battle.
++            # Map watchers read levels when the typed map becomes available.
++            if semantic_adapter is None or semantic_adapter.campaign_auto_search_map_running():
++                self.lv_get()
+ 
+         # Run
+         for _ in range(20):
+@@ -142,12 +256,20 @@ class CampaignBase(CampaignUI, Map, AutoSearchCombat):
+                 else:
+                     self.auto_search_execute_a_battle()
+             except CampaignEnd:
++                if semantic_adapter is not None:
++                    if self.map_is_auto_search:
++                        # Capture evidence from the native loop's current frame.
++                        # ALAS still owns menu exit, continuation and scheduling.
++                        semantic_adapter.campaign_auto_search_result_visible()
++                    else:
++                        self.ensure_auto_search_exit()
++                        semantic_adapter.campaign_boss_returned_to_stage()
+                 logger.hr('Campaign end')
+                 return True
+ 
+         # Exception
+         logger.warning('Battle function exhausted.')
+-        if self.config.Error_HandleError:
++        if validate_alas_handle_error_config(self.config.Error_HandleError):
+             logger.warning('ScriptError, Battle function exhausted, Withdrawing')
+             try:
+                 self.withdraw()
+@@ -172,6 +294,18 @@ class CampaignBase(CampaignUI, Map, AutoSearchCombat):
+         logger.warning('No boss data found in spawn_data')
+         return 0
+ 
++    def _semantic_campaign_retirement_recovery(self, resume_auto_search=True):
++        # The existing ALAS retirement handler owns configuration, retries,
++        # quit and continuation; the observer only detects the interruption.
++        self.device.screenshot()
++        handled = self.handle_retirement()
++        # Retirement navigation invalidates the old observation frame.
++        # The original map-option handler also owns a retained paused map.
++        self.device.screenshot()
++        if resume_auto_search and self.is_in_map():
++            return self.handle_auto_search_map_option() or handled
++        return handled
++
+     def auto_search_execute_a_battle(self):
+         logger.hr(f'{self.FUNCTION_NAME_BASE}{self.battle_count}', level=2)
+         self.auto_search_moving()
+diff --git a/module/campaign/campaign_event.py b/module/campaign/campaign_event.py
+index 68930da17d0c491d334732e87aa7a6565fbe8bfd..ece5ec1ef23305881e36df61c81c15194a6a0013 100644
+--- a/module/campaign/campaign_event.py
++++ b/module/campaign/campaign_event.py
+@@ -21,6 +21,17 @@ class CampaignEvent(CampaignStatus):
+         campaign_base = import_module(f'campaign.{folder}.campaign_base')
+         return CapsuleEvent(self.config, self.device, campaign_base.CAPSULE_RERUN_EVENTS)
+ 
++    def _validate_event_general_config(self):
++        from alas_headless import validate_alas_event_general_config
++
++        return validate_alas_event_general_config(
++            pt_limit=self.config.EventGeneral_PtLimit,
++            time_limit=self.config.EventGeneral_TimeLimit,
++            task_balancer_enable=self.config.TaskBalancer_Enable,
++            task_balancer_coin_limit=self.config.TaskBalancer_CoinLimit,
++            task_balancer_task_call=self.config.TaskBalancer_TaskCall,
++        )
++
+     def _reset_gems_farming(self, tasks):
+         """
+         Reset GemsFarming to 2-4 when event is over
+@@ -65,6 +76,8 @@ class CampaignEvent(CampaignStatus):
+         Pages:
+             in: page_event or page_sp
+         """
++        self._validate_event_general_config()
++
+         # Some may use "100,000"
+         limit = int(
+             re.sub(r'[,.\'"，。]', '', str(self.config.EventGeneral_PtLimit))
+@@ -76,7 +89,13 @@ class CampaignEvent(CampaignStatus):
+         if command in GEMS_FARMINGS and self.stage_is_main(self.config.Campaign_Name):
+             return False
+ 
+-        pt = self.get_event_pt()
++        semantic_adapter = getattr(
++            getattr(self, 'device', None), 'semantic_adapter', None
++        )
++        if semantic_adapter is None:
++            pt = self.get_event_pt()
++        else:
++            pt = semantic_adapter.event_points()
+         logger.attr('Event_PT_limit', f'{pt}/{limit}')
+         if pt >= limit:
+             logger.hr(f'Reach event PT limit: {limit}')
+@@ -93,6 +112,8 @@ class CampaignEvent(CampaignStatus):
+         Pages:
+             in: page_event or page_sp
+         """
++        self._validate_event_general_config()
++
+         limit = self.config.EventGeneral_TimeLimit
+         tasks = EVENTS + RAIDS + COALITIONS + GEMS_FARMINGS + MARITIME_ESCORTS + HOSPITAL
+         command = self.config.Scheduler_Command
+@@ -117,6 +138,8 @@ class CampaignEvent(CampaignStatus):
+         Pages:
+             in: page_event or page_sp
+         """
++        self._validate_event_general_config()
++
+         limit = self.config.TaskBalancer_CoinLimit
+         coin = self.get_coin()
+         # Check Coin
+@@ -135,6 +158,8 @@ class CampaignEvent(CampaignStatus):
+                 return False
+ 
+     def handle_task_balancer(self):
++        self._validate_event_general_config()
++
+         self.config.task_delay(minute=5)
+         next_task = self.config.TaskBalancer_TaskCall
+         logger.hr(f'TaskBalancer triggered, switching task to {next_task}')
+diff --git a/module/campaign/campaign_ocr.py b/module/campaign/campaign_ocr.py
+index f39a29ae80cc1cebe765250bfe63d5933011b10c..14d976ddf3f87c55219f0c43a2a85ec593594df9 100644
+--- a/module/campaign/campaign_ocr.py
++++ b/module/campaign/campaign_ocr.py
+@@ -2,6 +2,7 @@ import collections
+ 
+ from module.base.base import ModuleBase
+ from module.base.decorator import Config, cached_property, del_cached_property
++from module.base.button import Button
+ from module.base.timer import Timer
+ from module.base.utils import *
+ from module.exception import CampaignNameError
+@@ -17,6 +18,30 @@ class CampaignOcr(ModuleBase):
+     # An approximate area where stages will appear for faster template matching
+     _stage_detect_area = (87, 117, 1151, 636)
+ 
++    def _semantic_campaign_entrances(self):
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is None:
++            return None
++        state = semantic_session.campaign_page_state()
++        buttons = []
++        for stage in state.stages:
++            bounds = stage.button.bounds
++            if bounds is None:
++                raise CampaignNameError
++            area = tuple(int(round(value)) for value in (
++                bounds.left, bounds.top, bounds.right, bounds.bottom
++            ))
++            button = Button(
++                area=area,
++                color=(0, 0, 0),
++                button=area,
++                name=stage.stage_code,
++            )
++            button.semantic_campaign_stage_code = stage.stage_code
++            buttons.append(button)
++        return buttons
++
+     @staticmethod
+     def _campaign_get_chapter_index(name):
+         """
+@@ -134,6 +159,9 @@ class CampaignOcr(ModuleBase):
+ 
+     @Config.when(SERVER='en')
+     def campaign_extract_name_image(self, image):
++        semantic_buttons = self._semantic_campaign_entrances()
++        if semantic_buttons is not None:
++            return semantic_buttons
+         digits = []
+ 
+         if 'normal' in self.config.STAGE_ENTRANCE:
+@@ -197,6 +225,9 @@ class CampaignOcr(ModuleBase):
+         Returns:
+             list[Button]: List of Buttons of stage entrance.
+         """
++        semantic_buttons = self._semantic_campaign_entrances()
++        if semantic_buttons is not None:
++            return semantic_buttons
+         digits = []
+ 
+         if 'normal' in self.config.STAGE_ENTRANCE:
+@@ -289,6 +320,43 @@ class CampaignOcr(ModuleBase):
+         Args:
+             image (np.ndarray):
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            state = semantic_session.campaign_page_state()
++            # Semantic stage codes are the canonical ALAS names.  Main stages
++            # contain a dash (``12-4``), while event stages do not (``a1``).
++            # Splitting on a dash therefore turns ``a1`` into a bogus chapter
++            # named ``a1`` and makes campaign_ensure_chapter() retry until it
++            # reports "Campaign name error".  Reuse ALAS' own parser so both
++            # naming schemes resolve to their actual chapter (``12`` / ``a``).
++            chapters = {
++                self._campaign_separate_name(stage.stage_code)[0]
++                for stage in state.stages
++            }
++            if len(chapters) != 1:
++                raise CampaignNameError
++            self.campaign_chapter = chapters.pop()
++            self.stage_entrance = {}
++            for stage in state.stages:
++                bounds = stage.button.bounds
++                if bounds is None:
++                    raise CampaignNameError
++                area = tuple(int(round(value)) for value in (
++                    bounds.left, bounds.top, bounds.right, bounds.bottom
++                ))
++                button = Button(
++                    area=area,
++                    color=(0, 0, 0),
++                    button=area,
++                    name=stage.stage_code,
++                )
++                button.semantic_campaign_stage_code = stage.stage_code
++                self.stage_entrance[stage.stage_code] = button
++            logger.attr('Chapter', self.campaign_chapter)
++            logger.attr('Stage', ', '.join(self.stage_entrance.keys()))
++            return
++
+         self.stage_entrance = {}
+         del_cached_property(self, '_stage_image')
+         del_cached_property(self, '_stage_image_gray')
+diff --git a/module/campaign/campaign_status.py b/module/campaign/campaign_status.py
+index 9bd155f9df8e81976a4964d60b5f937c9e2eff79..87b1e4c8714b59f423d51d50971611bd34647dd3 100644
+--- a/module/campaign/campaign_status.py
++++ b/module/campaign/campaign_status.py
+@@ -65,6 +65,11 @@ class CampaignStatus(UI):
+         Returns:
+             int: Coin amount
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            return semantic_session.event_coin()
++
+         amount = 0
+         timeout = Timer(1, count=2).start()
+         while 1:
+@@ -84,6 +89,10 @@ class CampaignStatus(UI):
+         return amount
+ 
+     def _get_oil(self):
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            return semantic_session.campaign_oil()
+         # Update offset
+         _ = self.appear(OCR_OIL_CHECK)
+ 
+@@ -108,6 +117,11 @@ class CampaignStatus(UI):
+         Returns:
+             int: Oil amount
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            return semantic_session.campaign_oil()
++
+         amount = 0
+         timeout = Timer(1, count=2).start()
+         while 1:
+diff --git a/module/campaign/campaign_ui.py b/module/campaign/campaign_ui.py
+index 7875c828a0fa439e323eb35f70f4385dab00b15f..f5e4651dd27ac0f39cb5f841e9095423453335de 100644
+--- a/module/campaign/campaign_ui.py
++++ b/module/campaign/campaign_ui.py
+@@ -73,6 +73,22 @@ class CampaignUI(MapOperation, CampaignEvent, CampaignOcr):
+             chapter (int, str): Chapter. Such as 7, 'd', 'sp'.
+             skip_first_screenshot:
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.refresh_frame()
++            oracle = semantic_adapter.open().oracle
++            preparation = oracle.campaign_preparation_state(
++                self.config.Campaign_Name.lower()
++            )
++            if preparation is not None:
++                self.campaign_chapter = chapter
++                button = self.ENTRANCE
++                button.name = self.config.Campaign_Name.lower()
++                button.semantic_campaign_stage_code = (
++                    self.config.Campaign_Name.lower()
++                )
++                self.stage_entrance = {button.name: button}
++                return
+         index = self._campaign_get_chapter_index(chapter)
+         isdigit = is_digit_chapter(chapter)
+ 
+@@ -172,6 +188,22 @@ class CampaignUI(MapOperation, CampaignEvent, CampaignOcr):
+         Args:
+             chapter: 'part1', 'part2', 'sp', 'ex'
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.refresh_frame()
++            oracle = semantic_adapter.open().oracle
++            preparation = oracle.campaign_preparation_state(
++                self.config.Campaign_Name.lower()
++            )
++            if preparation is not None:
++                return
++            state = oracle.campaign_page_state()
++            # T stages can span both event tabs. A shared chapter prefix
++            # cannot prove that ALAS' requested stage is on the visible page.
++            # Skip the original tab switch only for that exact visible stage.
++            requested = self.config.Campaign_Name.lower()
++            if any(stage.stage_code.lower() == requested for stage in state.stages):
++                return
+         if chapter in ['part1', 'a', 'c', 't']:
+             ASIDE_SWITCH_20241219.set('part1', main=self)
+         elif chapter in ['part2', 'b', 'd']:
+@@ -404,6 +436,7 @@ class CampaignUI(MapOperation, CampaignEvent, CampaignOcr):
+             ScriptEnd: If failed to switch after retries
+         """
+         timeout = Timer(5, count=20).start()
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+         while 1:
+             if skip_first_screenshot:
+                 skip_first_screenshot = False
+@@ -412,6 +445,12 @@ class CampaignUI(MapOperation, CampaignEvent, CampaignOcr):
+ 
+             if timeout.reached():
+                 break
++            if (
++                semantic_adapter is not None
++                and self.handle_popup_confirm('CAMPAIGN_RECONNECT')
++            ):
++                timeout.reset()
++                continue
+             try:
+                 self.campaign_set_chapter(name, mode)
+                 self.ENTRANCE = self.campaign_get_entrance(name=name)
+diff --git a/module/campaign/gems_farming.py b/module/campaign/gems_farming.py
+index 99b5af04754a5afad2d84c392af24c5f3e5c50ce..c3ae68f14ac7ec2dda81e015ff9331850c9234d2 100644
+--- a/module/campaign/gems_farming.py
++++ b/module/campaign/gems_farming.py
+@@ -1,3 +1,5 @@
++from alas_headless import current_semantic_session, validate_alas_gems_farming_config
++
+ from datetime import datetime
+ 
+ from module.base.decorator import Config, cached_property
+@@ -208,6 +210,10 @@ class GemsFarming(CampaignRun, Dock):
+     @Config.when(Campaign_Mode='normal')
+     def ui_goto_fleet(self):
+         self.ui_ensure(page_fleet)
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            semantic_session.gems_farming_select_fleet_index(self.fleet_to_attack_index)
++            return
+         
+         # ui_ensure_index, set fleet
+         letter = FLEET_INDEX
+@@ -236,6 +242,10 @@ class GemsFarming(CampaignRun, Dock):
+ 
+     @Config.when(Campaign_Mode='hard')
+     def ui_goto_fleet(self):
++        semantic_session = current_semantic_session()
++        if semantic_session is not None \
++                and semantic_session.gems_farming_hard_fleet_preparation_visible(self.stage):
++            return
+         if self.appear(FLEET_PREPARATION, offset=(20, 50)):
+             return
+         self.campaign.ensure_campaign_ui(self.stage, 'hard')
+@@ -345,6 +355,16 @@ class GemsFarming(CampaignRun, Dock):
+         Returns:
+             list[Ship]: Common rarity CVs that meet the level, emotion and fleet requirements.
+         """
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            return list(semantic_session.gems_farming_candidates(
++                role='flagship',
++                selector=self.config.GemsFarming_CommonCV,
++                max_level=max_level,
++                min_emotion=min_emotion,
++                fleet_index=self.fleet_to_attack_index,
++            ))
++
+         self.dock_favourite_set(False, wait_loading=False)
+         self.dock_sort_method_dsc_set(False, wait_loading=False)
+         self.dock_filter_set(index='cv', rarity='common', extra='enhanceable', sort='total')
+@@ -370,43 +390,70 @@ class GemsFarming(CampaignRun, Dock):
+ 
+     @Config.when(Campaign_Mode='normal')
+     def flagship_change_execute(self):
+-        self.ui_enter_ship(FLEET_ENTER_FLAGSHIP, long_click=False)
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            semantic_session.gems_farming_open_slot('flagship')
++        else:
++            self.ui_enter_ship(FLEET_ENTER_FLAGSHIP, long_click=False)
+         candidate = self.get_common_rarity_cv(min_emotion=self.min_emotion)
+         if candidate:
+             ship = max(candidate, key=lambda s: (s.level, s.emotion))
+             self._new_fleet_emotion = min(ship.emotion, self._new_fleet_emotion) if self._new_fleet_emotion else ship.emotion
+-            self.dock_select_one(ship.button)
+-            self.dock_reset()
+-            self.dock_select_confirm(check_button=page_fleet.check_button)
++            if semantic_session is not None:
++                semantic_session.gems_farming_select_candidate(ship)
++                semantic_session.gems_farming_confirm_candidate_selection(ship, 'flagship')
++            else:
++                self.dock_select_one(ship.button)
++                self.dock_reset()
++                self.dock_select_confirm(check_button=page_fleet.check_button)
+             logger.info('Change flagship success')
+             return True
+ 
+         logger.info('Change flagship failed, no CV in common rarity.')
+         self._new_fleet_emotion = 0
+-        self.dock_reset()
+-        self.ui_leave_ship()
++        if semantic_session is not None:
++            semantic_session.gems_farming_cancel_candidate_selection()
++        else:
++            self.dock_reset()
++            self.ui_leave_ship()
+         return False
+ 
+     @Config.when(Campaign_Mode='hard')
+     def flagship_change_execute(self):
+-        unmount_button = globals()[f'FLEET_{self.fleet_to_attack}_BACKLINE_1']
+-        mount_button = globals()[f'FLEET_{self.fleet_to_attack}_BACKLINE_3']
+-
+-        if self.appear(unmount_button, offset=(20, 20)):
+-            logger.info('No flagship to unmount, skip unmounting.')
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            if semantic_session.gems_farming_hard_slot_occupied(
++                    self.stage, self.fleet_to_attack, 'flagship'):
++                semantic_session.gems_farming_hard_unmount(
++                    self.stage, self.fleet_to_attack, 'flagship')
++            else:
++                logger.info('No flagship to unmount, skip unmounting.')
++            semantic_session.gems_farming_hard_open_slot(
++                self.stage, self.fleet_to_attack, 'flagship')
+         else:
+-            self.ui_enter_ship(unmount_button, long_click=False)
+-            self.ui_click(DOCK_UNMOUNT, check_button=FLEET_PREPARATION, appear_button=DOCK_CHECK, 
+-                          additional=self.ensure_no_info_bar, confirm_wait=1, retry_wait=5)
++            unmount_button = globals()[f'FLEET_{self.fleet_to_attack}_BACKLINE_1']
++            mount_button = globals()[f'FLEET_{self.fleet_to_attack}_BACKLINE_3']
++
++            if self.appear(unmount_button, offset=(20, 20)):
++                logger.info('No flagship to unmount, skip unmounting.')
++            else:
++                self.ui_enter_ship(unmount_button, long_click=False)
++                self.ui_click(DOCK_UNMOUNT, check_button=FLEET_PREPARATION, appear_button=DOCK_CHECK,
++                              additional=self.ensure_no_info_bar, confirm_wait=1, retry_wait=5)
+ 
+-        self.ui_enter_ship(mount_button, long_click=False)
++            self.ui_enter_ship(mount_button, long_click=False)
+         candidate = self.get_common_rarity_cv(max_level=31, min_emotion=self.min_emotion)
+         if candidate:
+             ship = max(candidate, key=lambda s: (s.level, s.emotion))
+             self._new_fleet_emotion = min(ship.emotion, self._new_fleet_emotion) if self._new_fleet_emotion else ship.emotion
+-            self.dock_select_one(ship.button)
+-            self.dock_reset()
+-            self.dock_select_confirm(check_button=FLEET_PREPARATION)
++            if semantic_session is not None:
++                semantic_session.gems_farming_select_candidate(ship)
++                semantic_session.gems_farming_confirm_candidate_selection(
++                    ship, 'flagship')
++            else:
++                self.dock_select_one(ship.button)
++                self.dock_reset()
++                self.dock_select_confirm(check_button=FLEET_PREPARATION)
+             logger.info('Change flagship success')
+             return True
+ 
+@@ -415,15 +462,23 @@ class GemsFarming(CampaignRun, Dock):
+         if candidate:
+             ship = min(candidate, key=lambda s: (s.level, -s.emotion))
+             self._new_fleet_emotion = min(ship.emotion, self._new_fleet_emotion) if self._new_fleet_emotion else ship.emotion
+-            self.dock_select_one(ship.button)
+-            self.dock_reset()
+-            self.dock_select_confirm(check_button=FLEET_PREPARATION)
++            if semantic_session is not None:
++                semantic_session.gems_farming_select_candidate(ship)
++                semantic_session.gems_farming_confirm_candidate_selection(
++                    ship, 'flagship')
++            else:
++                self.dock_select_one(ship.button)
++                self.dock_reset()
++                self.dock_select_confirm(check_button=FLEET_PREPARATION)
+             return False
+ 
+         logger.info('Change flagship failed, no CV was found.')
+         self._new_fleet_emotion = 0
+-        self.dock_reset()
+-        self.ui_leave_ship()
++        if semantic_session is not None:
++            semantic_session.gems_farming_cancel_candidate_selection()
++        else:
++            self.dock_reset()
++            self.ui_leave_ship()
+         return False
+ 
+     def flagship_change(self):
+@@ -437,8 +492,12 @@ class GemsFarming(CampaignRun, Dock):
+         logger.attr('ChangeFlagship', self.config.GemsFarming_ChangeFlagship)
+         self.ui_goto_fleet()
+         button = self.fleet_backline_1_button
++        semantic_session = current_semantic_session()
+ 
+-        if self.change_flagship_equip and not self.appear(button, offset=(20, 20)):
++        if self.change_flagship_equip and semantic_session is not None:
++            logger.hr('Unmount flagship equipments', level=2)
++            semantic_session.gems_farming_equipment_take_off('flagship')
++        elif self.change_flagship_equip and not self.appear(button, offset=(20, 20)):
+             logger.hr('Unmount flagship equipments', level=2)
+             self.ui_enter_ship(button, long_click=True)
+             self.ship_equipment_take_off()
+@@ -447,7 +506,10 @@ class GemsFarming(CampaignRun, Dock):
+         logger.hr('Change flagship', level=2)
+         success = self.flagship_change_execute()
+ 
+-        if self.change_flagship_equip and not self.appear(button, offset=(20, 20)):
++        if self.change_flagship_equip and semantic_session is not None:
++            logger.hr('Mount flagship equipments', level=2)
++            semantic_session.gems_farming_equipment_take_on('flagship')
++        elif self.change_flagship_equip and not self.appear(button, offset=(20, 20)):
+             logger.hr('Mount flagship equipments', level=2)
+             self.ui_enter_ship(button, long_click=True)
+             self.ship_equipment_take_on()
+@@ -498,6 +560,16 @@ class GemsFarming(CampaignRun, Dock):
+         Returns:
+             list[Ship]: Common rarity DDs that meet the emotion and fleet requirements.
+         """
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            return list(semantic_session.gems_farming_candidates(
++                role='vanguard',
++                selector=self.config.GemsFarming_CommonDD,
++                max_level=self.max_level,
++                min_emotion=min_emotion,
++                fleet_index=self.fleet_to_attack_index,
++            ))
++
+         faction = self.get_dd_faction()
+         self.dock_favourite_set(self.config.GemsFarming_CommonDD == 'favourite', wait_loading=False)
+         self.dock_sort_method_dsc_set(True, wait_loading=False)
+@@ -519,43 +591,70 @@ class GemsFarming(CampaignRun, Dock):
+ 
+     @Config.when(Campaign_Mode='normal')
+     def vanguard_change_execute(self):
+-        self.ui_enter_ship(FLEET_ENTER, long_click=False)
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            semantic_session.gems_farming_open_slot('vanguard')
++        else:
++            self.ui_enter_ship(FLEET_ENTER, long_click=False)
+         candidate = self.get_common_rarity_dd(min_emotion=self.min_emotion)
+         if candidate:
+             ship = max(candidate, key=lambda s: s.emotion)
+             self._new_fleet_emotion = min(ship.emotion, self._new_fleet_emotion) if self._new_fleet_emotion else ship.emotion
+-            self.dock_select_one(ship.button)
+-            self.dock_reset()
+-            self.dock_select_confirm(check_button=page_fleet.check_button)
++            if semantic_session is not None:
++                semantic_session.gems_farming_select_candidate(ship)
++                semantic_session.gems_farming_confirm_candidate_selection(ship, 'vanguard')
++            else:
++                self.dock_select_one(ship.button)
++                self.dock_reset()
++                self.dock_select_confirm(check_button=page_fleet.check_button)
+             logger.info('Change vanguard success')
+             return True
+ 
+         logger.info('Change vanguard failed, no DD in common rarity.')
+         self._new_fleet_emotion = 0
+-        self.dock_reset()
+-        self.ui_leave_ship()
++        if semantic_session is not None:
++            semantic_session.gems_farming_cancel_candidate_selection()
++        else:
++            self.dock_reset()
++            self.ui_leave_ship()
+         return False
+ 
+     @Config.when(Campaign_Mode='hard')
+     def vanguard_change_execute(self):
+-        unmount_button = globals()[f'FLEET_{self.fleet_to_attack}_VANGUARD_1']
+-        mount_button = globals()[f'FLEET_{self.fleet_to_attack}_VANGUARD_3']
+-
+-        if self.appear(unmount_button, offset=(20, 20)):
+-            logger.info('No vanguard to unmount, skip unmounting.')
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            if semantic_session.gems_farming_hard_slot_occupied(
++                    self.stage, self.fleet_to_attack, 'vanguard'):
++                semantic_session.gems_farming_hard_unmount(
++                    self.stage, self.fleet_to_attack, 'vanguard')
++            else:
++                logger.info('No vanguard to unmount, skip unmounting.')
++            semantic_session.gems_farming_hard_open_slot(
++                self.stage, self.fleet_to_attack, 'vanguard')
+         else:
+-            self.ui_enter_ship(unmount_button, long_click=False)
+-            self.ui_click(DOCK_UNMOUNT, check_button=FLEET_PREPARATION, appear_button=DOCK_CHECK, 
+-                          additional=self.ensure_no_info_bar, confirm_wait=1, retry_wait=5)
++            unmount_button = globals()[f'FLEET_{self.fleet_to_attack}_VANGUARD_1']
++            mount_button = globals()[f'FLEET_{self.fleet_to_attack}_VANGUARD_3']
++
++            if self.appear(unmount_button, offset=(20, 20)):
++                logger.info('No vanguard to unmount, skip unmounting.')
++            else:
++                self.ui_enter_ship(unmount_button, long_click=False)
++                self.ui_click(DOCK_UNMOUNT, check_button=FLEET_PREPARATION, appear_button=DOCK_CHECK,
++                              additional=self.ensure_no_info_bar, confirm_wait=1, retry_wait=5)
+ 
+-        self.ui_enter_ship(mount_button, long_click=False)
++            self.ui_enter_ship(mount_button, long_click=False)
+         candidate = self.get_common_rarity_dd(min_emotion=self.min_emotion)
+         if candidate:
+             ship = max(candidate, key=lambda s: s.emotion)
+             self._new_fleet_emotion = min(ship.emotion, self._new_fleet_emotion) if self._new_fleet_emotion else ship.emotion
+-            self.dock_select_one(ship.button)
+-            self.dock_reset()
+-            self.dock_select_confirm(check_button=FLEET_PREPARATION)
++            if semantic_session is not None:
++                semantic_session.gems_farming_select_candidate(ship)
++                semantic_session.gems_farming_confirm_candidate_selection(
++                    ship, 'vanguard')
++            else:
++                self.dock_select_one(ship.button)
++                self.dock_reset()
++                self.dock_select_confirm(check_button=FLEET_PREPARATION)
+             logger.info('Change vanguard success')
+             return True
+ 
+@@ -564,15 +663,23 @@ class GemsFarming(CampaignRun, Dock):
+         if candidate:
+             ship = max(candidate, key=lambda s: s.emotion)
+             self._new_fleet_emotion = min(ship.emotion, self._new_fleet_emotion) if self._new_fleet_emotion else ship.emotion
+-            self.dock_select_one(ship.button)
+-            self.dock_reset()
+-            self.dock_select_confirm(check_button=FLEET_PREPARATION)
++            if semantic_session is not None:
++                semantic_session.gems_farming_select_candidate(ship)
++                semantic_session.gems_farming_confirm_candidate_selection(
++                    ship, 'vanguard')
++            else:
++                self.dock_select_one(ship.button)
++                self.dock_reset()
++                self.dock_select_confirm(check_button=FLEET_PREPARATION)
+             return False
+ 
+         logger.info('Change vanguard failed, no DD was found.')
+         self._new_fleet_emotion = 0
+-        self.dock_reset()
+-        self.ui_leave_ship()
++        if semantic_session is not None:
++            semantic_session.gems_farming_cancel_candidate_selection()
++        else:
++            self.dock_reset()
++            self.ui_leave_ship()
+         return False
+ 
+     def vanguard_change(self):
+@@ -586,8 +693,12 @@ class GemsFarming(CampaignRun, Dock):
+         logger.attr('ChangeVanguard', self.config.GemsFarming_ChangeVanguard)
+         self.ui_goto_fleet()
+         button = self.fleet_vanguard_1_button
++        semantic_session = current_semantic_session()
+ 
+-        if self.change_vanguard_equip and not self.appear(button, offset=(20, 20)):
++        if self.change_vanguard_equip and semantic_session is not None:
++            logger.hr('Unmount vanguard equipments', level=2)
++            semantic_session.gems_farming_equipment_take_off('vanguard')
++        elif self.change_vanguard_equip and not self.appear(button, offset=(20, 20)):
+             logger.hr('Unmount vanguard equipments', level=2)
+             self.ui_enter_ship(button, long_click=True)
+             self.ship_equipment_take_off()
+@@ -596,7 +707,10 @@ class GemsFarming(CampaignRun, Dock):
+         logger.hr('Change vanguard', level=2)
+         success = self.vanguard_change_execute()
+ 
+-        if self.change_vanguard_equip and not self.appear(button, offset=(20, 20)):
++        if self.change_vanguard_equip and semantic_session is not None:
++            logger.hr('Mount vanguard equipments', level=2)
++            semantic_session.gems_farming_equipment_take_on('vanguard')
++        elif self.change_vanguard_equip and not self.appear(button, offset=(20, 20)):
+             logger.hr('Mount vanguard equipments', level=2)
+             self.ui_enter_ship(button, long_click=True)
+             self.ship_equipment_take_on()
+@@ -612,11 +726,22 @@ class GemsFarming(CampaignRun, Dock):
+             bool: True if any slot has been filled.
+         """
+         prepared = False
+-        if self.appear(self.fleet_backline_1_button, offset=(20, 20)):
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            flagship_empty = not semantic_session.gems_farming_hard_slot_occupied(
++                self.stage, self.fleet_to_attack, 'flagship')
++            vanguard_empty = not semantic_session.gems_farming_hard_slot_occupied(
++                self.stage, self.fleet_to_attack, 'vanguard')
++        else:
++            flagship_empty = self.appear(
++                self.fleet_backline_1_button, offset=(20, 20))
++            vanguard_empty = self.appear(
++                self.fleet_vanguard_1_button, offset=(20, 20))
++        if flagship_empty:
+             logger.info('Backline is empty, change flagship')
+             self.flagship_change()
+             prepared = True
+-        if self.appear(self.fleet_vanguard_1_button, offset=(20, 20)):
++        if vanguard_empty:
+             logger.info('Vanguard is empty, change vanguard')
+             self.vanguard_change()
+             prepared = True
+@@ -647,6 +772,23 @@ class GemsFarming(CampaignRun, Dock):
+             mode (str): `normal` or `hard`
+             total (int):
+         """
++        validate_alas_gems_farming_config(
++            change_flagship=self.config.GemsFarming_ChangeFlagship,
++            common_cv=self.config.GemsFarming_CommonCV,
++            change_vanguard=self.config.GemsFarming_ChangeVanguard,
++            common_dd=self.config.GemsFarming_CommonDD,
++            commission_limit=self.config.GemsFarming_CommissionLimit,
++            export_to_config=self.config.EquipmentCode_ExportToConfig,
++        )
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            semantic_session.gems_farming_admit_live_mode(
++                stage_code=name,
++                campaign_mode=mode,
++                change_flagship=self.config.GemsFarming_ChangeFlagship,
++                change_vanguard=self.config.GemsFarming_ChangeVanguard,
++                attacking_fleet=self.fleet_to_attack,
++            )
+         self.config.override(STOP_IF_REACH_LV32=True)
+ 
+         while 1:
+@@ -654,7 +796,7 @@ class GemsFarming(CampaignRun, Dock):
+             is_limit = self.config.StopCondition_RunCount
+ 
+             try:
+-                super().run(name=name, folder=folder, total=total)
++                super().run(name=name, folder=folder, mode=mode, total=total)
+             except CampaignEnd as e:
+                 if "Emotion" in e.args[0]:
+                     self._trigger_emotion = True
+diff --git a/module/campaign/run.py b/module/campaign/run.py
+index cc9a3bcb3313bba2742c57f7ecbddf5ec1a2fafd..da349b87271c7f995b13ac6c2bb76ea795f46d94 100644
+--- a/module/campaign/run.py
++++ b/module/campaign/run.py
+@@ -8,7 +8,7 @@ from module.campaign.campaign_event import CampaignEvent
+ from module.campaign.campaign_ui import MODE_SWITCH_1
+ from module.config.config import AzurLaneConfig
+ from module.exception import CampaignEnd, RequestHumanTakeover, ScriptEnd
+-from module.handler.fast_forward import map_files, to_map_file_name
++from module.handler.fast_forward import map_files, to_map_file_name, to_map_input_name
+ from module.logger import logger
+ from module.notify import handle_notify
+ from module.ui.page import page_campaign
+@@ -39,7 +39,16 @@ class CampaignRun(CampaignEvent):
+ 
+         try:
+             module = importlib.import_module('.' + name, f'campaign.{folder}')
+-        except ModuleNotFoundError:
++        except ModuleNotFoundError as exc:
++            if (getattr(getattr(self, 'device', None), 'semantic_adapter', None) is not None
++                    and exc.name in (f'campaign.{folder}', f'campaign.{folder}.{name}')):
++                # The requested map is unavailable before any navigation or
++                # input. Defer only this native task; dependency/import bugs
++                # and the original rendered-mode recovery remain unchanged.
++                from alas_headless import AlasSemanticUnmapped
++                raise AlasSemanticUnmapped(
++                    f'Campaign map unavailable: campaign.{folder}.{name}; '
++                    'install compatible ALAS map data or select an existing map') from exc
+             logger.warning(f'Map file not found: campaign.{folder}.{name}')
+             if not os.path.exists(f'./campaign/{folder}'):
+                 logger.warning(f'Folder not exists: ./campaign/{folder}')
+@@ -231,7 +240,22 @@ class CampaignRun(CampaignEvent):
+             'd2': 'ht5',
+             'd3': 'ht6',
+         }
+-        if folder in [
++        if (getattr(self.device, 'semantic_adapter', None) is not None
++                and name in convert
++                and not os.path.isfile(f'./campaign/{folder}/{name}.py')
++                and os.path.isfile(f'./campaign/{folder}/{convert[name]}.py')):
++            # Reuse ALAS' known alias pairs for an installed newer event map.
++            # An existing original spelling takes priority over this fallback;
++            # absent T/HT maps do not acquire fabricated stage support.
++            name = convert[name]
++        if (getattr(self.device, 'semantic_adapter', None) is not None
++                and name in convert.values()
++                and os.path.isfile(f'./campaign/{folder}/{name}.py')):
++            # A supplied newer map can use T/HT before this baseline knows
++            # its event date. Preserve the explicit installed stage; the
++            # native loader and typed stage identity still validate entry.
++            pass
++        elif folder in [
+             'event_20200917_cn',
+             'event_20221124_cn',
+             'event_20230525_cn',
+@@ -358,7 +382,100 @@ class CampaignRun(CampaignEvent):
+             self.config.task_call('Commission', force_call=True)
+             self.config.task_stop('Commission notice found')
+ 
++    def _validate_main_campaign_route_config(self, name, folder, mode):
++        from alas_headless import validate_alas_main_campaign_route_config
++
++        return validate_alas_main_campaign_route_config(
++            task=self.config.Scheduler_Command,
++            stage=name,
++            event=folder,
++            mode=mode,
++        )
++
++    def _validate_campaign_switch_config(self):
++        from alas_headless import validate_alas_campaign_switch_config
++
++        return validate_alas_campaign_switch_config(
++            use_fleet_lock=self.config.Campaign_UseFleetLock,
++            use_auto_search=self.config.Campaign_UseAutoSearch,
++            use_2x_book=self.config.Campaign_Use2xBook,
++            ambush_evade=self.config.Campaign_AmbushEvade,
++        )
++
++    def _validate_main_stop_condition_config(self):
++        from alas_headless import validate_alas_main_stop_condition_config
++
++        return validate_alas_main_stop_condition_config(
++            task=self.config.Scheduler_Command,
++            oil_limit=self.config.StopCondition_OilLimit,
++            run_count=self.config.StopCondition_RunCount,
++            map_achievement=self.config.StopCondition_MapAchievement,
++            stage_increase=self.config.StopCondition_StageIncrease,
++            get_new_ship=self.config.StopCondition_GetNewShip,
++            reach_level=self.config.StopCondition_ReachLevel,
++        )
++
++    def _validate_event_shared_entry_config(self, name, folder, mode):
++        from alas_headless import validate_alas_event_shared_entry_config
++
++        return validate_alas_event_shared_entry_config(
++            task=self.config.Scheduler_Command,
++            stage=name,
++            event=folder,
++            mode=mode,
++        )
++
+     def run(self, name, folder='campaign_main', mode='normal', total=0):
++        folder = self._get_run_folder(name, folder)
++        return self.run_stage(name, folder, mode=mode, total=total)
++
++    def run_stage(self, name, folder, mode='normal', total=0):
++        # Both direct sorties and ALAS' daily/SP/capsule routes enter here.
++        self._validate_main_campaign_route_config(name, folder, mode)
++        self._validate_main_stop_condition_config()
++        self._validate_event_shared_entry_config(name, folder, mode)
++        self._validate_campaign_switch_config()
++
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is None:
++            return self._run(name, folder=folder, mode=mode, total=total)
++        semantic_adapter.validate_campaign_fleet_config(
++            fleet1=self.config.Fleet_Fleet1,
++            fleet1_formation=self.config.Fleet_Fleet1Formation,
++            fleet1_mode=self.config.Fleet_Fleet1Mode,
++            fleet1_step=self.config.Fleet_Fleet1Step,
++            fleet2=self.config.Fleet_Fleet2,
++            fleet2_formation=self.config.Fleet_Fleet2Formation,
++            fleet2_mode=self.config.Fleet_Fleet2Mode,
++            fleet2_step=self.config.Fleet_Fleet2Step,
++            fleet_order=self.config.Fleet_FleetOrder,
++        )
++        semantic_adapter.validate_campaign_hp_control_config(
++            use_hp_balance=self.config.HpControl_UseHpBalance,
++            use_emergency_repair=self.config.HpControl_UseEmergencyRepair,
++            use_low_hp_retreat=self.config.HpControl_UseLowHpRetreat,
++            hp_balance_threshold=self.config.HpControl_HpBalanceThreshold,
++            hp_balance_weight=self.config.HpControl_HpBalanceWeight,
++            repair_use_single_threshold=self.config.HpControl_RepairUseSingleThreshold,
++            repair_use_multi_threshold=self.config.HpControl_RepairUseMultiThreshold,
++            low_hp_retreat_threshold=self.config.HpControl_LowHpRetreatThreshold,
++        )
++        semantic_adapter.validate_campaign_enemy_priority_config(
++            enemy_scale_balance_weight=self.config.EnemyPriority_EnemyScaleBalanceWeight,
++        )
++        semantic_adapter.validate_campaign_submarine_config(
++            fleet=self.config.Submarine_Fleet,
++            mode=self.config.Submarine_Mode,
++            auto_search_mode=self.config.Submarine_AutoSearchMode,
++            distance_to_boss=self.config.Submarine_DistanceToBoss,
++        )
++        semantic_adapter.begin_campaign_pre_sortie(to_map_input_name(name), mode=mode)
++        try:
++            return self._run(name, folder=folder, mode=mode, total=total)
++        finally:
++            semantic_adapter.end_campaign_pre_sortie()
++
++    def _run(self, name, folder='campaign_main', mode='normal', total=0):
+         """
+         Args:
+             name (str): Name of .py file.
+@@ -366,11 +483,7 @@ class CampaignRun(CampaignEvent):
+             mode (str): `normal` or `hard`
+             total (int):
+         """
+-        folder = self._get_run_folder(name, folder)
+-        return self.run_stage(name, folder, mode=mode, total=total)
+-
+-    def run_stage(self, name, folder, mode='normal', total=0):
+-        """Run a stage in a known campaign folder."""
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+         name, folder = self.handle_stage_name(name, folder, mode=mode)
+         self.config.override(Campaign_Name=name, Campaign_Event=folder)
+         self.load_campaign(name, folder=folder)
+@@ -397,13 +510,53 @@ class CampaignRun(CampaignEvent):
+             if not self.device.has_cached_image:
+                 self.device.screenshot()
+             self.campaign.device.image = self.device.image
++            semantic_map_resume = False
++            if (
++                semantic_adapter is not None
++                and self.handle_popup_confirm('CAMPAIGN_RECONNECT')
++            ):
++                logger.warning(
++                    'Recovered NetworkDown before campaign startup surface check')
++                self.device.screenshot()
++                self.campaign.device.image = self.device.image
++            if semantic_adapter is not None and (
++                semantic_adapter.campaign_dock_full_visible()
++                or semantic_adapter.campaign_retirement_visible()
++            ):
++                for _ in self.campaign.loop(timeout=30):
++                    # Startup still needs the paused map to bind its native context.
++                    if self.campaign._semantic_campaign_retirement_recovery(resume_auto_search=False):
++                        break
++                else:
++                    raise ScriptEnd('Inherited dock-full recovery did not complete')
++                self.device.screenshot()
++                self.campaign.device.image = self.device.image
++            if semantic_adapter is not None and semantic_adapter.campaign_precombat_visible():
++                semantic_adapter.click_campaign_precombat_back()
++                for _ in self.campaign.loop(timeout=30):
++                    self.device.screenshot()
++                    self.campaign.device.image = self.device.image
++                    if self.campaign.is_in_map():
++                        break
++                else:
++                    raise ScriptEnd('Inherited precombat recovery did not reach map')
++                logger.info('Recovered inherited precombat to campaign map')
++
++            if semantic_adapter is not None:
++                self.campaign.semantic_resume_fleet_index = None
+             if self.campaign.is_in_map():
+-                logger.info('Already in map, retreating.')
+-                try:
+-                    self.campaign.withdraw()
+-                except CampaignEnd:
+-                    pass
+-                self.campaign.ensure_campaign_ui(name=self.stage, mode=mode)
++                if semantic_adapter is not None:
++                    semantic_map_resume = True
++                    resume_state = self.campaign.semantic_campaign_map_state()
++                    self.campaign.semantic_resume_fleet_index = resume_state.displayed_fleet_index
++                    logger.info('Already in semantic campaign map, resuming ALAS.')
++                if not semantic_map_resume:
++                    logger.info('Already in map, retreating.')
++                    try:
++                        self.campaign.withdraw()
++                    except CampaignEnd:
++                        pass
++                    self.campaign.ensure_campaign_ui(name=self.stage, mode=mode)
+             elif self.campaign.is_in_auto_search_menu():
+                 if self.can_use_auto_search_continue():
+                     logger.info('In auto search menu, skip ensure_campaign_ui.')
+@@ -417,10 +570,20 @@ class CampaignRun(CampaignEvent):
+             self.disable_raid_on_event()
+             self.handle_commission_notice()
+ 
++            if (semantic_adapter is not None
++                    and self.config.Campaign_Name.lower() == 'sp'
++                    and semantic_adapter.campaign_remaining_attempts() == 0):
++                logger.info('SP attempts are exhausted, delay task to next day')
++                self.config.task_delay(server_update=True)
++                break
++
+             # if in hard mode, check remain times
+             if self.ui_page_appear(page_campaign) and MODE_SWITCH_1.get(main=self) == 'normal':
+-                from module.hard.hard import OCR_HARD_REMAIN
+-                remain = OCR_HARD_REMAIN.ocr(self.device.image)
++                if semantic_adapter is not None:
++                    remain = semantic_adapter.campaign_hard_remain()
++                else:
++                    from module.hard.hard import OCR_HARD_REMAIN
++                    remain = OCR_HARD_REMAIN.ocr(self.device.image)
+                 if not remain:
+                     logger.info('Remaining number of times of hard mode campaign_main is 0, delay task to next day')
+                     self.config.task_delay(server_update=True)
+@@ -434,6 +597,17 @@ class CampaignRun(CampaignEvent):
+             self.device.stuck_record_clear()
+             self.device.click_record_clear()
+             try:
++                if semantic_adapter is not None:
++                    semantic_adapter.prepare_campaign_run()
++                    self.campaign.map_fleet_checked = False
++                if (
++                    semantic_adapter is not None
++                    and not semantic_adapter.campaign_stage_entry_allowed()
++                    and not semantic_map_resume
++                ):
++                    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                    raise AlasSemanticActionDeferred(
++                        'campaign.stage_entry: task action grant is exhausted')
+                 self.campaign.run()
+             except ScriptEnd as e:
+                 logger.hr('Script end')
+diff --git a/module/hard/hard.py b/module/hard/hard.py
+index 672fa7f5a691f877014c48036ca558655484cb2a..670b4fe5d09a8c1f0df403265265fd1d4c3b667f 100644
+--- a/module/hard/hard.py
++++ b/module/hard/hard.py
+@@ -1,4 +1,7 @@
+ import importlib
++import os
++
++from alas_headless import validate_alas_hard_config
+ 
+ from campaign.campaign_hard.campaign_hard import Campaign
+ from module.campaign.run import CampaignRun
+@@ -16,12 +19,33 @@ class CampaignHard(CampaignRun):
+ 
+     def run(self):
+         logger.hr('Campaign hard', level=1)
+-        name = to_map_file_name(self.config.Hard_HardStage)
++        hard_config = validate_alas_hard_config(
++            hard_stage=self.config.Hard_HardStage,
++            hard_fleet=self.config.Hard_HardFleet,
++        )
++        name = to_map_file_name(hard_config.hard_stage)
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.begin_campaign_pre_sortie(
++                hard_config.hard_stage, mode='hard')
++        try:
++            return self._run_hard(
++                name,
++                hard_stage=hard_config.hard_stage,
++                hard_fleet=hard_config.hard_fleet,
++            )
++        finally:
++            if semantic_adapter is not None:
++                semantic_adapter.end_campaign_pre_sortie()
++
++    def _run_hard(self, name, *, hard_stage, hard_fleet):
++        semantic_manual_clear = (
++            os.environ.get('ALAS_SEMANTIC_HARD_MANUAL_CLEAR') == '1')
+         self.config.override(
+             Campaign_Mode='hard',
+             Campaign_UseFleetLock=True,
+-            Campaign_UseAutoSearch=True,
+-            Fleet_FleetOrder='fleet1_all_fleet2_standby' if self.config.Hard_HardFleet == 1 else 'fleet1_standby_fleet2_all',
++            Campaign_UseAutoSearch=not semantic_manual_clear,
++            Fleet_FleetOrder='fleet1_all_fleet2_standby' if hard_fleet == 1 else 'fleet1_standby_fleet2_all',
+             Emotion_Mode='nothing',  # Dont calculate and dont ignore
+         )
+         # Equipment take on
+@@ -31,21 +55,80 @@ class CampaignHard(CampaignRun):
+         self.load_campaign(name='campaign_hard', folder='campaign_hard')  # Load campaign file
+         module = importlib.import_module('.' + name, 'campaign.campaign_main')  # Load map from normal mode.
+         self.campaign.MAP = module.MAP
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+ 
+         # UI ensure
+-        self.device.screenshot()
+-        self.campaign.device.image = self.device.image
+-        self.campaign.ensure_campaign_ui(
+-            name=self.config.Hard_HardStage,
+-            mode='hard'
+-        )
++        semantic_resume = False
++        if semantic_adapter is not None:
++            semantic_resume = self.campaign.is_in_map()
++        if semantic_resume or semantic_manual_clear:
++            if hard_stage != '11-4' or hard_fleet != 1:
++                raise RuntimeError(
++                    'Semantic hard-map resume is qualified only for 11-4 fleet 1')
++            logger.info('Use exact semantic hard 11-4 manual-clear mode')
++            if semantic_resume:
++                semantic_adapter.handle_campaign_ambush(
++                    evade=bool(self.config.Campaign_AmbushEvade))
++            # The first-clear recovery uses the two already-deployed fleets in
++            # their conventional roles: fleet 1 clears mobs and fleet 2, with
++            # its untouched ammunition, owns the boss.  This also matches the
++            # user's accepted "one mob fleet, one boss fleet" contract.
++            self.config.override(
++                Fleet_FleetOrder='fleet1_mob_fleet2_boss',
++                Fleet_Fleet1=1,
++                Fleet_Fleet2=2,
++            )
++            self.config.FLEET_BOSS = 2
++            self.campaign.config.override(
++                Fleet_FleetOrder='fleet1_mob_fleet2_boss',
++                Fleet_Fleet1=1,
++                Fleet_Fleet2=2,
++            )
++            self.campaign.config.FLEET_BOSS = 2
++            if semantic_resume:
++                resume_state = self.campaign.semantic_campaign_map_state()
++                self.campaign.semantic_resume_fleet_index = (
++                    resume_state.displayed_fleet_index)
++            self.campaign.map_is_auto_search = False
++            self.campaign.map_is_clear_mode = False
++            # CampaignHard assumes a previously cleared stage and therefore
++            # treats every combat as the boss returning to stage selection.
++            # This bounded first-clear recovery instead keeps mob victories
++            # on the map; only an ALAS-selected boss may end the campaign.
++            self.campaign._expected_end = lambda expected: (
++                'in_stage' if 'boss' in expected else 'with_searching')
++            # CampaignHard normally relies on official auto-search and does
++            # not inherit the normal-map battle_6 implementation.  The
++            # semantic first-clear path is manual, so install only this
++            # stage's exact boss branch on the process-local hard campaign
++            # class.  Class binding is required so decision-preview copies
++            # execute against their sandbox rather than the live instance.
++            setattr(type(self.campaign), 'battle_6', module.Campaign.battle_6)
++        if not semantic_resume:
++            self.device.screenshot()
++            self.campaign.device.image = self.device.image
++            self.campaign.ensure_campaign_ui(
++                name=hard_stage,
++                mode='hard'
++            )
+ 
+         # Run
+-        remain = OCR_HARD_REMAIN.ocr(self.device.image)
++        if semantic_resume or semantic_manual_clear:
++            remain = 1
++        elif semantic_adapter is not None:
++            remain = semantic_adapter.campaign_hard_remain()
++        else:
++            remain = OCR_HARD_REMAIN.ocr(self.device.image)
+         logger.attr('Remain', remain)
+         for n in range(remain):
++            if n and semantic_adapter is not None:
++                semantic_adapter.prepare_campaign_run()
++                self.campaign.map_fleet_checked = False
+             self.campaign.run()
+ 
++        if semantic_resume or semantic_manual_clear:
++            return True
++
+         self.campaign.ensure_auto_search_exit()
+         # self.campaign.equipment_take_off_when_finished()
+ 

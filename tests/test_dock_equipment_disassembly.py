@@ -59,14 +59,29 @@ def award(backend, generation=32):
 
 @pytest.mark.parametrize('owner',['enhancement','retirement'])
 @pytest.mark.parametrize('selected',[True,False])
-def test_disassembly_has_owned_confirmations_reward_and_native_return(owner,selected):
+@pytest.mark.parametrize('english', [False, True])
+def test_disassembly_has_owned_confirmations_reward_and_native_return(owner, selected, english, monkeypatch):
+    from alas_headless.oracle import en_inventory
+
+    def localize():
+        if english:
+            for item in backend.ui['texts']:
+                item['text'] = en_inventory.RETIRE.get(item['text'], item['text'])
+                if item['path'].endswith('/add_ship_panel/title/Image'):
+                    item['text'] = 'Add Materials'
+                if item['path'].endswith('/got/title'):
+                    item['text'] = 'Materials'
+
+    monkeypatch.setattr(en_inventory, 'english', lambda ui: english)
     backend=FakeBackend([]); equipment(backend,selected=selected)
+    localize()
     phases=[lambda: confirmation(backend),lambda: award(backend),
             lambda: set_enhancement_page(backend,33,enhanced=True)]
     if not selected: phases.insert(0,lambda: equipment(backend,generation=31))
     # Advance every transition's generation even when select-all was needed.
     def advance():
         phases.pop(0)()
+        localize()
         generation=30+len(backend.taps)*2
         for record in (backend.snapshot,backend.buttons,backend.ui):record['generation']=generation
     backend.on_tap=advance

@@ -290,7 +290,7 @@ def verify_scheduler_contract(alas_root: Path) -> Mapping[str, object]:
         }
         panels.append(panel)
     snapshots = validate_alas_scheduler_config(runtime_data)
-    if len(panels) != 50 or len(classes) != 15 or len(snapshots) != 50:
+    if len(panels) != 58 or len(classes) != 16 or len(snapshots) != 58:
         raise AssertionError("pinned ALAS Scheduler equivalence surface changed")
 
     cases: list[str] = []

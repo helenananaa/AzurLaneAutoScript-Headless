@@ -166,20 +166,20 @@ def _run_case(
     host.handle_stage_name = lambda name, folder: (str(name).lower(), "normal")
     runs: list[str] = []
 
-    old_listdir = module.os.listdir
+    original_map_files = module.map_files
     old_last_update = module.get_server_last_update
-    old_run = base.EventBase.run
+    old_run = base.EventBase.run_stage
 
-    def run_stage(self: object, *, name: str, folder: str, total: int) -> None:
+    def run_stage(self: object, name: str, *, folder: str, total: int) -> None:
         runs.append(name)
         if run_outcome == "task_end":
             raise module.TaskEnd
         if run_outcome == "campaign_name_error":
             raise module.ScriptEnd("Campaign name error")
 
-    module.os.listdir = lambda path: list(files)
+    module.map_files = lambda folder: [Path(path).stem for path in files]
     module.get_server_last_update = lambda server_update: last_update
-    base.EventBase.run = run_stage
+    base.EventBase.run_stage = run_stage
     outcome = "returned"
     try:
         campaign_type.run(host)
@@ -188,9 +188,9 @@ def _run_case(
     except module.RequestHumanTakeover:
         outcome = "human_takeover"
     finally:
-        module.os.listdir = old_listdir
+        module.map_files = original_map_files
         module.get_server_last_update = old_last_update
-        base.EventBase.run = old_run
+        base.EventBase.run_stage = old_run
     return {
         "outcome": outcome,
         "runs": runs,

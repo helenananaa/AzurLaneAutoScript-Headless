@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_emulator_info_config_contract import (
     validate_alas_emulator_info_config,
 )
@@ -10,7 +12,7 @@ from scripts.python.verify_alas_emulator_info_config import verify_clean_upstrea
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasEmulatorInfoConfigTests(unittest.TestCase):
@@ -48,7 +50,7 @@ class AlasEmulatorInfoConfigTests(unittest.TestCase):
 
     def test_patch_gates_emulator_info_property(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0001-core-ports.patch"
+            "integration/alas/series/runtime/device.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(patch.count("validate_alas_emulator_info_config("), 1)
 

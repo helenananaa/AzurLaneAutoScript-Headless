@@ -53,7 +53,7 @@ def test_original_loop_recovers_only_classified_feed_refusal_with_fresh_statisti
     run=original_feed_enter()
     if case=='statistics':
         run(host)
-        host.ui_additional.assert_called_once_with(get_ship=False)
+        host.ui_additional.assert_called_once_with()
         assert state['inputs']==['DORM_FEED_ENTER'] and state['panel']
     else:
         with pytest.raises(SemanticGateClosed):run(host)

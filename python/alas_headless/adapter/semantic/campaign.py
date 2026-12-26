@@ -1027,7 +1027,7 @@ class CampaignAdapterPorts(CampaignHealthAdapterPorts):
         self._require_action_grant('campaign.sortie')
         context.oil_before_sortie = oil
         context.use_2x_book = use_2x_book
-        context.sortie_budget_before = self._action_ledger.remaining('campaign.sortie')
+        context.sortie_budget_before = self._action_ledger.checkpoint('campaign.sortie')
         context.continuation_authorized = True
         return True
 
@@ -1036,7 +1036,7 @@ class CampaignAdapterPorts(CampaignHealthAdapterPorts):
         context = self._require_campaign_context()
         if (context.mode != 'normal' or not context.continuation_authorized
                 or context.auto_search_completion is None
-                or self._action_ledger.remaining('campaign.sortie') != context.sortie_budget_before):
+                or self._action_ledger.checkpoint('campaign.sortie') != context.sortie_budget_before):
             raise SemanticGateClosed('campaign Continue has no fresh authorization')
         selected = self.oracle.campaign_2x_book_selected(mode='auto')
         if selected is not context.use_2x_book and not (selected is None and not context.use_2x_book):
@@ -1902,11 +1902,11 @@ class CampaignAdapterPorts(CampaignHealthAdapterPorts):
     def _click_campaign_fleet(self, name, campaign_fleet_bar_match):
         if self._campaign_context is not None and name == "FLEET_PREPARATION":
             context = self._require_campaign_context()
-            remaining_sorties = self._action_ledger.remaining("campaign.sortie")
+            prior_sorties = self._action_ledger.checkpoint("campaign.sortie")
             if (
                 not context.sortie_authorized
                 or not self._action_ledger.allowed("campaign.sortie")
-                or remaining_sorties != context.sortie_budget_before
+                or prior_sorties != context.sortie_budget_before
                 or context.sortie_receipt is not None
                 or context.prepared_fleet_state is None
             ):

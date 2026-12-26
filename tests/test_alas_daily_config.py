@@ -2,13 +2,15 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_daily_config_contract import validate_alas_daily_config
 from alas_headless.semantic_oracle import SemanticGateClosed
 from scripts.python.verify_alas_daily_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 def _values(**overrides: object) -> dict[str, object]:
@@ -87,7 +89,7 @@ class AlasDailyConfigTests(unittest.TestCase):
 
     def test_patch_validates_before_original_daily_state_machine(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0080-current-task-flow-ports.patch"
+            "integration/alas/series/sortie/daily.patch"
         ).read_text(encoding="utf-8")
         self.assertIn(
             "from alas_headless import SemanticGateClosed, validate_alas_daily_config",

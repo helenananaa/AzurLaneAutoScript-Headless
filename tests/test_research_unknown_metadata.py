@@ -28,11 +28,11 @@ def native_project_factory(extra=()):
     return namespace['ResearchProject']
 
 
-def adapter():
+def adapter(second_code='E-999-MI'):
     oracle = FakeOracle()
     oracle.research_project_values = [SimpleNamespace(slot=i, unity_index=i, code=code,
         series=8 if i == 2 else 9, duration_seconds=7200) for i, code in enumerate(
-            ['G-412-MI', 'E-125-MI', 'Q-310-MI', 'G-531-MI', 'C-153-MI'], 1)]
+            ['G-412-MI', second_code, 'Q-310-MI', 'G-531-MI', 'C-153-MI'], 1)]
     host = AlasSemanticAdapter(oracle, package_gate=lambda: None)
     host.begin_research()
     return host, oracle
@@ -58,7 +58,7 @@ def test_pinned_native_metadata_keeps_unknown_invalid_and_selects_known_cards():
 
 def test_updated_native_metadata_can_recognize_new_card_without_adapter_allowlist():
     host, oracle = adapter()
-    factory = native_project_factory([dict(name='E-125-MI', series=8, time=7200,
+    factory = native_project_factory([dict(name='E-999-MI', series=8, time=7200,
         task='', input=[dict(name='Coins')], output=[])])
     project = host.research_projects_for_alas(factory)[1]
     assert project.valid is True and project.need_coin is True
@@ -76,7 +76,14 @@ def test_unclassified_factory_output_and_malformed_snapshot_remain_closed():
     assert oracle.click_calls == []
 
 
-def test_retained_r59_typed_cards_preserve_unknown_only_as_native_invalid():
+def test_native_database_now_recognizes_e125_without_adapter_override():
+    host, oracle = adapter("E-125-MI")
+    project = host.research_projects_for_alas(native_project_factory())[1]
+    assert project.valid is True and project.need_coin is False
+    assert oracle.click_calls == []
+
+
+def test_retained_r59_typed_cards_use_new_native_metadata():
     path = Path(__file__).resolve().parents[1] / 'artifacts/continuity-20261004/goal-scheduler-r59.json'
     if not path.exists():
         pytest.skip('retained r59 frame unavailable')
@@ -93,8 +100,8 @@ def test_retained_r59_typed_cards_preserve_unknown_only_as_native_invalid():
     host = AlasSemanticAdapter(o, package_gate=lambda: None)
     host.begin_research()
     projects = host.research_projects_for_alas(native_project_factory())
-    unknown = [p for p in projects if p.name == 'E-125-MI']
-    assert len(projects) == 5 and len(unknown) == 1 and unknown[0].valid is False
-    assert native_check(unknown[0]) is False
+    recognized = [p for p in projects if p.name == 'E-125-MI']
+    assert len(projects) == 5 and len(recognized) == 1 and recognized[0].valid is True
+    assert recognized[0].need_coin is False
     assert any(native_check(p) for p in projects)
     assert b.taps == []

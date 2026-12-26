@@ -161,6 +161,34 @@ class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
 
         self.assertEqual(make_oracle(backend).daily_current_kind(), "tactical_training")
 
+    def test_only_proven_coming_soon_card_is_skippable(self):
+        from alas_headless.oracle.errors import DailyPlaceholder
+
+        root = "UICamera/Canvas/UIMain/DailyLevelUI(Clone)"
+        for index, sprite, title, duplicate, generation in (
+            ("101", "jinqingqidai", False, False, 10),
+            ("101", "unknown", False, False, 10),
+            ("101", "jinqingqidai", True, False, 10),
+            ("101", "jinqingqidai", False, True, 10),
+            ("101", "jinqingqidai", False, False, 15),
+            ("701", "jinqingqidai", False, False, 10),
+        ):
+            card = root + "/list_panel/list/" + index
+            backend = FakeBackend([
+                make_button("back_button", root + "/blur_panel/adapt/top/back_button"),
+                make_button(index, card, x=636.0, y=384.0, raycast_top=None),
+            ])
+            images = [make_image(card + "/icon/card", sprite)] * (2 if duplicate else 1)
+            if title:
+                images.append(make_image(card + "/icon/card/title", "bingzhuangDesc"))
+            backend.ui = make_ui([], images=images, generation=generation)
+            with self.assertRaises(SemanticGateClosed) as caught:
+                make_oracle(backend).daily_current_kind()
+            self.assertEqual(isinstance(caught.exception, DailyPlaceholder),
+                             index == "101" and sprite == "jinqingqidai" and not title
+                             and not duplicate and generation == 10)
+            self.assertEqual(backend.taps, [])
+
     def test_daily_expanded_stage_uses_exact_normal_and_bulk_skip_buttons(self):
         root = "OverlayCamera/Overlay/UIMain/selected/stagetpl/quickly/bg/"
         backend = FakeBackend(

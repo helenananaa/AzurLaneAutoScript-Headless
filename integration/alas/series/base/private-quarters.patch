@@ -1,0 +1,115 @@
+diff --git a/module/private_quarters/interact.py b/module/private_quarters/interact.py
+index 919b9547d37cc8c97d47e6793a51de2e4ce88800..94aa12899b1bad0ae3812510d9b8d7afc804732c 100644
+--- a/module/private_quarters/interact.py
++++ b/module/private_quarters/interact.py
+@@ -157,6 +157,10 @@ class PQInteract(UI):
+         """
+         Callable wrapper for whether is loading or blocked by download asset popup
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if (semantic_adapter is not None
++                and semantic_adapter.private_quarters_entry_destination_visible()):
++            return True
+         if self.appear(PRIVATE_QUARTERS_LOADING_CHECK, offset=(20, 20)):
+             return True
+         if self.appear(POPUP_CANCEL, offset=(20, 20)):
+diff --git a/module/private_quarters/private_quarters.py b/module/private_quarters/private_quarters.py
+index c79a9a5a50c39faf329d24c701969c78c4a57c0b..06cc051d94f43af3327c413ee9b4827b7c5056fd 100644
+--- a/module/private_quarters/private_quarters.py
++++ b/module/private_quarters/private_quarters.py
+@@ -1,3 +1,5 @@
++from alas_headless import validate_alas_private_quarters_config
++
+ import module.config.server as server
+ from module.base.timer import Timer
+ from module.logger import logger
+@@ -174,14 +176,21 @@ class PrivateQuarters(PQInteract, PQShop):
+             in: Any page
+             out: page_main, may have info_bar
+         """
++        private_quarters_config = validate_alas_private_quarters_config(
++            buy_roses=self.config.PrivateQuarters_BuyRoses,
++            buy_cake=self.config.PrivateQuarters_BuyCake,
++            target_interact=self.config.PrivateQuarters_TargetInteract,
++            target_ship=self.config.PrivateQuarters_TargetShip,
++        )
++
+         self.ui_ensure(page_dormmenu)
+         self.ui_goto(page_private_quarters)
+         self.handle_info_bar()
+         self.pq_run(
+-            buy_roses=self.config.PrivateQuarters_BuyRoses,
+-            buy_cake=self.config.PrivateQuarters_BuyCake,
+-            target_interact=self.config.PrivateQuarters_TargetInteract,
+-            target_ship=self.config.PrivateQuarters_TargetShip
++            buy_roses=private_quarters_config.buy_roses,
++            buy_cake=private_quarters_config.buy_cake,
++            target_interact=private_quarters_config.target_interact,
++            target_ship=private_quarters_config.target_ship,
+         )
+ 
+         self.config.task_delay(server_update=True)
+diff --git a/module/private_quarters/shop.py b/module/private_quarters/shop.py
+index d6ccd0438cc37e99433c6cb9640bb5b006370a33..eca3822a7e299dd7d785aa4a33d84757fcf87ef8 100644
+--- a/module/private_quarters/shop.py
++++ b/module/private_quarters/shop.py
+@@ -1,3 +1,5 @@
++from alas_headless import validate_alas_private_quarters_config
++
+ import re
+ 
+ from module.base.button import ButtonGrid
+@@ -62,10 +64,16 @@ class PQShop(PQShopClerk, PQStatus):
+         Returns:
+             str:
+         """
++        private_quarters_config = validate_alas_private_quarters_config(
++            buy_roses=self.config.PrivateQuarters_BuyRoses,
++            buy_cake=self.config.PrivateQuarters_BuyCake,
++            target_interact=self.config.PrivateQuarters_TargetInteract,
++            target_ship=self.config.PrivateQuarters_TargetShip,
++        )
+         list_filter = []
+-        if self.config.PrivateQuarters_BuyRoses:
++        if private_quarters_config.buy_roses:
+             list_filter.append('GiftRoses')
+-        if self.config.PrivateQuarters_BuyCake:
++        if private_quarters_config.buy_cake:
+             list_filter.append('GiftCake')
+ 
+         return ' > '.join(list_filter).strip()
+@@ -130,13 +138,19 @@ class PQShop(PQShopClerk, PQStatus):
+         Returns:
+             bool: whether item can be bought
+         """
+-        if self.config.PrivateQuarters_BuyRoses:
++        private_quarters_config = validate_alas_private_quarters_config(
++            buy_roses=self.config.PrivateQuarters_BuyRoses,
++            buy_cake=self.config.PrivateQuarters_BuyCake,
++            target_interact=self.config.PrivateQuarters_TargetInteract,
++            target_ship=self.config.PrivateQuarters_TargetShip,
++        )
++        if private_quarters_config.buy_roses:
+             if item.sub_genre == 'roses':
+                 if 24000 > self._currency:
+                     return False
+                 return True
+ 
+-        if self.config.PrivateQuarters_BuyCake:
++        if private_quarters_config.buy_cake:
+             if item.sub_genre == 'cake':
+                 if 210 > self.gems:
+                     return False
+diff --git a/module/private_quarters/status.py b/module/private_quarters/status.py
+index 719b7b1004e38ea5066b1e1bb18662ac2d7f1541..f2481bf2a3f6f771f3a65dd6e120c0e89c2a0e2c 100644
+--- a/module/private_quarters/status.py
++++ b/module/private_quarters/status.py
+@@ -52,5 +52,8 @@ class PQStatus(ShopStatus):
+         Pages:
+             in:
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            return semantic_adapter.private_quarters_daily_count()
+         count, _, _ = OCR_DAILY_COUNT.ocr(self.device.image)
+         return count

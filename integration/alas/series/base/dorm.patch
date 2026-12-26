@@ -1,0 +1,242 @@
+diff --git a/module/dorm/buy_furniture.py b/module/dorm/buy_furniture.py
+index 8686a0a2db26ee7163e71060f68b0a4a7d6b7c3d..5d38d203e98ab872e67a6632682f021128b7bcb3 100644
+--- a/module/dorm/buy_furniture.py
++++ b/module/dorm/buy_furniture.py
+@@ -201,6 +201,14 @@ class BuyFurniture(UI):
+             in: DORM_FURNITURE_DETAILS_ENTER (furniture shop page)
+             out: page_dorm
+         """
++        semantic_adapter = getattr(getattr(self, 'device', None), 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            logger.info('Buy furniture run through current semantic shop flow')
++            semantic_adapter.run_current_dorm_furniture_purchase(
++                self.config.BuyFurniture_BuyOption
++            )
++            self.config.BuyFurniture_LastRun = datetime.now().replace(microsecond=0)
++            return
+         logger.info("Buy furniture run")
+         while 1:
+             if self._buy_furniture_run():
+@@ -217,6 +225,12 @@ class BuyFurniture(UI):
+         """
+         Run Buy Furniture
+         """
++        from alas_headless import validate_alas_buy_furniture_config
++        validate_alas_buy_furniture_config(
++            enable=self.config.BuyFurniture_Enable,
++            buy_option=self.config.BuyFurniture_BuyOption,
++            last_run=self.config.BuyFurniture_LastRun,
++        )
+         logger.attr("BuyFurniture_LastRun", self.config.BuyFurniture_LastRun)
+         logger.attr("CHECK_INTERVAL", CHECK_INTERVAL)
+ 
+diff --git a/module/dorm/dorm.py b/module/dorm/dorm.py
+index 6dd869cd1eac6f1151c12f848c574dcb869e35c5..9eed543500294c812b279a6937ecd2d4529fec82 100644
+--- a/module/dorm/dorm.py
++++ b/module/dorm/dorm.py
+@@ -1,6 +1,8 @@
+ import time
+ import typing as t
+ 
++from alas_headless.oracle.errors import SemanticTargetNotActionable
++
+ from module.base.button import ButtonGrid
+ from module.base.decorator import Config, cached_property
+ from module.base.filter import Filter
+@@ -13,7 +15,7 @@ from module.handler.assets import POPUP_CONFIRM
+ from module.logger import logger
+ from module.ocr.ocr import Digit, DigitCounter
+ from module.template.assets import TEMPLATE_DORM_COIN, TEMPLATE_DORM_LOVE
+-from module.ui.assets import DORM_CHECK
++from module.ui.assets import DORM_CHECK, DORM_FEED_CANCEL, DORM_INFO
+ from module.ui.page import page_dorm, page_dormmenu
+ from module.ui.ui import UI
+ 
+@@ -256,6 +258,18 @@ class RewardDorm(UI):
+         """
+         logger.hr('Dorm collect')
+ 
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            # The typed one-click control is both the availability proof and
++            # the only admitted collect mutation.  When it is absent there is
++            # nothing to collect; do not wait on the legacy pixel info bar.
++            if not self.appear(DORM_QUICK_COLLECT):
++                logger.info('No dorm coins or loves to collect')
++                return 0
++            self.device.click(DORM_QUICK_COLLECT)
++            logger.info('Dorm quick collect executed')
++            return 1
++
+         self.ensure_no_info_bar()
+ 
+         # Set a timer to avoid Alas failing to detect the info_bar by accident.
+@@ -300,6 +314,23 @@ class RewardDorm(UI):
+         Pages:
+             in: DORM_FEED_CHECK
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            index = self._dorm_food.buttons.index(button)
++            for _ in self.loop(skip_first=True):
++                try:
++                    semantic_session.dorm_feed_food(index, count)
++                    return
++                except SemanticTargetNotActionable as exc:
++                    oracle = semantic_session.open().oracle
++                    if (exc.semantic_id != f'dorm/feed/item/{50001 + index}'
++                            or oracle.read_state().generation < exc.generation
++                            or not oracle.dorm_empty_food_cancel_available()):
++                        raise
++                    # The entire card batch was refused before any food input.
++                    # Reuse ALAS' existing entry loop and popup cancel owner.
++                    self.dorm_feed_enter()
+         logger.info(f'Dorm feed {button} x {count}')
+         if count <= 3:
+             for _ in range(count):
+@@ -329,6 +360,14 @@ class RewardDorm(UI):
+         Pages:
+             in: DORM_FEED_CHECK
+         """
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            state = semantic_session.dorm_feed_state()
++            food = [Food(feed=item.value, amount=item.count) for item in state.items]
++            fill = state.capacity - state.food
++            logger.info(f'Dorm food: {[f.amount for f in food]}, to fill: {fill}')
++            return food, fill
+         has_food = [self._dorm_has_food(button) for button in self._dorm_food.buttons]
+         amount = self._dorm_food_ocr.ocr(self.device.image)
+         amount = [a if hf else 0 for a, hf in zip(amount, has_food)]
+@@ -402,17 +441,45 @@ class RewardDorm(UI):
+             in: DORM_CHECK
+             out: DORM_FEED_CHECK
+         """
++        def click_feed():
++            try:
++                self.device.click(DORM_FEED_ENTER)
++            except SemanticTargetNotActionable as exc:
++                adapter = getattr(self.device, 'semantic_adapter', None)
++                if adapter is None or exc.semantic_id != 'dorm/feed':
++                    raise
++                oracle = adapter.open().oracle
++                if (oracle.read_state().generation < exc.generation
++                        or not oracle.enabled('dorm/statistics/confirm')):
++                    raise
++                # No feed input was dispatched. The next original loop frame
++                # lets ui_additional handle the newly mounted statistics.
++                logger.info('Dorm statistics mounted before feed input; refresh original loop')
++
+         self.interval_clear(DORM_CHECK)
+         for _ in self.loop(skip_first=False):
+             # End
+             if self.appear(DORM_FEED_CHECK, offset=(20, 20)):
+                 break
+ 
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if (
++                semantic_adapter is not None
++                and semantic_adapter.open().oracle.enabled("dorm/empty-food/cancel")
++            ):
++                self.device.click(DORM_FEED_CANCEL)
++                continue
++            if (
++                semantic_adapter is not None
++                and semantic_adapter.open().oracle.enabled("dorm/feed")
++            ):
++                click_feed()
++                continue
+             if self.ui_additional():
+                 self.interval_clear(DORM_CHECK)
+                 continue
+             if self.appear(DORM_CHECK, offset=(20, 20), interval=5):
+-                self.device.click(DORM_FEED_ENTER)
++                click_feed()
+                 continue
+             if self.appear(DORM_MANAGE_CHECK, offset=(20, 20), interval=5):
+                 self.device.click(DORM_FURNITURE_SHOP_QUIT)
+@@ -498,6 +565,17 @@ class RewardDorm(UI):
+                 continue
+ 
+     def dorm_food_run(self, amount):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is None or amount <= 0:
++            return self._dorm_food_run_alas_state_machine(amount)
++        semantic_adapter.begin_dorm(commission_recovery=True)
++        try:
++            # Original Commission still owns OilMaxed and the food quantity.
++            return self._dorm_food_run_alas_state_machine(amount)
++        finally:
++            semantic_adapter.end_dorm()
++
++    def _dorm_food_run_alas_state_machine(self, amount):
+         """
+         Args:
+             amount (int): amount of food to buy
+@@ -562,6 +640,25 @@ class RewardDorm(UI):
+         Pages:
+             in: page_dorm
+         """
++        from alas_headless import SemanticGateClosed, current_semantic_session
++        semantic_session = current_semantic_session()
++        if semantic_session is not None:
++            try:
++                return semantic_session.dorm_state().occupied_slots
++            except SemanticGateClosed:
++                # Quick collect can surface a typed dorm reward overlay
++                # immediately before the scheduler reads the typed slot
++                # counter. Reuse ALAS' exact existing popup branches, then
++                # refresh and read again.
++                self.device.screenshot()
++                if self.appear(DORM_INFO, offset=(30, 30), similarity=0.75):
++                    self.device.click(DORM_INFO)
++                    self.device.screenshot()
++                    return semantic_session.dorm_state().occupied_slots
++                if not self.appear_then_click(DORM_FEED_CANCEL, offset=(30, 30)):
++                    raise
++                self.device.screenshot()
++                return semantic_session.dorm_state().occupied_slots
+         timeout = Timer(2, count=4).start()
+         current = 0
+         for _ in self.loop():
+@@ -623,7 +720,7 @@ class RewardDorm(UI):
+         delay = dict_delay.get(ships, self.config.Scheduler_SuccessInterval)
+         return delay
+ 
+-    def run(self):
++    def _run_alas_state_machine(self):
+         """
+         Pages:
+             in: Any page
+@@ -643,3 +740,29 @@ class RewardDorm(UI):
+         delay = self.cal_dorm_delay(ships)
+         logger.info(f'Ships in dorm: {ships}, task to delay: {delay}')
+         self.config.task_delay(minute=delay)
++
++    def run(self):
++        from alas_headless import (
++            validate_alas_buy_furniture_config,
++            validate_alas_dorm_config,
++        )
++        validate_alas_dorm_config(
++            collect=self.config.Dorm_Collect,
++            feed=self.config.Dorm_Feed,
++            feed_filter=self.config.Dorm_FeedFilter,
++        )
++        if self.config.BuyFurniture_Enable is not False:
++            validate_alas_buy_furniture_config(
++                enable=self.config.BuyFurniture_Enable,
++                buy_option=self.config.BuyFurniture_BuyOption,
++                last_run=self.config.BuyFurniture_LastRun,
++            )
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None:
++            semantic_adapter.begin_dorm()
++        try:
++            # ALAS still owns feed filtering, collect loop, and scheduling.
++            return self._run_alas_state_machine()
++        finally:
++            if semantic_adapter is not None:
++                semantic_adapter.end_dorm()

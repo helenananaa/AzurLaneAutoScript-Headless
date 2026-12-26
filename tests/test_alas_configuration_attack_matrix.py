@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_configuration_attack_matrix import (
     FIXED_SEED,
     verify_configuration_attack_matrix,
@@ -9,7 +11,7 @@ from alas_headless.alas_configuration_attack_matrix import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CLEAN_UPSTREAM = ROOT.parent / "AzurLaneAutoScript-upstream-readonly"
+CLEAN_UPSTREAM = pinned_alas_root()
 
 
 class AlasConfigurationAttackMatrixTests(unittest.TestCase):

@@ -264,12 +264,12 @@ def _guard_order(alas_root: Path) -> Mapping[str, object]:
             raise AssertionError("CampaignRun event-entry guard ordering drifted")
         if not (
             abcd.index("validate_alas_event_shared_entry_config")
-            < abcd.index("os.listdir")
+            < abcd.index("map_files(folder)")
         ):
             raise AssertionError("CampaignABCD guard must precede directory enumeration")
         if not (
             sp.index("validate_alas_event_shared_entry_config")
-            < sp.index("os.path.exists")
+            < sp.index("os.path.isfile")
         ):
             raise AssertionError("CampaignSP guard must precede path probing")
     return {

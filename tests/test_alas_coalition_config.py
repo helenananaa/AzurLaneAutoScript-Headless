@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_coalition_config_contract import (
     COALITION_FLEETS,
     COALITION_MODES,
@@ -12,7 +14,7 @@ from scripts.python.verify_alas_coalition_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasCoalitionConfigTests(unittest.TestCase):
@@ -46,7 +48,7 @@ class AlasCoalitionConfigTests(unittest.TestCase):
 
     def test_patch_gates_before_coalition_override_or_combat_preparation(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0175-coalition-config-contract.patch"
+            "integration/alas/series/activities/coalition.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(patch.count("validate_alas_coalition_config("), 3)
         self.assertLess(

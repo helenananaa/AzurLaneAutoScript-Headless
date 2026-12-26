@@ -2,6 +2,8 @@ import ast
 import re
 import unittest
 from pathlib import Path
+
+from tests.alas_test_source import patched_alas_root
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -14,7 +16,6 @@ from alas_headless.semantic_oracle import SemanticGateClosed
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIVE_ALAS = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-alas-topdown-live")
 
 
 def test_original_campaign_run_normalizes_only_its_semantic_stage_entry():
@@ -26,7 +27,8 @@ def test_original_campaign_run_normalizes_only_its_semantic_stage_entry():
                       if isinstance(node, ast.FunctionDef) and node.name == "to_map_input_name")
     scope = {"re": re}
     exec(compile(ast.Module(body=[normalizer], type_ignores=[]), "fast_forward.py", "exec"), scope)
-    run = method("module/campaign/run.py", "CampaignRun", "run",
+    run = method("module/campaign/run.py", "CampaignRun", "run")
+    run_stage = method("module/campaign/run.py", "CampaignRun", "run_stage",
                  to_map_input_name=scope["to_map_input_name"])
 
     class Config:
@@ -54,6 +56,8 @@ def test_original_campaign_run_normalizes_only_its_semantic_stage_entry():
             _validate_campaign_switch_config=Mock(),
             _run=lambda name, **options: native_runs.append((name, options)) or "native-result",
         )
+        host._get_run_folder = lambda name, folder: folder
+        host.run_stage = lambda *args, **kwargs: run_stage(host, *args, **kwargs)
         assert run(host, stage, total=2) == "native-result"
         assert entries == ["12-4"]
         assert native_runs == [(stage, {"folder": "campaign_main", "mode": "normal", "total": 2})]
@@ -79,9 +83,10 @@ class AlasMainCampaignRouteTests(unittest.TestCase):
                 )
 
     def test_all_pinned_routes_replay_for_three_tasks(self):
-        if not LIVE_ALAS.joinpath("module/campaign/run.py").is_file():
+        live_alas = patched_alas_root()
+        if not live_alas.joinpath("module/campaign/run.py").is_file():
             self.skipTest("local pinned/patched ALAS verification tree is unavailable")
-        result = verify_main_campaign_routes(LIVE_ALAS)
+        result = verify_main_campaign_routes(live_alas)
         self.assertTrue(result["passed"])
         self.assertEqual(result["task_count"], 3)
         self.assertEqual(result["stage_count"], 64)
@@ -96,7 +101,7 @@ class AlasMainCampaignRouteTests(unittest.TestCase):
 
     def test_runtime_guard_precedes_all_campaign_input(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0050-combat-flow-ports.patch"
+            "integration/alas/series/sortie/campaign.patch"
         ).read_text(encoding="utf-8")
         method = patch.index("def _validate_main_campaign_route_config")
         route_guard = patch.index(
@@ -104,7 +109,7 @@ class AlasMainCampaignRouteTests(unittest.TestCase):
         )
         switch_guard = patch.index("self._validate_campaign_switch_config()", route_guard)
         semantic_scope = patch.index(
-            "semantic_adapter.begin_campaign_pre_sortie(name, mode=mode)", switch_guard
+            "semantic_adapter.begin_campaign_pre_sortie(to_map_input_name(name), mode=mode)", switch_guard
         )
         self.assertLess(method, route_guard)
         self.assertLess(route_guard, switch_guard)

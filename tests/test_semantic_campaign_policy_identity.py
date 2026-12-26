@@ -1,6 +1,8 @@
 import json
 import os
 from pathlib import Path
+
+from tests.alas_test_source import pinned_alas_root
 import subprocess
 import sys
 
@@ -8,7 +10,7 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-UPSTREAM = ROOT.parent / 'AzurLaneAutoScript-upstream-readonly'
+UPSTREAM = pinned_alas_root()
 
 
 @pytest.fixture(scope='module')
@@ -42,7 +44,7 @@ def config_updater_runtime(tmp_path_factory):
 @pytest.mark.parametrize('mode,event,expected', [
     ('1', 'event_20260908_cn', 'event_20260908_cn'),
     ('1', 'event_20260625_cn', 'event_20260625_cn'),
-    ('0', 'event_20260908_cn', 'event_20260625_cn'),
+    ('0', 'event_20260908_cn', 'event_20261216_cn'),
 ])
 def test_original_config_updater_preserves_semantic_campaign_identity(
     config_updater_runtime, mode, event, expected,

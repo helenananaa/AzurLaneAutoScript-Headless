@@ -11,10 +11,14 @@ from tests.test_alas_config_branch_compatibility import method, source
 
 
 @pytest.mark.parametrize('semantic,folder,name,installed,expected', [
+    # October 2026 now ships in ALAS. Keep separate coverage of unknown
+    # event folders to exercise installed-stage discovery without date gates.
     (True, 'event_20261022_cn', 'T6', True, 't6'),
+    (False, 'event_20261022_cn', 'A1', True, 't1'),
+    (True, 'event_future_t_cn', 'T6', True, 't6'),
     (True, 'event_future_cn', 'HT6', True, 'ht6'),
-    (True, 'event_20261022_cn', 'T6', False, 'b3'),
-    (False, 'event_20261022_cn', 'T6', True, 'b3'),
+    (True, 'event_future_t_cn', 'T6', False, 'b3'),
+    (False, 'event_future_t_cn', 'T6', True, 'b3'),
     (True, 'event_20200917_cn', 'B3', False, 't6'),
     (True, 'event_20200917_cn', 'T6', False, 't6'),
     (True, 'event_20240912_cn', 'B3', True, 'b3'),
@@ -49,8 +53,9 @@ def installed_normalizer(installed, *, semantic=True, command='Event2'):
         device=SimpleNamespace(semantic_adapter=object() if semantic else None),
         config=SimpleNamespace(task=SimpleNamespace(command=command),
                                STAGE_LOOP_ALIAS={}, StopCondition_MapAchievement='non_stop',
-                               Campaign_Event='event_20261022_cn'),
+                               Campaign_Event='event_future_t_cn'),
     )
+    host.event_folder = host.config.Campaign_Event
     host.handle_stage_name = MethodType(normalize, host)
     return host
 
@@ -102,7 +107,7 @@ def test_original_daily_filter_uses_available_newer_maps_without_inventing_missi
                                  re=re, reduce=reduce, logger=Mock())
     convert = method('module/event/base.py', 'EventBase', 'convert_stages',
                      EventStage=event_stage, Filter=filter_type)
-    stages = convert(host, [event_stage(file) for file in files])
+    stages = convert(host, [event_stage(PurePosixPath(file).stem) for file in files if file != 'campaign_base.py'])
     original_filter = filter_type(regex=re.compile('^(.*?)$'), attr=('stage',))
     original_filter.load(stage_filter)
     convert(host, original_filter)

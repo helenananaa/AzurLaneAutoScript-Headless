@@ -13,6 +13,10 @@ class SemanticGateClosed(SemanticOracleError):
     """The requested action was refused because a safety gate is not proven."""
 
 
+class DailyPlaceholder(SemanticGateClosed):
+    """The selected card is the inactive Coming Soon slot, not a challenge."""
+
+
 class SemanticTargetMissing(SemanticGateClosed):
     """A mapped semantic target is not present in the current valid snapshot."""
 

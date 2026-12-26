@@ -68,17 +68,31 @@ def test_native_nonsemantic_body_and_dispatch_unchanged_except_cv_hook():
     assert ast.dump(node,include_attributes=False)==ast.dump(baseline,include_attributes=False)
 
 def test_member_contains_policy_before_whole_semantic_transaction():
-    meta=json.loads(META.read_text(encoding='utf-8'))
-    member=(ROOT/meta['member']).read_text(encoding='utf-8')
-    assert '+            if self.retire_keep_common_cv:'in member
-    assert "+                cv_policy = getattr(semantic_session, 'require_common_cv_retirement_protection', None)"in member
+    from tests.test_alas_config_branch_compatibility import source
+    tree = ast.parse(source('module/retire/retirement.py'))
+    method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                  and n.name == 'retire_ships_one_click')
+    guard = next(n for n in ast.walk(method) if isinstance(n, ast.If)
+                 and ast.unparse(n.test) == 'self._retire_keep_common_cv' and 'cv_policy' in ast.unparse(n))
+    body = ast.unparse(guard)
+    assert 'retire_ships_with_common_cv_policy' in body
+    assert body.index('if not callable(cv_policy)') < body.index('return cv_policy(')
+    assert 'raise ' in body
+    assert 'retire_ships_one_click(' not in body
 
-def test_fixture_matches_guarded_actual_native_module_when_available():
-    native=Path('E:/Runtime/ALAS/redroid-live-20261022/module/retire/retirement.py')
-    if not native.is_file():pytest.skip('local native tree unavailable')
-    tree=ast.parse(native.read_text(encoding='utf-8'))
-    cls=next(n for n in tree.body if isinstance(n,ast.ClassDef)and n.name=='Retirement')
-    actual=next(n for n in cls.body if isinstance(n,ast.FunctionDef)and n.name=='retire_ships_one_click')
-    if 'require_common_cv_retirement_protection'not in ast.unparse(actual):
-        pytest.skip('existing local runtime has not yet been synchronized to guarded member')
-    assert ast.dump(actual,include_attributes=False)==ast.dump(method(),include_attributes=False)
+
+@pytest.mark.parametrize('enabled,selector,expected', [
+    (False, 'ranger', ''), (True, 'ranger', 'ranger'), (True, 'any', 'any'),
+])
+def test_current_retirement_policy_reads_native_gems_farming_setting(enabled, selector, expected):
+    from tests.test_alas_config_branch_compatibility import method as native_method
+    from unittest.mock import Mock
+
+    policy = native_method('module/retire/enhancement.py', 'Enhancement', '_retire_keep_common_cv')
+    config = N(is_task_enabled=Mock(return_value=enabled), cross_get=Mock(return_value=selector))
+    assert policy(N(config=config)) == expected
+    config.is_task_enabled.assert_called_once_with('GemsFarming')
+    if enabled:
+        config.cross_get.assert_called_once_with('GemsFarming.GemsFarming.CommonCV', default='any')
+    else:
+        config.cross_get.assert_not_called()

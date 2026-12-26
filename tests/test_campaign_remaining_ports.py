@@ -102,11 +102,9 @@ def test_ambush_input_bypasses_legacy_defensive_resource_action_mapping():
 
 @pytest.mark.parametrize("outcome", ["success", "failed", "unknown"])
 def test_original_evade_loop_owns_result_and_combat_without_pixels(outcome):
-    patch = (Path(__file__).resolve().parents[1] / "integration/alas/series/0530-campaign-ambush-flow.patch").read_text(encoding="utf-8")
-    section = patch.split("+    def _handle_ambush_evade(self):", 1)[1].split("@@", 1)[0]
-    source = "    def _handle_ambush_evade(self):\n" + "\n".join(line[1:] for line in section.splitlines() if line.startswith("+"))
-    namespace = {"logger": Mock(), "MAP_AMBUSH_EVADE": object()}
-    exec(textwrap.dedent(source), namespace)
+    from tests.test_alas_config_branch_compatibility import method
+    evade = method("module/handler/ambush.py", "AmbushHandler", "_handle_ambush_evade",
+                   MAP_AMBUSH_EVADE=object())
     clicks = []
     semantic = SimpleNamespace(campaign_ambush_outcome=lambda: outcome if clicks else None)
     host = SimpleNamespace(device=SimpleNamespace(semantic_adapter=semantic, screenshot=Mock()),
@@ -115,7 +113,7 @@ def test_original_evade_loop_owns_result_and_combat_without_pixels(outcome):
         combat_appear=lambda: bool(clicks) and outcome == "unknown",
         combat=Mock(), ensure_no_info_bar=Mock(), fleet_show_index=2,
         image_crop=Mock(side_effect=AssertionError("unexpected pixel access")))
-    namespace["_handle_ambush_evade"](host)
+    evade(host)
     assert clicks == ["evade"]
     assert host.device.screenshot.call_count == 1
     if outcome == "success":

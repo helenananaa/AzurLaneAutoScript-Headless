@@ -29,35 +29,8 @@ def test_story_collection_page_does_not_block_other_native_page_handlers():
 
 @pytest.mark.parametrize('unsupported', [False, True])
 def test_original_story_handler_never_falls_through_to_pixels(unsupported):
-    # Exercise the shipped semantic hook without a mutable replay checkout.
-    # Other replay tests may legitimately create/clean that disposable tree.
-    source = Path(__file__).resolve().parents[1] / 'integration/alas/0001-semantic-oracle-hooks.patch'
-    patch = source.read_text(encoding='utf-8')
-    hunks = [part.splitlines()[1:] for part in patch.split('\n@@ ')[1:]]
-    inserted_hunks = [lines for lines in hunks
-                      if '+            if oracle.event_story_dialogue_visible():' in lines]
-    assert len(inserted_hunks) == 1
-    body = ''.join(line[1:] + '\n' for line in inserted_hunks[0]
-                   if line.startswith('+') and not line.startswith('+++'))
-    # The later series member completes the idle exit in that same block.
-    idle_hunks = [lines for lines in hunks
-                  if '+            if oracle.event_story_surface_absent():' in lines]
-    assert len(idle_hunks) == 1
-    before, after = [], []
-    for line in idle_hunks[0]:
-        if line[1:].startswith('        if self.story_popup_timeout.started()'):
-            break
-        if line.startswith((' ', '-')):
-            before.append(line[1:] + '\n')
-        if line.startswith((' ', '+')):
-            after.append(line[1:] + '\n')
-    old = ''.join(before)
-    assert body.count(old) == 1
-    body = body.replace(old, ''.join(after))
-    namespace = {}
-    exec(compile('def story_skip(self):\n' + body
-                 + "        raise AssertionError('semantic hook reached legacy pixel path')\n",
-                 str(source), 'exec'), namespace)
+    from tests.test_alas_config_branch_compatibility import method
+    story_skip = method("module/handler/info_handler.py", "InfoHandler", "story_skip")
 
     def absent():
         if unsupported:
@@ -67,10 +40,10 @@ def test_original_story_handler_never_falls_through_to_pixels(unsupported):
     oracle = SimpleNamespace(event_story_skip_prompt_visible=lambda: False,
         event_story_dialogue_visible=lambda: False, event_story_surface_absent=absent)
     host = SimpleNamespace(device=SimpleNamespace(semantic_adapter=SimpleNamespace(
-        open=lambda: SimpleNamespace(oracle=oracle))))
+        open=lambda: SimpleNamespace(oracle=oracle, _frame_or_live_observation_oracle=lambda: oracle))))
     # No legacy timer, screenshot, OCR or template attributes are supplied.
     if unsupported:
         with pytest.raises(SemanticGateClosed, match='unsupported'):
-            namespace['story_skip'](host)
+            story_skip(host)
     else:
-        assert namespace['story_skip'](host) is False
+        assert story_skip(host) is False

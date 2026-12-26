@@ -592,8 +592,11 @@ class AlasOpsiTaskConfigTests(unittest.TestCase):
 
     def test_patch_gates_original_task_entries(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0090-operation-siren-flow-ports.patch"
+            "integration/alas/series/opsi/tasks.patch"
         ).read_text(encoding="utf-8")
+        series = ROOT / "integration/alas/series"
+        for name in ("opsi/map", "opsi/handlers", "opsi/meta", "opsi/shop", "opsi/inventory", "base/shop"):
+            patch += (series / (name + ".patch")).read_text(encoding="utf-8")
         self.assertEqual(patch.count("validate_alas_opsi_month_boss_config("), 2)
         self.assertEqual(patch.count("validate_alas_opsi_obscure_config("), 2)
         self.assertEqual(patch.count("validate_alas_opsi_daily_config("), 1)
@@ -606,7 +609,7 @@ class AlasOpsiTaskConfigTests(unittest.TestCase):
         self.assertEqual(patch.count("validate_alas_opsi_order("), 1)
         self.assertEqual(patch.count("validate_alas_opsi_storage_config("), 1)
         self.assertEqual(
-            patch.count("validate_alas_opsi_action_point_purchase("), 1
+            patch.count("validate_alas_opsi_action_point_purchase("), 2
         )
         self.assertEqual(patch.count("validate_alas_opsi_repair_config("), 1)
         self.assertEqual(patch.count("validate_alas_opsi_rescan_config("), 1)
@@ -639,7 +642,7 @@ class AlasOpsiTaskConfigTests(unittest.TestCase):
             2,
         )
         scheduler_patch = ROOT.joinpath(
-            "integration/alas/series/0140-scheduler-contract.patch"
+            "integration/alas/series/runtime/scheduler.patch"
         ).read_text(encoding="utf-8")
         self.assertEqual(
             scheduler_patch.count("validate_alas_opsi_delay_task_config("), 1
@@ -653,7 +656,7 @@ class AlasOpsiTaskConfigTests(unittest.TestCase):
 
     def test_mission_entry_patch_single_commits_and_waits_for_list(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0490-operation-siren-mission-entry-first.patch"
+            "integration/alas/series/opsi/handlers.patch"
         ).read_text(encoding="utf-8")
 
         self.assertIn("operation_siren_mission_entry_available()", patch)
@@ -665,14 +668,16 @@ class AlasOpsiTaskConfigTests(unittest.TestCase):
             "operation_siren_mission_list_visible()", patch
         )
         self.assertIn(
-            "if semantic_adapter is None and self.appear_then_click(", patch
+            "if semantic_adapter is None and self.is_in_map():", patch
         )
 
     def test_shop_runtime_patch_owns_typed_entry_and_atomic_purchase(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0102-operation-siren-shop-runtime.patch"
+            "integration/alas/series/opsi/shop.patch"
         ).read_text(encoding="utf-8")
         self.assertIn("semantic_adapter.operation_siren_shop_items()", patch)
+        patch += (ROOT / "integration/alas/series/opsi/inventory.patch").read_text(encoding="utf-8")
+        patch += (ROOT / "integration/alas/series/opsi/map.patch").read_text(encoding="utf-8")
         self.assertIn("oracle.click('os/port/supply')", patch)
         self.assertIn("skip initial auto search", patch)
         self.assertIn("item.semantic_index = record.index", patch)

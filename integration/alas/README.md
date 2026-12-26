@@ -1,18 +1,28 @@
 # ALAS integration overlay
 
-Qualification baseline: upstream commit `81ccf63b4540f00241628c82a58c02c7a2bb11af`.
+The current [locked ALAS revision](upstream-lock.json) is
+[`d6b0e87e`](https://github.com/LmeSzinc/AzurLaneAutoScript/commit/d6b0e87e0ae7783231e72d7b3a283f951fc37928).
+Its [module inventory](series/modules.json) assigns each of 149 Python files to
+one of 35 patch members. The [migration report](../../docs/alas-upstream-20261223.zh-CN.md)
+records the clean build, offline checks, and the specific tasks run on CN and
+EN Redroid. Island automation is outside this migration. Existing installed
+ALAS directories and account configurations are not overwritten.
 
-Current patch series (2026-10-30): 253 ordered members, shared by the Windows
+## Historical checks through 2026-10-30
+
+The earlier upstream commit was `81ccf63b4540f00241628c82a58c02c7a2bb11af`.
+
+The 2026-10-30 patch series had 253 ordered members, shared by the Windows
 AVD and local WSL Redroid task paths. KVM and Mac/HVF lifecycle implementations
 are also integrated without extending their account/task qualification.
 Use the [mainline local entry](../../docs/local-runtime-entry.zh-CN.md) for the
 retained local instance and the [integration record](../../docs/main-integration-20261023.zh-CN.md)
-for the earlier integration regression results. The latest local
+for the earlier integration regression results. The local
 [Daily/CL1 evidence](../../artifacts/goal-live-20261029/daily-to-cl1-live-milestone-r1.json)
 records successful native Daily return, defeat recovery, and the restored native
 AP recovery rule separately from incomplete game quotas and overall soak status.
 The [2026-10-30 pre-push review](prepush-review-20261030/result.json)
-passed the current full offline regression: 8944 passed, 254 skipped, exit0.
+passed that offline regression: 8944 passed, 254 skipped, exit0.
 All 253 patch members applied to the clean pinned source and 160 patched
 Python files compiled; task/configuration and support-matrix checks passed.
 The retained R7/R8 failures and subsequent focused fixes remain separate;
@@ -53,6 +63,17 @@ combined-patch and patch-tree verification plus a support-metadata refresh;
 full device matrices belong at support promotion or release milestones.
 
 ## Patch series
+
+Edit an isolated checkout at the locked revision with the current overlay
+applied. Assign any new paths in `series/modules.json`. Run
+`python scripts/python/export_alas_modules.py --source <checkout> --write`
+to regenerate the members, their hashes, the manifest and combined patch.
+Omit `--write` to check reproducibility. File moves between modules require
+an explicit inventory change. Review any obsolete members before removal.
+The clean build checks every resulting Git blob against the full-index diff.
+Refresh the support ledger, pixel inventory and Web task data as described
+in the [migration report](../../docs/alas-upstream-20261223.zh-CN.md).
+
 
 The ordered integration source is `series/series.json`; it is the authority
 for the current member inventory. Build its deterministic combined patch with:

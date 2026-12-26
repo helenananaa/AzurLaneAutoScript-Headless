@@ -49,7 +49,7 @@ def test_native_boss_result_keeps_grade_statistics_rewards_and_late_total_handle
         handle_get_items=handle('reward'), handle_exp_info=Mock(return_value=False),
         handle_auto_search_exit=handle('total'))
     scope = dict(logger=Mock(), CampaignEnd=CampaignEnd,
-        MAP_PREPARATION=object(), FLEET_PREPARATION=object())
+        MAP_PREPARATION=object(), MAP_PREPARATION_HARD=object(), FLEET_PREPARATION=object())
     exec(compile(ast.fix_missing_locations(ast.Module(body=[status, stage], type_ignores=[])),
         '<native complete result loop>', 'exec'), scope)
     host.handle_in_stage = lambda: scope['handle_in_stage'](host)

@@ -152,6 +152,33 @@ def build_patch_series(
     }
 
 
+def check_materialized_blobs(source: Path, patch: Path) -> int:
+    """Check full-index Git blob IDs after applying the disjoint module series.
+
+    Called only on build/qualification trees. Runtime admission is capability based.
+    """
+    content = patch.read_bytes()
+    pattern = re.compile(
+        rb"^diff --git a/([A-Za-z0-9_./-]+) b/\1\n"
+        rb"index [a-f0-9]{40}\.\.([a-f0-9]{40}) 100644\n", re.MULTILINE,
+    )
+    seen = set()
+    for match in pattern.finditer(content):
+        name = match[1].decode("ascii")
+        target = source / name
+        if (name in seen or ".." in PurePosixPath(name).parts or not target.is_file()
+                or not target.resolve().is_relative_to(source.resolve())):
+            raise AlasPatchSeriesError(f"Duplicate, missing or unsafe ALAS target: {name}")
+        data = target.read_bytes()
+        digest = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+        if digest != match[2].decode("ascii"):
+            raise AlasPatchSeriesError(f"Patched ALAS file differs from the reviewed blob: {name}")
+        seen.add(name)
+    if not seen or len(seen) != content.count(b"\ndiff --git ") + 1:
+        raise AlasPatchSeriesError("The ALAS module series requires one full-index diff per file")
+    return len(seen)
+
+
 def check_generated_patch(
     manifest_path: Path,
     generated_path: Path,

@@ -89,7 +89,7 @@ class AlasEmotionConfigTests(unittest.TestCase):
 
     def test_patch_gates_central_emotion_constructor(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0050-combat-flow-ports.patch"
+            "integration/alas/series/sortie/combat.patch"
         ).read_text(encoding="utf-8")
         self.assertIn("diff --git a/module/combat/emotion.py", patch)
         self.assertIn("validate_alas_emotion_config(", patch)

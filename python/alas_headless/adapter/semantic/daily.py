@@ -19,7 +19,7 @@ class DailyAdapterPorts:
 
     def daily_current_kind(self) -> str:
         self._package_gate()
-        return self.oracle.daily_current_kind()
+        return self._frame_or_live_observation_oracle().daily_current_kind()
 
     def daily_current_remain(self) -> int:
         self._package_gate()

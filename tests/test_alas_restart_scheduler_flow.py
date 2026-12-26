@@ -8,8 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class AlasRestartSchedulerFlowTests(unittest.TestCase):
     def test_restart_skips_only_the_pre_restart_screenshot(self):
-        patch = ROOT / "integration/alas/series/0210-restart-scheduler-flow-port.patch"
+        patch = ROOT / "integration/alas/series/runtime/login.patch"
         text = patch.read_text(encoding="utf-8")
+        text += patch.with_name("scheduler.patch").read_text(encoding="utf-8")
         self.assertIn("skip_first_screenshot=(task == 'Restart')", text)
         self.assertIn("LoginHandler.app_restart()", text)
         self.assertIn("semantic_adapter.restart_game_for_manager()", text)

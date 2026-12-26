@@ -49,10 +49,10 @@ def _source_flags(path: Path) -> tuple[bool, bool]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     run = None
     for node in tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == "Benchmark":
+        if isinstance(node, ast.ClassDef) and node.name == "BenchmarkTool":
             run = next((child for child in node.body if isinstance(child, ast.FunctionDef) and child.name == "run"), None)
     if run is None:
-        raise AssertionError("Benchmark.run is missing")
+        raise AssertionError("BenchmarkTool.run is missing")
     guard_present = any(
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
@@ -84,7 +84,7 @@ def _load_original(alas_root: Path):
             if name == "module" or name.startswith("module."):
                 del sys.modules[name]
         module = importlib.import_module("module.daemon.benchmark")
-        return module, module.Benchmark
+        return module, module.BenchmarkTool
     finally:
         sys.path.remove(root)
 

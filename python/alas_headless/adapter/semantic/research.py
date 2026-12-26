@@ -26,7 +26,8 @@ def _research_start_allowed(detail, costs):
     # Native enforce mode may append the upstream fallback filter, including
     # equipment dismantling. The EN profile admits only free basic projects.
     from ..en_restart import current_profile
-    return current_profile.get() is None or (
+    profile = current_profile.get()
+    return profile is None or getattr(profile, "native_schedule", False) or (
         not costs and detail.code in ("C-153-MI", "C-185-MI", "C-038-RF")
     )
 
@@ -412,14 +413,15 @@ class ResearchAdapterPorts:
                 detail = oracle.research_detail_state()
                 self._require_selected_research_identity(detail=detail)
                 if not detail.can_start or not _research_start_allowed(detail, _research_detail_costs(detail)):
-                    raise SemanticGateClosed("EN research start requires a free basic project")
+                    raise SemanticGateClosed("EN research project is unavailable or outside the probe settings")
         if target == "research/detail/queue":
             return oracle.click_research_queue_add()
         return oracle.click(target)
 
     def validate_research_filter(self, filter_: object, value: str) -> None:
-        """Fail closed on tokens that upstream's permissive parser would ignore."""
-
+        """Use ALAS parsing as-is outside the strict filter replay checks."""
+        if getattr(getattr(self, "_action_ledger", None), "in_native_task", False) is True:
+            return
         if not isinstance(value, str):
             raise SemanticGateClosed("research filter must be text")
         normalized = re.sub(r"[ \t\r\n]", "", value)

@@ -28,19 +28,19 @@ class AlasSupportMatrixTests(unittest.TestCase):
         self.assertEqual(
             result["counts"],
             {
-                "panel_count": 60,
-                "field_count": 278,
-                "panel_field_instance_count": 1217,
+                "panel_count": 70,
+                "field_count": 319,
+                "panel_field_instance_count": 1306,
             },
         )
-        self.assertEqual(sum(result["field_classes"].values()), 278)
+        self.assertEqual(sum(result["field_classes"].values()), 319)
         self.assertEqual(
             result["field_classes"],
             {
                 "complete": 55,
                 "live_partial": 149,
                 "offline_only": 64,
-                "unsupported": 10,
+                "unsupported": 51,
                 "declared_only": 0,
             },
         )
@@ -122,8 +122,8 @@ class AlasSupportMatrixTests(unittest.TestCase):
                 ).hexdigest(),
             }
             result = validate_configuration_source(ledger, source)
-            self.assertEqual(result["field_count"], 278)
-            self.assertEqual(result["panel_field_instance_count"], 1217)
+            self.assertEqual(result["field_count"], 319)
+            self.assertEqual(result["panel_field_instance_count"], 1306)
 
             first_panel = ledger["panels"][0]
             first_group = first_panel["groups"][0]
@@ -157,7 +157,7 @@ class AlasSupportMatrixTests(unittest.TestCase):
             if item["name"] == "OpsiMeowfficerFarming"
         )
         expected = (
-            "| 52 | OpsiMeowfficerFarming | "
+            "| 53 | OpsiMeowfficerFarming | "
             + ", ".join(panel["groups"])
             + " | "
             + panel["status"]
@@ -176,7 +176,7 @@ class AlasSupportMatrixTests(unittest.TestCase):
         row = next(
             line
             for line in document.splitlines()
-            if line.startswith("| 52 | OpsiMeowfficerFarming |")
+            if line.startswith("| 53 | OpsiMeowfficerFarming |")
         )
         with self.assertRaisesRegex(
             SupportMatrixError, "order is malformed|differs from ledger"

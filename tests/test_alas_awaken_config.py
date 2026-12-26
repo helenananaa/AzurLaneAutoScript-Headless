@@ -2,13 +2,15 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_awaken_config_contract import validate_alas_awaken_config
 from alas_headless.semantic_oracle import SemanticGateClosed
 from scripts.python.verify_alas_awaken_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasAwakenConfigTests(unittest.TestCase):
@@ -52,7 +54,7 @@ class AlasAwakenConfigTests(unittest.TestCase):
 
     def test_patch_gates_before_any_awaken_run(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0160-awaken-config-contract.patch"
+            "integration/alas/series/dock/ships.patch"
         ).read_text(encoding="utf-8")
         guard = patch.index("awaken_config = validate_alas_awaken_config(")
         first_run = patch.index("result = self.awaken_run", guard)

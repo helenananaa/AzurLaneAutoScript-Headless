@@ -1,0 +1,799 @@
+diff --git a/module/map/camera.py b/module/map/camera.py
+index 278fce875feca46d6cbe7c28b046318c63ab9067..c9dabc70f0dc84a63a82852f66c49dfec1501ce9 100644
+--- a/module/map/camera.py
++++ b/module/map/camera.py
+@@ -59,7 +59,17 @@ class Camera(MapOperation):
+ 
+             vector = distance * vector
+             vector = -vector
+-            self.device.swipe_vector(vector, name=name, box=box, whitelist_area=whitelist, blacklist_area=blacklist)
++            from alas_headless.oracle.errors import SemanticViewportReanchorRequired
++            try:
++                self.device.swipe_vector(vector, name=name, box=box, whitelist_area=whitelist, blacklist_area=blacklist)
++            except SemanticViewportReanchorRequired:
++                # No input: the sampled path or game-driven camera motion
++                # requires a fresh calculation by the original caller.
++                self._prev_view = None
++                self._prev_swipe = None
++                self.update()
++                logger.info('Semantic camera reanchored without input')
++                return False
+             # Donno why initial commit have a sleep here
+             # self.device.sleep(0.3)
+             self.update(wait_swipe=True)
+@@ -81,6 +91,15 @@ class Camera(MapOperation):
+             bool: if camera moved.
+         """
+         logger.info('Map swipe: %s' % str(vector))
++        from alas_headless import current_semantic_session
++        semantic_session = current_semantic_session()
++        if (
++            semantic_session is not None
++            and semantic_session.recover_campaign_map_network_reconnect()
++        ):
++            logger.warning('Recovered NetworkDown before campaign map swipe')
++        if semantic_session is not None and not np.any(vector):
++            return False
+         self._prev_view = copy.copy(self.view)
+         self._prev_swipe = vector
+         vector = np.array(vector)
+@@ -97,6 +116,11 @@ class Camera(MapOperation):
+         Returns:
+             bool: Map swiped.
+         """
++        from alas_headless import current_semantic_session
++        if current_semantic_session() is not None:
++            # Semantic View projects the exact live Unity grid geometry; its
++            # target does not need the screenshot pipeline's centering swipe.
++            return False
+         if not tolerance:
+             tolerance = self.config.MAP_GRID_CENTER_TOLERANCE
+         if np.any(np.abs(self.view.center_offset - 0.5) > tolerance):
+@@ -113,15 +137,45 @@ class Camera(MapOperation):
+         """
+         Update map view
+         """
+-        self._view_init()
++        from alas_headless import (
++            current_semantic_session,
++            install_alas_campaign_camera_view,
++        )
++        semantic_session = current_semantic_session()
++        os_view_loader = getattr(self, '_load_semantic_os_view', None)
++        if semantic_session is not None and not callable(os_view_loader):
++            from alas_headless import SemanticGateClosed
++            try:
++                state = semantic_session.campaign_camera_state()
++            except SemanticGateClosed as exc:
++                # No partial View is installed. The original update() owns
++                # screenshot refresh, retry timing and MapDetectionError.
++                raise MapDetectionError(str(exc)) from exc
++            observation = install_alas_campaign_camera_view(
++                self,
++                state,
++                target_node=semantic_session.campaign_camera_target_node(),
++            )
++            logger.info(
++                'Semantic ALAS camera view: '
++                f'camera={observation.camera_node}, '
++                f'center_offset={observation.center_offset}, '
++                f'generation={observation.generation}'
++            )
++            return True
++        if semantic_session is None:
++            self._view_init()
+         try:
+-            if not self.is_in_map() \
+-                    and not self.is_in_strategy_submarine_move() \
+-                    and not self.is_in_strategy_mob_move() \
+-                    and not self.is_in_strategy_air_strike():
+-                logger.warning('Image to detect is not in_map')
+-                raise MapDetectionError('Image to detect is not in_map')
+-            self.view.load(self.device.image)
++            if semantic_session is not None and callable(os_view_loader):
++                os_view_loader()
++            else:
++                if not self.is_in_map() \
++                        and not self.is_in_strategy_submarine_move() \
++                        and not self.is_in_strategy_mob_move() \
++                        and not self.is_in_strategy_air_strike():
++                    logger.warning('Image to detect is not in_map')
++                    raise MapDetectionError('Image to detect is not in_map')
++                self.view.load(self.device.image)
+         except MapDetectionError as e:
+             if self.info_bar_count():
+                 logger.warning('Perspective error caused by info bar')
+@@ -213,7 +267,7 @@ class Camera(MapOperation):
+ 
+     def _update_view_data(self):
+         if self._prev_view is not None and np.linalg.norm(self._prev_swipe) > 0:
+-            if self.config.MAP_SWIPE_PREDICT:
++            if self.config.MAP_SWIPE_PREDICT or getattr(self.view, 'semantic_swipe_prediction', False):
+                 swipe = self._prev_view.predict_swipe(
+                     self.view,
+                     with_current_fleet=self.config.MAP_SWIPE_PREDICT_WITH_CURRENT_FLEET,
+diff --git a/module/map/fleet.py b/module/map/fleet.py
+index eee9e7599d91f1a94709fe1e56b8b8cb3b834a72..452c79948ac21769fd8e29497aad0e41f47a8f5f 100644
+--- a/module/map/fleet.py
++++ b/module/map/fleet.py
+@@ -94,6 +94,9 @@ class Fleet(Camera, AmbushHandler):
+                 return self.config.Fleet_Fleet1Step
+ 
+     def fleet_ensure(self, index):
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and semantic_adapter.campaign_movement_completed():
++            self.semantic_prepare_a_battle(initial_fleet_index=index)
+         if self.fleet_set(index=index):
+             self.camera = self.fleet_current
+             self.update()
+@@ -299,9 +302,38 @@ class Fleet(Camera, AmbushHandler):
+             walk_timeout = Timer(20)
+             walk_timeout.start()
+ 
++            semantic_arrival_proven = False
+             while 1:
+                 self.device.screenshot()
+-                self.view.update(image=self.device.image)
++                semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++                if semantic_adapter is not None:
++                    if self.is_in_map():
++                        try:
++                            self.update()
++                        except MapDetectionError:
++                            # Camera.update takes its own screenshot. Unity may
++                            # have entered preparation after the map probe.
++                            # Re-enter this original loop, never fabricate a View.
++                            oracle = semantic_adapter.open()._frame_or_live_observation_oracle()
++                            if (semantic_adapter.campaign_combat_committed()
++                                    and (oracle.campaign_precombat_visible()
++                                         or oracle.daily_battle_loading_visible()
++                                         or oracle.daily_combat_visible())):
++                                continue
++                            raise
++                        # The typed semantic camera installs a fresh View for
++                        # each exact Unity snapshot. Native image detection
++                        # mutates/reuses its grid objects, but a local grid
++                        # reference from before the tap would otherwise keep
++                        # the old fleet flags forever. Rebind only that local
++                        # observation; ALAS still owns arrival and retry logic.
++                        grid = self.convert_global_to_local(location)
++                        # A semantic refresh creates a new local Grid object.
++                        # Preserve ALAS's explicit global goto target for the
++                        # native ammunition arrival-confirmation click too.
++                        grid.__str__ = location
++                else:
++                    self.view.update(image=self.device.image)
+                 if is_portal:
+                     self.update(allow_error=True)
+                     grid = self.view[self.view.center_loca]
+@@ -319,6 +351,23 @@ class Fleet(Camera, AmbushHandler):
+                         fleet_index=self.fleet_show_index,
+                         submarine_mode=self._submarine_mode(expected)
+                     )
++                    if semantic_adapter is not None:
++                        # Combat's typed result reader may advance beyond the last
++                        # screenshot frame. Materialize the map before HP reads.
++                        self.device.screenshot()
++                    if (
++                        semantic_adapter is not None
++                        and expected == 'combat_boss'
++                        and semantic_adapter.campaign_boss_returned_to_stage()
++                    ):
++                        result = 'combat'
++                        self.battle_count += 1
++                        self.fleet_ammo -= 1
++                        self.map[location].is_cleared = True
++                        logger.info(
++                            'Semantic boss walk completed on stable campaign stage'
++                        )
++                        return
+                     self.hp_get()
+                     self.lv_get(after_battle=True)
+                     arrived = True if not self.config.MAP_HAS_MOVABLE_ENEMY else False
+@@ -339,6 +388,8 @@ class Fleet(Camera, AmbushHandler):
+                         self.camera = location
+                         self.update()
+                     grid = self.convert_global_to_local(location)
++                    if semantic_adapter is not None:
++                        semantic_arrival_proven = semantic_adapter.campaign_post_combat_arrived(location)
+                     arrive_timer = Timer(0.5 + extra, count=2)
+                     arrive_unexpected_timer = Timer(1.5 + extra, count=6)
+                     walk_timeout.reset()
+@@ -386,7 +437,10 @@ class Fleet(Camera, AmbushHandler):
+                 # Arrive
+                 arrive_predict = ''
+                 arrive_checker = False
+-                if self.is_in_map():
++                if semantic_arrival_proven:
++                    arrive_predict = '(semantic post-combat proof)'
++                    arrive_checker = True
++                elif self.is_in_map():
+                     if not may_submarine_icon and grid.predict_fleet():
+                         arrive_predict = '(is_fleet)'
+                         arrive_checker = True
+@@ -481,6 +535,9 @@ class Fleet(Camera, AmbushHandler):
+             step_optimize (bool): True to walk in fleet step
+             turning_optimize (bool): True to optimize route to reduce ambushes
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if semantic_adapter is not None and semantic_adapter.campaign_movement_completed():
++            self.semantic_prepare_a_battle()
+         location = location_ensure(location)
+         if step_optimize is None:
+             step_optimize = self.config.MAP_HAS_FLEET_STEP
+@@ -514,6 +571,9 @@ class Fleet(Camera, AmbushHandler):
+         else:
+             self._goto(location, expected=expected)
+ 
++        if semantic_adapter is not None:
++            semantic_adapter.finish_campaign_movement(self.battle_count)
++
+     def find_path_initial(self):
+         """
+         Call this method after fleet moved or entered map.
+@@ -902,18 +962,44 @@ class Fleet(Camera, AmbushHandler):
+         Such as select strategy, calculate hp and level, init camera position, do first map scan.
+         """
+         self.update()
+-        switched = self.handle_fleet_reverse()
+-        if not switched:
+-            switched = self.fleet_set(index=1)
+-        # infobar might cover bottom edge, causing retries in ensure_edge_insight
+-        # if map surface is dark and fleet spawn point is near bottom edge,
+-        # MAP_FLEET_REVERSE_WAIT_INFO_BAR to prevent that happens
+-        if switched and self.config.MAP_FLEET_REVERSE_WAIT_INFO_BAR:
+-            # info bar might not appear immediately, use ensure_no_info_bar to wait until appear with timeout
+-            self.ensure_no_info_bar()
++        semantic_resume_fleet_index = getattr(
++            self, 'semantic_resume_fleet_index', None)
++        if semantic_resume_fleet_index in (1, 2):
++            # A semantic hard-map resume has independently read the exact
++            # currently displayed fleet before map initialization.  Preserve
++            # that identity without input; map_data_init() otherwise resets
++            # the internal index to 1 before combat authorization exists.
++            self.fleet_show_index = semantic_resume_fleet_index
++            self.fleet_current_index = semantic_resume_fleet_index
++        else:
++            switched = self.handle_fleet_reverse()
++            if not switched:
++                switched = self.fleet_set(index=1)
++            # infobar might cover bottom edge, causing retries in ensure_edge_insight
++            # if map surface is dark and fleet spawn point is near bottom edge,
++            # MAP_FLEET_REVERSE_WAIT_INFO_BAR to prevent that happens
++            if switched and self.config.MAP_FLEET_REVERSE_WAIT_INFO_BAR:
++                # info bar might not appear immediately, use ensure_no_info_bar to wait until appear with timeout
++                self.ensure_no_info_bar()
+         self.handle_strategy(index=self.fleet_show_index)
+         self.hp_reset()
+         self.hp_get()
++        from alas_headless import (
++            current_semantic_session,
++            synchronize_alas_campaign_map,
++        )
++        if current_semantic_session() is not None:
++            self.lv_reset()
++            self.lv_get()
++            state = self.semantic_campaign_map_state()
++            projection = synchronize_alas_campaign_map(self, state)
++            logger.info(
++                f'Semantic ALAS map initialized: '
++                f'fleet={projection.current_fleet_index}, '
++                f'enemies={list(projection.enemy_nodes)}, '
++                f'pickups={list(projection.pickup_nodes)}'
++            )
++            return
+         self.lv_reset()
+         self.lv_get()
+         self.ensure_edge_insight(preset=self.map.in_map_swipe_preset_data)
+@@ -1130,10 +1216,18 @@ class Fleet(Camera, AmbushHandler):
+         """
+         location = location_ensure(location)
+         moved = True
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+         while 1:
+-            self.in_sight(location, sight=self._walk_sight)
+-            self.focus_to_grid_center()
+-            grid = self.convert_global_to_local(location)
++            if semantic_adapter is not None:
++                grid = semantic_adapter.campaign_submarine_grid(location)
++                self.update()
++                self.in_sight(location, sight=self._walk_sight)
++                self.focus_to_grid_center()
++                grid = semantic_adapter.campaign_submarine_grid(location)
++            else:
++                self.in_sight(location, sight=self._walk_sight)
++                self.focus_to_grid_center()
++                grid = self.convert_global_to_local(location)
+             grid.__str__ = location
+ 
+             self.device.click(grid)
+@@ -1145,7 +1239,10 @@ class Fleet(Camera, AmbushHandler):
+ 
+             while 1:
+                 self.device.screenshot()
+-                self.view.update(image=self.device.image)
++                if semantic_adapter is not None:
++                    grid = semantic_adapter.campaign_submarine_grid(location)
++                else:
++                    self.view.update(image=self.device.image)
+ 
+                 # Arrive
+                 arrive_checker = grid.predict_submarine_move()
+@@ -1202,6 +1299,13 @@ class Fleet(Camera, AmbushHandler):
+         # Hunt zone view re-enabled by game, after entering sub move mode
+         self.strategy_set_execute(sub_view=False)
+         self.strategy_close()
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if result and semantic_adapter is not None:
++            state = semantic_adapter.campaign_camera_state()
++            if state.submarine is None:
++                raise MapDetectionError('Semantic submarine disappeared after deployment')
++            self.fleet_submarine = location_ensure(state.submarine.node)
++            self.update()
+         return result
+ 
+     def submarine_move_near_boss(self, boss):
+diff --git a/module/map/map.py b/module/map/map.py
+index 307fe59c1760e5c12e39421b7ba5f5f0b8078066..9dd442c6916d9ea4b3da18a93da37c24b42cb217 100644
+--- a/module/map/map.py
++++ b/module/map/map.py
+@@ -30,6 +30,15 @@ class Map(Fleet):
+             self.emotion.wait(fleet_index=self.fleet_current_index)
+         self.goto(grid, expected=expected)
+ 
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if (
++            semantic_adapter is not None
++            and expected == 'combat_boss'
++            and semantic_adapter.campaign_boss_returned_to_stage()
++        ):
++            logger.info('Semantic boss clear skips map-only post scan')
++            return self.battle_count >= battle_count
++
+         self.full_scan()
+         self.find_path_initial()
+         self.map.show_cost()
+@@ -339,6 +348,12 @@ class Map(Fleet):
+             grids = grids.sort('weight', 'cost')
+             logger.info('Grids: %s' % str(grids))
+             self.clear_chosen_enemy(grids[0], expected='boss')
++            semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++            if (
++                semantic_adapter is not None
++                and semantic_adapter.campaign_boss_returned_to_stage()
++            ):
++                return True
+ 
+         logger.warning('BOSS not detected, trying all boss spawn point.')
+         return self.clear_potential_boss()
+diff --git a/module/map/map_fleet_preparation.py b/module/map/map_fleet_preparation.py
+index e0f8e6bffe7136fe32c13b2430fd27da6d7856c2..180040e06643b17e2aa47dadd1ea1644ca88a7ff 100644
+--- a/module/map/map_fleet_preparation.py
++++ b/module/map/map_fleet_preparation.py
+@@ -46,11 +46,29 @@ class FleetOperator:
+     def __str__(self):
+         return str(self._choose)[:-7]
+ 
++    def _semantic_adapter(self):
++        return getattr(self.main.device, 'semantic_adapter', None)
++
++    def _semantic_row_key(self):
++        name = getattr(self._choose, 'name', str(self._choose))
++        try:
++            return {
++                'FLEET_1_CHOOSE': 'fleet1',
++                'FLEET_2_CHOOSE': 'fleet2',
++                'SUBMARINE_CHOOSE': 'submarine',
++            }[name]
++        except KeyError as exc:
++            raise ValueError(f'Unknown semantic fleet row: {name}') from exc
++
+     def allow(self):
+         """
+         Returns:
+             bool: If current fleet is allow to be chosen.
+         """
++        semantic_adapter = self._semantic_adapter()
++        if semantic_adapter is not None:
++            return semantic_adapter.campaign_fleet_row_allowed(
++                self._semantic_row_key())
+         return self.main.appear(self._clear, offset=FleetOperator.OFFSET)
+ 
+     def is_hard(self):
+@@ -58,6 +76,10 @@ class FleetOperator:
+         Returns:
+             bool: Whether to have a recommend. If so, this stage is a hard campaign.
+         """
++        semantic_adapter = self._semantic_adapter()
++        if semantic_adapter is not None:
++            return semantic_adapter.campaign_fleet_operator_is_hard(
++                self._semantic_row_key())
+         return self.main.appear(self._advice, offset=FleetOperator.OFFSET)
+ 
+     def is_hard_satisfied(self):
+@@ -70,6 +92,10 @@ class FleetOperator:
+             bool: If current fleet satisfies hard restrictions.
+                 Or None if this is not a hard mode
+         """
++        semantic_adapter = self._semantic_adapter()
++        if semantic_adapter is not None:
++            return semantic_adapter.campaign_fleet_operator_hard_satisfied(
++                self._semantic_row_key())
+         if not self.is_hard():
+             return None
+ 
+@@ -128,6 +154,14 @@ class FleetOperator:
+                 click_timer.reset()
+ 
+     def update_options(self):
++        session = self._semantic_adapter()
++        if session is not None:
++            self.options = {}
++            for index, selected in session.campaign_fleet_options(self._semantic_row_key()):
++                option = Button(area=(), color=(), button=(), name=f'{self._bar}_INDEX_{index}')
++                option.selected = selected
++                self.options[index] = option
++            return
+         det = FleetBarDetector(self.main, bar=self._bar, choose=self._choose)
+         self.options, self.options_error = det.get_options()
+ 
+@@ -237,6 +271,11 @@ class FleetOperator:
+         Returns:
+             bool: If has selected to any fleet.
+         """
++        semantic_adapter = self._semantic_adapter()
++        if semantic_adapter is not None:
++            return semantic_adapter.campaign_fleet_operator_in_use(
++                self._semantic_row_key())
++
+         # Handle the info bar of auto search info.
+         # if area_cross_area(self._in_use.area, INFO_BAR_1.area):
+         #     self.main.handle_info_bar()
+@@ -269,6 +308,16 @@ class FleetOperator:
+             index (int): Fleet index, 1-6.
+         """
+         logger.info(f'Fleet {self} set to {index}')
++        semantic_adapter = self._semantic_adapter()
++        if semantic_adapter is not None:
++            selected = semantic_adapter.campaign_fleet_operator_selected_fleet(
++                self._semantic_row_key()
++            )
++            if selected == index:
++                return
++            self.open()
++            self.click(index)
++            return
+         self.open()
+         self.click(index)
+ 
+diff --git a/module/map/map_operation.py b/module/map/map_operation.py
+index 8b1ad81024e7ba530df1959f83471fba07de0307..449ee65ecacec07c8c88736f3b4b58e50313c0c1 100644
+--- a/module/map/map_operation.py
++++ b/module/map/map_operation.py
+@@ -1,4 +1,5 @@
+ import cv2
++import os
+ 
+ from module.base.timer import Timer
+ from module.exception import CampaignEnd, RequestHumanTakeover, ScriptEnd
+@@ -116,14 +117,16 @@ class MapOperation(MysteryHandler, FleetPreparation, Retirement, FastForwardHand
+         map_click = 0
+         fleet_click = 0
+         checked_in_map = False
++        resume_after_dock = False
+         self.stage_entrance = button
+         entrance_offset = 0
+-        if self.config.MAP_HAS_MODE_SWITCH:
++        if getattr(self.device, 'semantic_adapter', None) is None and self.config.MAP_HAS_MODE_SWITCH:
+             # Switching difficulty changes the icon color. Reuse the image captured by CampaignOcr.
+             button._match_init = True
+             entrance_offset = (5, 5)  # An equal-sized blank crop can score 1.0 in Button.match().
+         self.map_clear_percentage_prev = -1
+         self.map_clear_percentage_timer.reset()
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
+ 
+         with self.stat.new(
+                 genre=self.config.campaign_name, method=self.config.DropRecord_CombatRecord
+@@ -134,6 +137,21 @@ class MapOperation(MysteryHandler, FleetPreparation, Retirement, FastForwardHand
+                 else:
+                     self.device.screenshot()
+ 
++                # A transient NetworkDown/HostNotFound prompt can interrupt
++                # any pre-sortie state.  In semantic mode the shared popup
++                # assets are accepted only when the observer proves the exact
++                # reconnect text, both button labels, and topmost raycasts.
++                # Recover before asking page-specific campaign questions so a
++                # harmless disconnect does not look like stage identity loss.
++                if (
++                    semantic_adapter is not None
++                    and self.handle_popup_confirm('CAMPAIGN_RECONNECT')
++                ):
++                    campaign_timer.reset()
++                    map_timer.reset()
++                    fleet_timer.reset()
++                    continue
++
+                 # Check errors
+                 if campaign_click > 5:
+                     logger.critical(f"Failed to enter {button}, too many click on {button}")
+@@ -155,6 +173,266 @@ class MapOperation(MysteryHandler, FleetPreparation, Retirement, FastForwardHand
+                 else:
+                     checked_in_map = True
+ 
++                # Semantic campaign validation follows the same ALAS states.
++                # Each later input boundary remains independently budgeted.
++                if (
++                    semantic_adapter is not None
++                    and semantic_adapter.campaign_pre_sortie_active()
++                ):
++                    logger.info('Semantic pre-sortie: scan fleet preparation')
++                    if (semantic_adapter.campaign_dock_full_visible()
++                            or semantic_adapter.campaign_retirement_visible()):
++                        # Preserve ALAS's configured one-click-retire versus
++                        # enhancement state machine. The adapter maps only the
++                        # exact labelled non-premium entry choices; dock
++                        # expansion remains unavailable.
++                        if self.handle_retirement():
++                            if semantic_adapter.campaign_sortie_committed() and self.map_is_auto_search:
++                                # Dock exit invalidates this frame. The map and its
++                                # OFF control can return on separate screenshots.
++                                semantic_adapter.prepare_campaign_run()
++                                resume_after_dock = True
++                            elif self.is_in_map():
++                                self.handle_auto_search_map_option()
++                            else:
++                                semantic_adapter.prepare_campaign_run()
++                        campaign_timer.reset()
++                        fleet_timer.reset()
++                        continue
++                    if self.handle_2x_book_popup():
++                        campaign_timer.reset()
++                        continue
++                    if semantic_adapter.campaign_sortie_committed():
++                        archive_receipt = (
++                            semantic_adapter
++                            .confirm_war_archives_entry_if_present()
++                        )
++                        if archive_receipt is not None:
++                            logger.info(
++                                'Semantic WarArchives entry confirmed: '
++                                f'{archive_receipt.semantic_id}, '
++                                f'generation={archive_receipt.generation}'
++                            )
++                            continue
++                        if self.is_in_auto_search_menu():
++                            if mode == 'hard':
++                                receipt = (
++                                    semantic_adapter
++                                    .continue_campaign_hard_auto_search()
++                                )
++                                logger.info(
++                                    'Semantic official auto-search continue: '
++                                    f'{receipt.semantic_id}, '
++                                    f'generation={receipt.generation}'
++                                )
++                                campaign_timer.reset()
++                                continue
++                            logger.info(
++                                'Semantic official auto-search result menu; '
++                                'defer to original continue/exit handling'
++                            )
++                        elif self.map_is_auto_search:
++                            if (resume_after_dock and self.is_in_map()
++                                    and self.handle_auto_search_map_option()):
++                                resume_after_dock = False
++                                continue
++                            if semantic_adapter.campaign_auto_search_running():
++                                proof = (
++                                    semantic_adapter
++                                    .confirm_campaign_auto_search_started()
++                                )
++                                logger.info(
++                                    'Semantic official auto-search started: '
++                                    f'{proof.stage_code}, '
++                                    f'{proof.prepared_fleets}, '
++                                    f'{proof.sortie_generation}'
++                                    f'->{proof.map_generation}, '
++                                    f'root={proof.map_root_path}'
++                                )
++                                break
++                            # The restored client can expose LevelGrid briefly
++                            # before AutoSearchBattle/AutoSearchFight. Once an
++                            # official-auto sortie is authorized, that typed
++                            # transition must never downgrade to manual-map
++                            # confirmation.
++                            continue
++                        elif self.is_in_map():
++                            proof = semantic_adapter.confirm_campaign_sortie()
++                            logger.info(
++                                f'Semantic campaign sortie proof: '
++                                f'{proof.stage_code}, {proof.initial_fleets}'
++                                f'->{proof.prepared_fleets}, '
++                                f'mutations={proof.mutation_semantic_ids}, '
++                                f'oil={proof.oil_before_sortie}>='
++                                f'{proof.required_oil}, '
++                                f'{proof.sortie_generation}'
++                                f'->{proof.map_generation}, '
++                                f'root={proof.map_root_path}'
++                            )
++                            # Sortie qualification used to stop here. The
++                            # top-down adapter now owns the subsequent exact
++                            # map/combat/result states as well, so leave the
++                            # entry loop normally and let CampaignBase run.
++                            break
++                        else:
++                            continue
++                    if self.appear(FLEET_PREPARATION, offset=(20, 50)):
++                        fleet_authorized = False
++                        sortie_clicked = False
++                        try:
++                            fleet_authorized = (
++                                semantic_adapter.authorize_campaign_fleet_preparation(
++                                    self.config.Fleet_Fleet1,
++                                    self.config.Fleet_Fleet2,
++                                    self.config.Submarine_Fleet,
++                                )
++                            )
++                            if fleet_authorized:
++                                if self.config.Campaign_Mode == 'hard':
++                                    semantic_adapter.prepare_campaign_hard_fleets()
++                                if semantic_adapter.campaign_fleet_preparation_required():
++                                    self.fleet_preparation()
++                                semantic_adapter.confirm_campaign_fleet_selection()
++                                self.handle_auto_submarine_call_disable()
++                                self.handle_auto_search_setting()
++                                self.handle_2x_book_setting(mode='prep')
++                                self.map_fleet_checked = True
++                                if semantic_adapter.authorize_campaign_sortie(
++                                    use_auto_search=self.map_is_auto_search,
++                                    use_2x_book=self.map_is_2x_book,
++                                    submarine_mode=self.config.Submarine_Mode,
++                                    fleet_order=self.config.Fleet_FleetOrder,
++                                ):
++                                    self.device.click(FLEET_PREPARATION)
++                                    fleet_click += 1
++                                    fleet_timer.reset()
++                                    campaign_timer.reset()
++                                    sortie_clicked = True
++                        except Exception as exc:
++                            logger.warning(
++                                f'Semantic campaign sortie admission failed: '
++                                f'{type(exc).__name__}: {exc}'
++                            )
++                            raise
++                        finally:
++                            if not sortie_clicked:
++                                try:
++                                    semantic_adapter.close_campaign_fleet_dropdown_for_rollback()
++                                finally:
++                                    self.enter_map_cancel(skip_first_screenshot=False)
++                        if sortie_clicked:
++                            # The exact, budgeted semantic sortie may stream
++                            # through CombatLoadUI for over a minute.  Give
++                            # ALAS's existing bounded long-wait watchdog the
++                            # same passive window without admitting input.
++                            self.device.stuck_record_add(
++                                'SEMANTIC_CAMPAIGN_SORTIE_TRANSITION'
++                            )
++                            continue
++                        if fleet_authorized:
++                            proof = semantic_adapter.confirm_campaign_fleet_preparation()
++                            logger.info(
++                                f'Semantic campaign fleet-preparation proof: '
++                                f'{proof.stage_code}, {proof.initial_fleets}'
++                                f'->{proof.prepared_fleets}, '
++                                f'mutations={proof.mutation_semantic_ids}, '
++                                f'{proof.cancel_generation}'
++                                f'->{proof.restored_generation}'
++                            )
++                        else:
++                            proof = semantic_adapter.confirm_campaign_pre_sortie()
++                            logger.info(
++                                f'Semantic campaign pre-sortie proof: '
++                                f'{proof.stage_code}, {proof.preparation_kind}, '
++                                f'{proof.entry_generation}'
++                                f'->{proof.cancel_generation}'
++                                f'->{proof.restored_generation}'
++                            )
++                        raise ScriptEnd(
++                            'Semantic campaign pre-sortie validation complete'
++                        )
++                    logger.info('Semantic pre-sortie: scan map preparation')
++                    prep_button = self.handle_map_preparation()
++                    if prep_button:
++                        logger.info('Semantic pre-sortie: map preparation active')
++                        observed_mode = (
++                            semantic_adapter.campaign_map_preparation_mode_state()
++                            if self.config.MAP_HAS_MODE_SWITCH
++                            else self.config.Campaign_Mode
++                        )
++                        if observed_mode != self.config.Campaign_Mode:
++                            receipt = (
++                                semantic_adapter.set_campaign_map_preparation_mode(
++                                    self.config.Campaign_Mode
++                                )
++                            )
++                            logger.info(
++                                'Semantic campaign mode switch: '
++                                f'{observed_mode}->{self.config.Campaign_Mode}, '
++                                f'generation={receipt.generation}'
++                            )
++                            # The shared A/B entrance remounts the C/D detail
++                            # hierarchy. Re-read every subsequent decision from
++                            # the new immutable semantic frame.
++                            continue
++                        if (self.config.MAP_IS_ONE_TIME_STAGE
++                                and self.config.Campaign_Name.lower() == 'sp'):
++                            # Original SP uses AUTO_SEARCH, not a progress bar,
++                            # to identify clear mode. Keep its native decision.
++                            self.map_has_clear_mode = (
++                                semantic_adapter.campaign_auto_search_selected()
++                                and semantic_adapter.campaign_clear_mode_available())
++                        else:
++                            self.map_clear_percentage = (
++                                semantic_adapter.campaign_map_clear_percentage()
++                            )
++                            self.map_is_100_percent_clear = self.map_clear_percentage > 0.95
++                            self.map_has_clear_mode = (
++                                self.map_is_100_percent_clear
++                                and semantic_adapter.campaign_clear_mode_available())
++                        self.handle_fast_forward()
++                        auto_search_selected = (
++                            semantic_adapter.campaign_auto_search_selected()
++                        )
++                        logger.attr('SemanticAutoSearch', auto_search_selected)
++                        if auto_search_selected != self.map_is_auto_search:
++                            if (
++                                os.environ.get(
++                                    'ALAS_SEMANTIC_HARD_MANUAL_CLEAR') == '1'
++                                and auto_search_selected
++                                and not self.map_is_auto_search
++                            ):
++                                # On a not-yet-cleared Hard stage this shared
++                                # AutoFight control enables official automation
++                                # inside each battle; it does not grant map
++                                # auto-search. Preserve it while ALAS owns map
++                                # movement manually.
++                                logger.info(
++                                    'Preserve official battle AutoFight for '
++                                    'manual hard-map clear')
++                            else:
++                                self.handle_auto_search()
++                                # Re-enter the ALAS observation loop and require a
++                                # fresh typed postcondition before proceeding.
++                                continue
++                        logger.info('Semantic pre-sortie: click map preparation')
++                        self.device.click(prep_button)
++                        self.map_fleet_checked = False
++                        map_click += 1
++                        map_timer.reset()
++                        campaign_timer.reset()
++                        continue
++                    # A semantic observation can advance between two appear()
++                    # calls.  Once map preparation is committed, never let an
++                    # unhandled transition generation fall through to the
++                    # original fleet/sortie input branches below.  Earlier
++                    # ALAS navigation and recovery states remain unchanged.
++                    if (
++                        not self.is_in_auto_search_menu()
++                        and semantic_adapter.campaign_map_preparation_committed()
++                    ):
++                        continue
++
+                 # Accidental clicks
+                 if self.appear(DAILY_CHECK, offset=(20, 20), interval=3):
+                     logger.info(f'{DAILY_CHECK} -> {BACK_ARROW}')
+@@ -433,6 +711,13 @@ class MapOperation(MysteryHandler, FleetPreparation, Retirement, FastForwardHand
+         """
+         Click to skip the animation when cat attacks.
+         """
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if (
++            semantic_adapter is not None
++            and (semantic_adapter.campaign_combat_active()
++                 or semantic_adapter.campaign_auto_search_owned())
++        ):
++            return False
+         if not self.map_cat_attack_timer.reached():
+             return False
+         if self.image_color_count(MAP_CAT_ATTACK, color=(255, 231, 123), threshold=30, count=100):

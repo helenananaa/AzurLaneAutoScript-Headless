@@ -1,0 +1,431 @@
+{
+  "schema": "alas-headless.upstream-migration-review/v1",
+  "date": "2026-12-23",
+  "scope": "Bounded, local Windows host with WSL Redroid. Observed tasks only.",
+  "build": {
+    "previous_upstream": "81ccf63b4540f00241628c82a58c02c7a2bb11af",
+    "previous_members": 287,
+    "upstream_commit": "d6b0e87e0ae7783231e72d7b3a283f951fc37928",
+    "combined_sha256": "72317de14428d4ed0e7aaa5f99c8d4a59cf7131708ccc717a3a6fb36cfdbac79",
+    "manifest_sha256": "d7dfa54d4516f66764cdd0c78e6197cd8ff99f6fc1db4203189b14716db02248",
+    "member_count": 35,
+    "files": 149,
+    "compiled_python_files": 149,
+    "fresh_install_matched": true,
+    "module_reversal": {
+      "reverse_order_module_count": 35,
+      "matching_files": 149,
+      "restored_pristine_files": 149
+    }
+  },
+  "offline": {
+    "profiles": {
+      "cn": {
+        "legacy_entries_preserved": 50,
+        "scheduled": 58,
+        "web_value_checks": 2191,
+        "enabled_before_and_after": 25,
+        "newly_enabled_tasks": [],
+        "device_binding_preserved": true,
+        "original_file_unchanged": true,
+        "disabled_campaign_defaults_resolved": 0,
+        "removed_non_storage_non_scheduler_fields": 0
+      },
+      "en": {
+        "legacy_entries_preserved": 50,
+        "scheduled": 58,
+        "web_value_checks": 2191,
+        "enabled_before_and_after": 21,
+        "newly_enabled_tasks": [],
+        "device_binding_preserved": true,
+        "original_file_unchanged": true,
+        "disabled_campaign_defaults_resolved": 12,
+        "removed_non_storage_non_scheduler_fields": 0
+      }
+    },
+    "configuration": {
+      "field_count": 319,
+      "panel_count": 70,
+      "panel_field_instance_count": 1306
+    },
+    "field_classes": {
+      "complete": 55,
+      "declared_only": 0,
+      "live_partial": 149,
+      "offline_only": 64,
+      "unsupported": 51
+    },
+    "login_scenarios": 4,
+    "frame_clock_verified": true,
+    "unclassified_pixel_accesses": 0,
+    "classified_pixel_accesses": 1,
+    "verified_no_device_suites": [
+      "awaken_config",
+      "battle_pass_config",
+      "benchmark_config",
+      "buy_furniture_config",
+      "campaign_clear_mode_config",
+      "campaign_switch_config",
+      "coalition_config",
+      "commission_config",
+      "configuration_attack_matrix",
+      "daemon_config",
+      "daily_config",
+      "data_key_config",
+      "dorm_config",
+      "emotion_config",
+      "emulator_info_config",
+      "enemy_priority_config",
+      "equipment_code_config",
+      "event_daily_config",
+      "event_general_config",
+      "event_shared_entry",
+      "exercise_config",
+      "fleet_config",
+      "gacha_config",
+      "game_manager_config",
+      "gems_farming_config",
+      "general_shop_config",
+      "guild_config",
+      "guild_shop_config",
+      "handle_error_config",
+      "hard_config",
+      "hospital_config",
+      "hp_control_config",
+      "mail_config",
+      "main_campaign_routes",
+      "main_shared_config",
+      "medal_shop_config",
+      "meowfficer_config",
+      "onepush_config",
+      "opsi_task_config",
+      "optimization_config",
+      "private_quarters_config",
+      "raid_config",
+      "research_config",
+      "retirement_config",
+      "reward_config",
+      "scheduler_contract",
+      "screenshot_error_config",
+      "shipyard_config",
+      "stop_conditions",
+      "submarine_config",
+      "supply_pack_config",
+      "tactical_config"
+    ],
+    "windows_worker": {
+      "passed": 9908,
+      "skipped": 222,
+      "warnings": 398
+    },
+    "separate_host_suite": {
+      "passed": 155,
+      "skipped": 0,
+      "warnings": 2
+    },
+    "fresh_test_checkout_subset": {
+      "passed": 144,
+      "skipped": 0,
+      "warnings": 15
+    }
+  },
+  "device": {
+    "backend": "WSL Redroid x86_64",
+    "graphics": "ANGLE NULL",
+    "unity_extra": "-force-gfx-st",
+    "scheduler": "ALAS",
+    "lifecycle": "Stopped before and after each run. Isolated copies of existing profiles.",
+    "time_basis": "Local time (UTC+08:00)",
+    "runs": [
+      {
+        "phase": "initial_commission_probe",
+        "client": "cn",
+        "patch_sha256": "920be46c02469355a0cbcf1580310643d474c39299c55afa0fece3d346a7a477",
+        "differing_targets_vs_final": [
+          "module/daily/daily.py",
+          "module/shop/shop_merit.py"
+        ],
+        "seconds": 149.234,
+        "native_stop": true,
+        "cleanup_completed": true,
+        "tasks_returned": [
+          {
+            "name": "Restart",
+            "actions": 3,
+            "native_taps": 0
+          },
+          {
+            "name": "Commission",
+            "actions": 1,
+            "native_taps": 1
+          },
+          {
+            "name": "Commission",
+            "actions": 0,
+            "native_taps": 0
+          },
+          {
+            "name": "Commission",
+            "actions": 0,
+            "native_taps": 0
+          }
+        ],
+        "qualification": "Commission had no reward grant in this diagnostic. Three returns, no collection or dispatch. Excluded from successful task evidence."
+      },
+      {
+        "phase": "daily_execution",
+        "client": "cn",
+        "patch_sha256": "920be46c02469355a0cbcf1580310643d474c39299c55afa0fece3d346a7a477",
+        "differing_targets_vs_final": [
+          "module/daily/daily.py",
+          "module/shop/shop_merit.py"
+        ],
+        "seconds": 224.172,
+        "native_stop": true,
+        "cleanup_completed": true,
+        "tasks_returned": [
+          {
+            "name": "Restart",
+            "actions": 3,
+            "native_taps": 0,
+            "next_run": "2026-12-24 00:00:00"
+          },
+          {
+            "name": "Reward",
+            "actions": 10,
+            "native_taps": 10,
+            "next_run": "2026-12-24 00:59:40"
+          },
+          {
+            "name": "Freebies",
+            "actions": 5,
+            "native_taps": 5,
+            "next_run": "2026-12-24 00:00:00"
+          },
+          {
+            "name": "Daily",
+            "actions": 26,
+            "native_taps": 26,
+            "next_run": "2026-12-24 00:00:00",
+            "quick_execution_receipts": [
+              "daily/execute/tactical_training/stage/1/quick/all",
+              "daily/execute/fierce_assault/stage/1/quick/all"
+            ]
+          }
+        ]
+      },
+      {
+        "phase": "daily_execution",
+        "client": "en",
+        "patch_sha256": "920be46c02469355a0cbcf1580310643d474c39299c55afa0fece3d346a7a477",
+        "differing_targets_vs_final": [
+          "module/daily/daily.py",
+          "module/shop/shop_merit.py"
+        ],
+        "seconds": 248.89,
+        "native_stop": true,
+        "cleanup_completed": true,
+        "tasks_returned": [
+          {
+            "name": "Restart",
+            "actions": 4,
+            "native_taps": 0,
+            "next_run": "2026-12-24 15:00:00"
+          },
+          {
+            "name": "Reward",
+            "actions": 10,
+            "native_taps": 10,
+            "next_run": "2026-12-24 01:04:26"
+          },
+          {
+            "name": "Freebies",
+            "actions": 5,
+            "native_taps": 5,
+            "next_run": "2026-12-24 15:00:00"
+          },
+          {
+            "name": "Daily",
+            "actions": 43,
+            "native_taps": 43,
+            "next_run": "2026-12-24 15:00:00",
+            "quick_execution_receipts": [
+              "daily/execute/tactical_training/stage/1/quick/all",
+              "daily/execute/fierce_assault/stage/1/quick/all",
+              "daily/execute/module_development/stage/1/quick/all",
+              "daily/execute/supply_line_disruption/stage/1/quick/all"
+            ]
+          }
+        ]
+      },
+      {
+        "phase": "hard",
+        "client": "cn",
+        "patch_sha256": "59038719d63377df0df358978ff5a43c351fb81806abdcbe787efa1648d38b98",
+        "differing_targets_vs_final": [
+          "module/shop/shop_merit.py"
+        ],
+        "seconds": 474.172,
+        "native_stop": true,
+        "cleanup_completed": true,
+        "tasks_returned": [
+          {
+            "name": "Restart",
+            "actions": 3,
+            "native_taps": 0,
+            "next_run": "2026-12-24 00:00:00"
+          },
+          {
+            "name": "Daily",
+            "actions": 11,
+            "native_taps": 11,
+            "next_run": "2026-12-24 00:00:00"
+          },
+          {
+            "name": "Hard",
+            "actions": 12,
+            "native_taps": 15,
+            "next_run": "2026-12-24 00:00:00"
+          }
+        ],
+        "daily_101_placeholder_skipped": true,
+        "hard": {
+          "stage": "12-4",
+          "combat_results": 3,
+          "campaign_ends": 3,
+          "native_continues": 2,
+          "reward_exit": 1
+        }
+      },
+      {
+        "phase": "hard",
+        "client": "en",
+        "patch_sha256": "59038719d63377df0df358978ff5a43c351fb81806abdcbe787efa1648d38b98",
+        "differing_targets_vs_final": [
+          "module/shop/shop_merit.py"
+        ],
+        "seconds": 389.281,
+        "native_stop": true,
+        "cleanup_completed": true,
+        "tasks_returned": [
+          {
+            "name": "Restart",
+            "actions": 2,
+            "native_taps": 0,
+            "next_run": "2026-12-24 15:00:00"
+          },
+          {
+            "name": "Daily",
+            "actions": 11,
+            "native_taps": 11,
+            "next_run": "2026-12-24 15:00:00"
+          },
+          {
+            "name": "Hard",
+            "actions": 9,
+            "native_taps": 12,
+            "next_run": "2026-12-24 15:00:00"
+          }
+        ],
+        "daily_101_placeholder_skipped": true,
+        "hard": {
+          "stage": "12-2",
+          "combat_results": 3,
+          "campaign_ends": 3,
+          "native_continues": 2,
+          "reward_exit": 1
+        }
+      },
+      {
+        "phase": "final",
+        "client": "en",
+        "patch_sha256": "72317de14428d4ed0e7aaa5f99c8d4a59cf7131708ccc717a3a6fb36cfdbac79",
+        "differing_targets_vs_final": [],
+        "seconds": 166.875,
+        "native_stop": true,
+        "cleanup_completed": true,
+        "tasks_returned": [
+          {
+            "name": "Restart",
+            "actions": 2,
+            "native_taps": 0,
+            "next_run": "2026-12-24 15:00:00"
+          },
+          {
+            "name": "Reward",
+            "actions": 16,
+            "native_taps": 16,
+            "next_run": "2026-12-24 01:19:05"
+          },
+          {
+            "name": "Freebies",
+            "actions": 5,
+            "native_taps": 5,
+            "next_run": "2026-12-24 15:00:00"
+          },
+          {
+            "name": "Daily",
+            "actions": 11,
+            "native_taps": 11,
+            "next_run": "2026-12-24 15:00:00"
+          }
+        ],
+        "daily_101_placeholder_skipped": true
+      },
+      {
+        "phase": "final",
+        "client": "cn",
+        "patch_sha256": "72317de14428d4ed0e7aaa5f99c8d4a59cf7131708ccc717a3a6fb36cfdbac79",
+        "differing_targets_vs_final": [],
+        "seconds": 285.453,
+        "native_stop": true,
+        "cleanup_completed": true,
+        "tasks_returned": [
+          {
+            "name": "Restart",
+            "actions": 3,
+            "native_taps": 0,
+            "next_run": "2026-12-24 00:00:00"
+          },
+          {
+            "name": "Commission",
+            "actions": 46,
+            "native_taps": 46,
+            "next_run": "2026-12-23 23:33:47"
+          },
+          {
+            "name": "Reward",
+            "actions": 15,
+            "native_taps": 15,
+            "next_run": "2026-12-24 01:56:55"
+          },
+          {
+            "name": "Freebies",
+            "actions": 5,
+            "native_taps": 5,
+            "next_run": "2026-12-24 00:00:00"
+          },
+          {
+            "name": "Daily",
+            "actions": 11,
+            "native_taps": 11,
+            "next_run": "2026-12-24 00:00:00"
+          }
+        ],
+        "daily_101_placeholder_skipped": true,
+        "commissions": {
+          "completed_before_claim": 4,
+          "completed_after_claim": 0,
+          "new_ongoing": 4
+        }
+      }
+    ]
+  },
+  "excluded": [
+    "Island gameplay",
+    "EventShop gameplay",
+    "automatic purchase of unobtained ships",
+    "unattended soak",
+    "MuMu and other runtime qualification"
+  ]
+}

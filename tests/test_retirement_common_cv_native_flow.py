@@ -8,7 +8,6 @@ No record here is live-device qualification.
 import ast
 from copy import deepcopy
 from dataclasses import replace
-from pathlib import Path
 from types import MethodType, SimpleNamespace as N
 from unittest.mock import Mock, patch
 
@@ -21,20 +20,28 @@ from alas_headless.oracle.old_retirement_dialog import NativeOldRetirementDialog
 from tests.semantic_support.observer_fixtures import set_retirement_selection, set_retirement_settings, make_text
 from tests.test_dock_equipment_disassembly import equipment, confirmation, award
 
-from tests.semantic_support.common_cv import rig as make_rig, native_host, NATIVE_FIXTURE
+from tests.semantic_support.common_cv import current_methods, rig as make_rig, native_host, NATIVE_FIXTURE
 
 
-def test_qualified_native_methods_match_current_local_runtime_when_available():
-    current = Path('E:/Runtime/ALAS/redroid-live-20261022/module/retire/retirement.py')
-    if not current.is_file():
-        pytest.skip('local qualified native tree unavailable')
-    def methods(path):
-        cls = next(node for node in ast.parse(path.read_text(encoding='utf-8')).body
-                   if isinstance(node, ast.ClassDef) and node.name == 'Retirement')
-        return {node.name: node for node in cls.body if isinstance(node, ast.FunctionDef)}
-    expected, actual = methods(NATIVE_FIXTURE), methods(current)
-    assert all(ast.dump(node, include_attributes=False) == ast.dump(actual[name], include_attributes=False)
-               for name, node in expected.items())
+def test_retirement_confirmation_preserves_qualified_methods_with_new_selector():
+    before = NATIVE_FIXTURE.read_text(encoding='utf-8').replace(
+        'self.retire_keep_common_cv', 'self._retire_keep_common_cv')
+    previous = next(c for c in ast.parse(before).body if isinstance(c, ast.ClassDef) and c.name == 'Retirement')
+    current = {f.name: ast.dump(f) for f in current_methods().body if isinstance(f, ast.FunctionDef)}
+    for node in previous.body:
+        if isinstance(node, ast.FunctionDef) and node.name != 'retirement_get_common_rarity_cv_in_page':
+            assert current[node.name] == ast.dump(node), node.name
+
+
+@pytest.mark.parametrize('selector,expected', [
+    ('', []), ('any', ['BOGUE', 'HERMES', 'LANGLEY', 'RANGER']),
+    ('bogue', ['BOGUE']), ('hermes', ['HERMES']), ('langley', ['LANGLEY']), ('ranger', ['RANGER']),
+])
+def test_current_retirement_selector_only_searches_requested_ships(selector, expected):
+    session = N(refresh_frame=Mock(), retirement_match_common_cv=Mock(return_value=None))
+    host = native_host(session, selector)
+    assert host.retirement_get_common_rarity_cv_in_page() is None
+    assert [call.args[0] for call in session.retirement_match_common_cv.call_args_list] == expected
 
 
 def flow(monkeypatch, mode, *, only_one=False, unknown_ship=False, callback_noop=False):
@@ -89,7 +96,7 @@ def flow(monkeypatch, mode, *, only_one=False, unknown_ship=False, callback_noop
     host.config.__dict__.update(OldRetire_SR=False, OldRetire_SSR=False,
         Retirement_RetireMode='old_retire' if mode == 'old' else 'one_click_retire', SERVER='cn',
         OneClickRetire_KeepLimitBreak='keep_limit_break')
-    host.__dict__.update(_unable_to_enhance=False, retire_keep_common_cv=True,
+    host.__dict__.update(_unable_to_enhance=False,
         interval_clear=Mock(), interval_reset=Mock(), popup_interval_clear=Mock(),
         handle_popup_confirm=Mock(return_value=False),
         appear=lambda alias, **kw: r.delegate.appear(alias),
@@ -113,8 +120,7 @@ def flow(monkeypatch, mode, *, only_one=False, unknown_ship=False, callback_noop
         def reached(self):
             return model['clock'] - self.since >= self.seconds
     namespace['Timer'] = Timer
-    source = NATIVE_FIXTURE.read_text(encoding='utf-8')
-    cls = next(n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == 'Retirement')
+    cls = current_methods()
     methods = [n for n in cls.body if isinstance(n, ast.FunctionDef)
                and n.name in ('_retirement_confirm', 'retire_ships_one_click', 'retire_ships_old')]
     for node in methods:
@@ -286,7 +292,7 @@ def test_new_native_entry_refuses_legacy_observer_before_settings_or_selection(m
 
 def test_new_native_unprotected_path_keeps_older_sdk_call_shape(monkeypatch):
     r, host, model, invoke = flow(monkeypatch, 'oneclick')
-    host.retire_keep_common_cv = False
+    host._retire_keep_common_cv = ''
     calls = []
     old_sdk = N(retire_ships_one_click=lambda **kw: calls.append(kw) or 4)
     with patch('alas_headless.current_semantic_session', return_value=old_sdk):

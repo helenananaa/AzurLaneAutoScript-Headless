@@ -2,6 +2,8 @@ import ast
 import unittest
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.alas_hard_config_contract import (
     HARD_STAGES,
     validate_alas_hard_config,
@@ -11,7 +13,7 @@ from scripts.python.verify_alas_hard_config import verify_clean_upstream
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINNED_UPSTREAM = Path(r"E:\Disk0Merged\H\program\AzurLaneAutoScript-upstream-readonly")
+PINNED_UPSTREAM = pinned_alas_root()
 
 
 class AlasHardConfigTests(unittest.TestCase):
@@ -79,7 +81,7 @@ class AlasHardConfigTests(unittest.TestCase):
 
     def test_patch_gates_before_semantic_scope_and_original_run(self):
         patch = ROOT.joinpath(
-            "integration/alas/series/0080-current-task-flow-ports.patch"
+            "integration/alas/series/sortie/campaign.patch"
         ).read_text(encoding="utf-8")
         guard = patch.index("hard_config = validate_alas_hard_config(")
         scope = patch.index("semantic_adapter.begin_campaign_pre_sortie(", guard)

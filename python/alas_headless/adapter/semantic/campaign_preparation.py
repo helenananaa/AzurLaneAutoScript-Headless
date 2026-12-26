@@ -461,13 +461,13 @@ class CampaignPreparationAdapterPorts:
             # one is allowed on EN, but never recommend ships or remove subs.
             if operations:
                 from ..en_restart import current_profile
-                if current_profile.get() is not None:
+                if current_profile.get() is not None and not current_profile.get().native_schedule:
                     from ...oracle.errors import SemanticHardStageUnavailable
                     raise SemanticHardStageUnavailable("EN Hard requires ready fleets and an empty submarine row")
             context.required_fleet_mutations = len(operations)
             context.expected_fleet_mutations = tuple(operations)
             remaining = self._action_ledger.remaining("campaign.fleet_mutation")
-            if operations and remaining < len(operations):
+            if operations and remaining is not None and remaining < len(operations):
                 self._require_action_grant("campaign.fleet_mutation")
                 raise AlasSemanticActionDeferred(
                     "campaign fleet mutation budget is below the hard fleet "
@@ -543,7 +543,7 @@ class CampaignPreparationAdapterPorts:
         context.required_fleet_mutations = len(operations)
         context.expected_fleet_mutations = tuple(operations)
         remaining = self._action_ledger.remaining("campaign.fleet_mutation")
-        if operations and remaining < len(operations):
+        if operations and remaining is not None and remaining < len(operations):
             self._require_action_grant("campaign.fleet_mutation")
             raise AlasSemanticActionDeferred(
                 "campaign fleet mutation budget is below the preflight requirement: "
@@ -673,6 +673,19 @@ class CampaignPreparationAdapterPorts:
 
     def campaign_fleet_dropdown_opened(self) -> bool:
         return self.oracle.campaign_fleet_dropdown_state() is not None
+
+    def campaign_fleet_options(self, row_key: str) -> Tuple[Tuple[int, bool], ...]:
+        """Project a single complete Unity dropdown into ALAS FleetOperator options."""
+        context = self._require_campaign_context()
+        state = self.oracle.campaign_fleet_dropdown_state()
+        if state is None:
+            return ()
+        if row_key not in ("fleet1", "fleet2", "submarine") or context.fleet_dropdown_row != row_key:
+            raise SemanticGateClosed("campaign fleet dropdown row identity changed")
+        total = 2 if row_key == "submarine" else 6
+        if len(state.options) != total:
+            raise SemanticGateClosed("campaign fleet dropdown size differs from row")
+        return tuple((i, i in state.active_indices) for i in range(1, total + 1))
 
     def campaign_fleet_selected_indices(self, row_key: str) -> List[int]:
         context = self._require_campaign_context()
@@ -1026,7 +1039,7 @@ class CampaignPreparationAdapterPorts:
             raise SemanticGateClosed("campaign sortie was already authorized")
         if not self._action_ledger.allowed("campaign.sortie"):
             return False
-        remaining_sorties = self._action_ledger.remaining("campaign.sortie")
+        prior_sorties = self._action_ledger.checkpoint("campaign.sortie")
         if context.mode not in ("normal", "hard"):
             raise SemanticGateClosed("campaign sortie mode is not reviewed")
         if context.prepared_fleet_state is None or context.requested_fleets is None:
@@ -1216,7 +1229,7 @@ class CampaignPreparationAdapterPorts:
             raise SemanticGateClosed("campaign sortie target is not actionable")
         context.sortie_authorized = True
         context.submarine_mode = submarine_mode
-        context.sortie_budget_before = remaining_sorties
+        context.sortie_budget_before = prior_sorties
         context.use_2x_book = use_2x_book
         return True
 
@@ -1231,7 +1244,7 @@ class CampaignPreparationAdapterPorts:
             not context.sortie_authorized
             or context.sortie_receipt is None
             or context.sortie_budget_before is None
-            or self._action_ledger.remaining("campaign.sortie") != context.sortie_budget_before - 1
+            or self._action_ledger.checkpoint("campaign.sortie") != context.sortie_budget_before - 1
             or context.initial_fleet_state is None
             or context.prepared_fleet_state is None
             or context.requested_fleets is None

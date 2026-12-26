@@ -113,15 +113,18 @@ def commission_names(model):
 def verify_hard_clear(reader, stage):
     """The hard chapter list carries an explicit clear flag for completed maps."""
     from ..oracle.errors import SemanticHardStageUnavailable
-    require(stage == "12-2", "unexpected hard entrance")
-    root = "UICamera/Canvas/UIMain/LevelMainScene(Clone)/float/levels/items/Chapter_11202/main"
+    import re
+    require(re.fullmatch(r"[1-9][0-9]*-[1-9][0-9]*", stage), "unexpected hard entrance")
+    chapter, number = map(int, stage.split("-"))
+    stage_id = 10000 + chapter * 100 + number
+    root = f"UICamera/Canvas/UIMain/LevelMainScene(Clone)/float/levels/items/Chapter_{stage_id}/main"
     require(reader.campaign_stage_state(stage).button.path == root, "wrong hard chapter entry")
     ui = reader.read_ui_state()
     require(not ui.image_truncated and not ui.skipped_count, "incomplete hard map")
     flags = [i for i in ui.images if i.path == root + "/circle/clear_flag"
              and i.active_in_hierarchy and i.active_and_enabled]
     if not flags:
-        raise SemanticHardStageUnavailable("EN Hard 12-2 needs a cleared map before auto-search")
+        raise SemanticHardStageUnavailable(f"EN Hard {stage} needs a cleared map before auto-search")
     require(len(flags) == 1 and not flags[0].truncated and flags[0].sprite == "clear_flag",
             "unrecognized hard clear indicator")
 

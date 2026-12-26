@@ -32,7 +32,7 @@ def test_native_receive_owns_next_screenshot_after_accepted_back(monkeypatch, fa
         session.refresh_frame()
     monkeypatch.setattr('alas_headless.current_semantic_session', lambda: session)
     resources = {name: name for name in (
-        'TACTICAL_CHECK', 'TACTICAL_CLASS_START', 'REWARD_2', 'REWARD_2_WHITE',
+        'TACTICAL_CHECK', 'TACTICAL_CHECK_2', 'page_tactical', 'TACTICAL_CLASS_START', 'REWARD_2', 'REWARD_2_WHITE',
         'REWARD_GOTO_TACTICAL', 'REWARD_GOTO_TACTICAL_WHITE', 'BOOK_EMPTY_POPUP',
         'MISSION_POPUP_GO', 'DOCK_CHECK', 'SKILL_CONFIRM', 'TACTICAL_META',
         'POPUP_CONFIRM', 'POPUP_CANCEL', 'GET_MISSION', 'ADD_NEW_STUDENT')}
@@ -43,6 +43,7 @@ def test_native_receive_owns_next_screenshot_after_accepted_back(monkeypatch, fa
     host = SimpleNamespace(config=SimpleNamespace(AddNewStudent_Enable=False),
         device=SimpleNamespace(screenshot=screenshot), _validate_tactical_config=Mock(),
         _tactical_get_finish=Mock(return_value=[1]), interval_clear=Mock(), interval_reset=Mock(),
+        ui_page_appear=lambda page, **kwargs: page == 'page_tactical' and not screenshots,
         appear=lambda resource, **kwargs: resource == 'TACTICAL_CHECK' and not screenshots,
         appear_then_click=lambda *a, **k: False, handle_rapid_training=lambda: False,
         ui_main_appear_then_click=lambda *a, **k: False, handle_popup_confirm=lambda *a: False,
