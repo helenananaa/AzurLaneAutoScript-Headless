@@ -1,7 +1,7 @@
 import type { Activation } from './profiles'
 import { useCallback, useEffect, useState } from 'react'
-import { bootstrap, apiBase, deviceHost, remoteId } from './client'
-import type { Logs, Packet, Status } from './types'
+import { bootstrap, apiBase, deviceHost, remoteId, commitDeviceRoute } from './client'
+import type { Logs, Packet, Status, Overview } from './types'
 import { mergeLogEntries } from '../components/log-panel/buffer'
 
 export const statusLabel: Record<Status, string> = {
@@ -24,6 +24,7 @@ export function useSession(index: number,initial?:Activation) {
   const [attempt, setAttempt] = useState(0)
   const reconnect = useCallback(() => setAttempt((n) => n + 1), [])
   useEffect(() => {
+    if(initial?.offline)return
     let ended = false
     let socket: WebSocket | undefined
     let timer: number
@@ -35,7 +36,7 @@ export function useSession(index: number,initial?:Activation) {
       if (ended) return
       clearTimeout(timeout)
       setSession('')
-      setFailure(remoteId?'与运行主机的连接已中断，正在重连':'与本机服务的连接已中断，正在重连')
+      setFailure(remoteId?'运行主机连接中断，运行结果未知。请检查主机后重新连接。':'与本机服务的连接已中断，正在重连')
       timer = window.setTimeout(open, 2500)
     }
     async function open() {
@@ -44,6 +45,7 @@ export function useSession(index: number,initial?:Activation) {
         prepared=undefined
         if (ended) return
         if (info.standalone && !info.labels.length) {
+          if(remoteId && !deviceHost && location.hash.endsWith('/device'))commitDeviceRoute(remoteId)
           location.hash = (remoteId || deviceHost) ? '#/setup?page=devices' : '#/setup'
           return
         }
@@ -116,6 +118,15 @@ export function useSession(index: number,initial?:Activation) {
     }
   }, [index, attempt])
   const visible = packet?.view.id === index ? packet : undefined
+  if(visible && remoteId && failure && !session){
+    const previous=visible.view
+    const running=previous.can_stop||['starting','running','stopping'].includes(previous.report.state)
+    const detail=running?'运行中与主机断开，任务可能仍在运行。请重连核对，未发送停止或重启命令。':failure
+    const view:Overview={...previous,can_edit:false,can_start:false,can_stop:false,
+      game:previous.game?{...previous.game,live:false}:null,
+      report:{...previous.report,state:'error',detail,current_task:''}}
+    return {workspace,packet:{...visible,view},session,failure:detail,reconnect}
+  }
   if (visible?.view.game && !session && visible.view.game.live) {
     const game = { ...visible.view.game, live: false }
     return { workspace, packet: { ...visible, view: { ...visible.view, game } }, session, failure, reconnect }

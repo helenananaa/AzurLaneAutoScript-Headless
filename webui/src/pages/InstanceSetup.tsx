@@ -141,7 +141,7 @@ export function SetupPage() {
       </div>
     </header>
     {!!store.directory.profiles.length&&<InstanceTabs standalone instances={[]} hideCreate/>}
-    <main>{page==='devices' ? <DevicePage store={desktop}/> : page==='settings' ? <SettingsPage store={desktop}/> :
+    <main>{page==='devices' ? <DevicePage/> : page==='settings' ? <SettingsPage store={desktop}/> :
       <section className="no-config">
         <ObserverZero size={104} />
         <h1>ALAS 配置</h1>

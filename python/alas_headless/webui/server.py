@@ -135,7 +135,7 @@ def create_app(hub: ConsoleHub, port: int, *, dist: Path | None = DIST, workspac
             "mode": hub.mode,
             "labels": [c.instance.label for c in hub.channels],
             **({"standalone": True, "profileExchange": 1, "active": workspace.active, "linux": sys.platform == "linux",
-                "profileView": 1, "revision": workspace.revision,
+                "profileView": 1, "offlineTemplate": 1, "revision": workspace.revision,
                 "profiles": [{"id": uid, "name": name} for uid, (name, _) in workspace.entries.items()]}
                if workspace else {}),
         }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, CircleAlert, KeyRound, Laptop, LoaderCircle, Plus, Server, Unplug } from 'lucide-react'
-import { hostUrl, localDevices, remoteId, request } from '../api/client'
+import { hostUrl, remoteId, request } from '../api/client'
 import type { Bootstrap } from '../api/types'
 import { Dialog } from './Dialog'
 import { Input } from './ui/input'
@@ -119,8 +119,7 @@ export function HostSelector({busy,recover,viewHost=remoteId,onView}:{
           if(result.keyId)setFile({id:result.keyId,name:result.filename||'SSH 私钥'})
           if(action==='forget'||action==='disconnect'){
             close()
-            if(remoteId===id)location.assign(localDevices)
-            else if(viewHost===id)go(remoteId)
+            if(viewHost===id)go('')
           }else if(action==='update'){
             if(remoteId===id)location.reload()
             else if(id)go(id,true)

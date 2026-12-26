@@ -96,7 +96,7 @@ export type Operation =
   | { action:'download'; kind:'game' | 'enGame' | 'mirror' | 'sdk' }
   | { action:'scan' | 'prepare' }
 
-export function useSetup(session: string, workspace?: string, hostId = remoteId, initial?:Activation) {
+export function useSetup(session: string, workspace?: string, hostId = remoteId, initial?:Activation, library=false) {
   const [data, setData] = useState<Setup|undefined>(initial?.setup)
   const prepared=useRef(!!initial && !initial.setup.job?.busy)
   const [busy, setBusy] = useState(false)
@@ -114,6 +114,9 @@ export function useSetup(session: string, workspace?: string, hostId = remoteId,
       const state = await request<Setup>('setup', AbortSignal.any([signal, AbortSignal.timeout(15000)]), undefined, undefined, hostId)
       if (signal.aborted) return
       setData(state)
+      if(library && !state.job?.busy){
+        window.dispatchEvent(new CustomEvent('alas-inventory',{detail:{hostId,state}}))
+      }
       const job = state.job
       if (jobId && job?.id !== jobId) throw Error('另一个页面已更新实例，请检查最新状态。')
       if (!job?.busy) {
@@ -126,9 +129,20 @@ export function useSetup(session: string, workspace?: string, hostId = remoteId,
       await new Promise((resolve) => window.setTimeout(resolve, 500))
       if (signal.aborted) return
     }
-  }, [hostId])
+  }, [hostId,library])
+
+  useEffect(()=>{
+    if(library||!session||initial?.offline)return
+    function updated(event:Event){
+      const {hostId:owner,state}=(event as CustomEvent<{hostId:string;state:Setup}>).detail
+      if(owner===hostId&&!lock.current)setData(old=>old?.active===state.active?state:old)
+    }
+    window.addEventListener('alas-inventory',updated)
+    return ()=>window.removeEventListener('alas-inventory',updated)
+  },[library,hostId,session])
 
   useEffect(() => {
+    if(initial?.offline)return
     const controller = (life.current = new AbortController())
     if (prepared.current)prepared.current=false
     else if (session) void refresh().catch(e => {
@@ -200,8 +214,9 @@ export function useSetup(session: string, workspace?: string, hostId = remoteId,
     }
   }
   return {
-    hostId, directory:useProfileDirectory(data,hostId,session,initial?.groups), data, run, error, refresh, cancelLogin, clear: () => { setMessage(''); setError('') },
+    hostId, directory:useProfileDirectory(library?undefined:data,hostId,session,initial?.groups), data, run, error, refresh, cancelLogin, clear: () => { setMessage(''); setError('') },
     message: data?.job?.busy ? data.job.message : message,
+    offline: !!initial?.offline || (!!hostId && !!data && !session),
     busy: !session || busy || !!data?.job?.busy,
   }
 }

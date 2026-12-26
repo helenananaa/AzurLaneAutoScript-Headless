@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from ..config_sync import profile_lock
 from ..console.files import ConsoleError, check, read_json
 from ..instances import host, profiles, sources
-from . import deploy, transport
+from . import deploy, offline, transport
 from .profile_exchange import Assignment, assign
 
 SCHEMA = "alas-headless.remote-hosts/v1"
@@ -75,6 +75,8 @@ class Registry:
         self.distros = []
         self.index_path = workspace.home / "host-profile-index.json"
         self.index = {}
+        self.snapshot_locks = {}
+        self.snapshot_times = {}
         if self.path.exists():
             doc, self.version = read_json(self.path, "运行主机")
             check(doc.get("schema") == SCHEMA, "运行主机版本不兼容。")
@@ -101,7 +103,7 @@ class Registry:
         return result
 
     def remember(self, key, link, rows):
-        """Cache only tab labels for disconnected hosts. Never use the cache for writes."""
+        """Keep the tab index separate from offline task fields and live sessions."""
         with self.lock:
             if key not in self.entries or self.links.get(key) is not link:
                 return
@@ -109,10 +111,33 @@ class Registry:
                 names = self._labels(rows)
                 if self.index.get(key) == names:
                     return
+                for old in self.index.get(key, ()):
+                    if old not in names:
+                        offline.location(self.workspace.home, key, old["id"]).unlink(missing_ok=True)
                 self.index[key] = names
+                self.snapshot_times.pop(key, None)
                 profiles.write_json(self.index_path, self.index)
             except (ConsoleError, OSError):
                 pass  # a read-only desktop can still show live hosts
+
+    def refresh_templates(self, key, link, info=None, force=False):
+        with self.lock:
+            guard = self.snapshot_locks.setdefault(key, threading.Lock())
+        with guard:
+            try:
+                if self.require(key) is not link:
+                    return
+                if not force and time.monotonic() - self.snapshot_times.get(key, -60) < 60:
+                    return
+                if info is None:
+                    status, info = link.request("bootstrap")
+                    if status != 200:
+                        return
+                self.snapshot_times[key] = time.monotonic()
+                offline.refresh(self, key, link, info)
+            except Exception:
+                # The desktop can always keep using the last successful copy.
+                return
 
     def persist(self, entries):
         self.path.parent.mkdir(exist_ok=True, parents=True)
@@ -231,6 +256,8 @@ class Registry:
             with self.lock:
                 if action == "forget":
                     self.persist({k: v for k, v in self.entries.items() if k != key})
+                    for row in self.index.get(key, ()):
+                        offline.location(self.workspace.home, key, row["id"]).unlink(missing_ok=True)
                     if self.index.pop(key, None) is not None:
                         profiles.write_json(self.index_path, self.index)
                 link = self.links.pop(key, None)

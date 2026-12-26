@@ -28,7 +28,7 @@ export function SchedulerWidget({
           <CalendarClock size={18} strokeWidth={1.8} />
           <span>调度器</span>
         </div>
-        <span className={'status ' + state}>{statusLabel[state]}</span>
+        <span className={'status ' + state}>{controls.settings.offline?'主机离线':statusLabel[state]}</span>
       </div>
       <div className="scheduler-stats" data-apu-part="counts">
         <div className="running">

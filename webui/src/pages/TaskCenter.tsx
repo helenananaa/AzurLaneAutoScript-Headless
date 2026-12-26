@@ -58,7 +58,7 @@ export function TaskCenter({data, controls}: {data: Overview; controls: Controls
 
   return <section className="task-center">
     <header className="task-summary">
-      <strong>{statusLabel[data.report.state]}</strong>
+      <strong>{settings.offline?'离线模板':statusLabel[data.report.state]}</strong>
       <span>已启用 {enabled} 项任务</span>
       {data.native_settings && <span>按任务配置自动购买</span>}
       {isolation && <span title={isolation.help}>
@@ -73,7 +73,7 @@ export function TaskCenter({data, controls}: {data: Overview; controls: Controls
     {isolation && !!(edits[isolation.path] ?? isolation.value) && <div className="warning plan-alert">
       {handling===false?'请在 ALAS 设置中开启错误处理，任务隔离才会生效。':isolation.help}
     </div>}
-    {(data.warning || !data.config || !data.can_edit) &&
+    {!settings.offline && (data.warning || !data.config || !data.can_edit) &&
       <div className="warning plan-alert">{data.warning || (!data.config ? data.report.detail :
         stop ? '当前进程未提供配置同步，暂时只读。' : '只读模式，可查看任务和排期。')}
       </div>}

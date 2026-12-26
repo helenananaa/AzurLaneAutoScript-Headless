@@ -13,9 +13,10 @@ function actionRevision(action: Intent['action'], target: Overview) {
   return action === 'stop' && target.stop_revision ? target.stop_revision : target.revision
 }
 
-export function useSchedulerControls(data: Overview, session: string, editing: boolean, initial?:Settings) {
+export function useSchedulerControls(data: Overview, session: string, editing: boolean, initial?:Settings,
+  profileKey='', offline=false) {
   const [busy, setBusy] = useState(false)
-  const settings = useTaskSettings(data, session, editing, initial)
+  const settings = useTaskSettings(data, session, editing, initial, profileKey, offline)
   const busyRef = useRef(false)
   const instanceRef = useRef(data.id)
   instanceRef.current = data.id
@@ -58,8 +59,17 @@ export function useSchedulerControls(data: Overview, session: string, editing: b
   const running = data?.tasks.filter((task) => task.state === 'running').length ?? 0
   const pending = data?.tasks.filter((task) => task.state === 'pending').length ?? 0
   const waiting = data.tasks.filter((task) => task.state === 'waiting').length
-  const disabled = busy || (!isRunning && settings.pending) || !session || !(isRunning ? data.can_stop : data.can_start)
+  const disconnected = offline || (!!profileKey && !session)
+  const disabled = busy || (!disconnected && ((!isRunning && settings.pending) || !session || !(isRunning ? data.can_stop : data.can_start)))
   const toggleScheduler = () => {
+    if(disconnected){
+      setResult({error:true,message:'运行主机未连接，无法提交调度命令。请在实例管理中连接主机并核对运行状态。'})
+      return
+    }
+    if(!isRunning && settings.hasDraft){
+      setResult({error:true,message:'请先处理此模板的离线修改，再启动调度。'})
+      return
+    }
     if (!disabled) setIntent({ target: data, action: isRunning ? 'stop' : 'start' })
   }
   return {

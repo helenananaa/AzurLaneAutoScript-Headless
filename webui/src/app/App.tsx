@@ -44,7 +44,7 @@ import { SetupPending } from '../components/ConnectionFields'
 import { HostSelector } from '../components/HostSelector'
 import { DiagnosticExport } from '../components/DiagnosticExport'
 import { flushSync } from 'react-dom'
-import { ActivateProfile, type Activation } from '../api/profiles'
+import { ActivateProfile, loadProfile, offlineProfile, type Activation } from '../api/profiles'
 import { remoteId, localDevices, commitProfileRoute } from '../api/client'
 import { Budgets } from '../pages/Budgets'
 
@@ -60,25 +60,63 @@ export function App() {
   const { instance } = useParams()
   const index = Number(instance)
   const [initial, setInitial] = useState<Activation>()
-  const devices=useRef<DevicePreview|undefined>(undefined)
+  const [restore,setRestore]=useState(()=>remoteId && new URLSearchParams(location.search).get('offline'))
+  const [generation,setGeneration]=useState(0)
+  const devices=useRef<DevicePreview>(new Map())
+  useEffect(()=>{
+    if(!restore)return
+    let closed=false
+    offlineProfile(remoteId,restore).then(view=>{
+      if(!closed)setInitial(view)
+    }).catch(()=>{if(!closed)location.replace(localDevices)})
+      .finally(()=>{if(!closed)setRestore(null)})
+    return ()=>{closed=true}
+  },[restore])
   function activate(host:string,path:string,next:Activation){
     // No old event handler can send edits to the next host between changing
     // the route and mounting the new host's session and settings.
     flushSync(()=>{
-      commitProfileRoute(host,path)
+      commitProfileRoute(host,path,next.offline?next.setup.active:'')
       setInitial(next)
+      setGeneration(n=>n+1)
     })
   }
+  if(restore)return <main className="loading">正在打开本地模板…</main>
   return <ActivateProfile.Provider value={activate}>
-    <PreviewContext.Provider value={devices}>
-      <Connected key={initial?.packet.view.revision??instance} index={index} initial={initial}/>
+    <PreviewContext.Provider value={devices.current}>
+      <Connected key={generation+':'+instance} index={index} initial={initial} activate={activate}/>
     </PreviewContext.Provider>
   </ActivateProfile.Provider>
 }
 
-function Connected({ index,initial }: { index: number;initial?:Activation }) {
+type Activate = (host:string,path:string,next:Activation)=>void
+function Connected({ index,initial,activate }: { index: number;initial?:Activation;activate:Activate }) {
   const { workspace, packet, session, failure, reconnect } = useSession(index,initial)
   const desktop = useDesktopStore(workspace ? session : '', workspace,initial)
+  const [retryError,setRetryError]=useState('')
+  useEffect(()=>{
+    if(!remoteId||packet||!failure)return
+    let closed=false
+    const host=remoteId
+    void offlineProfile(host,sessionStorage.getItem('alas.last.'+host)??'').then(view=>{
+      if(!closed)activate(host,location.hash.slice(1),view)
+    }).catch(()=>undefined)
+    return ()=>{closed=true}
+  },[failure,packet])
+  useEffect(()=>{
+    if(remoteId && workspace && session)sessionStorage.setItem('alas.last.'+remoteId,workspace)
+  },[session,workspace])
+  async function resume(){
+    if(!initial?.offline){reconnect();return}
+    const host=remoteId
+    const {active:id,remoteName:label=''}=initial.setup
+    const path=location.hash.slice(1)
+    try{
+      const next=await loadProfile({host,id,label,name:initial.packet.view.name,online:true},[],path)
+      if(!next)throw Error('请更新执行端后重新打开模板。')
+      if(host===remoteId && location.hash.slice(1)===path)activate(host,path,next)
+    }catch(e){setRetryError((e as Error).message)}
+  }
   if (!packet)
     return (
       <main className="loading">
@@ -98,7 +136,7 @@ function Connected({ index,initial }: { index: number;initial?:Activation }) {
         )}
       </main>
     )
-  return <Shell key={workspace} initial={initial} workspace={workspace} local={desktop} packet={packet} session={session} failure={failure} reconnect={reconnect} />
+  return <Shell key={workspace} initial={initial} workspace={workspace} local={desktop} packet={packet} session={session} failure={failure||retryError} reconnect={resume} />
 }
 
 function Shell({
@@ -130,7 +168,9 @@ function Shell({
   const desktop = local && {...local, data:{...local.data,
     active: workspace ?? local.data.active,
     running:['starting','running','stopping'].includes(data.report.state)}, busy: local.busy || changing}
-  const controls = useSchedulerControls(data, session, true, initial?.settings??undefined)
+  const offline=!!initial?.offline
+  const controls = useSchedulerControls(data, session, true, initial?.settings??undefined,
+    remoteId && workspace ? remoteId+'/'+workspace : '',offline)
   const { result, setResult } = controls
   const hide = () => setDrawer(false)
   const switchTheme = () => {
@@ -225,7 +265,7 @@ function Shell({
         </nav>}
         <div className="connection">
           <span className={'dot' + (session ? ' live' : '')} />
-          {session ? (remoteId?'远端服务已连接':'本机服务已连接') : '连接中断'}
+          {offline?'离线模板':session ? (remoteId?'远端服务已连接':'本机服务已连接') : '连接中断'}
           <button className="icon-button" onClick={reconnect} title="重新连接" aria-label="重新连接">
             <RefreshCw size={15} />
           </button>
@@ -254,7 +294,16 @@ function Shell({
             {modeLabel[mode]}
           </span>
         </div>
-        {failure && (
+        {offline && page!=='device' && <div className="warning">
+          {local?.data.remoteName} · {initial?.settings?'离线编辑，修改仅保存在此浏览器。':'未缓存任务参数，请先连接一次主机。'}
+          <HostSelector busy={false} recover={reconnect}/>
+        </div>}
+        {!offline && page!=='device' && controls.settings.hasDraft && <div className="warning">
+          {controls.settings.draftConflict?'远端配置已变化，请核对离线修改。':'此模板有未同步的离线修改。'}
+          <button className="text-button" disabled={!controls.settings.canSync} onClick={controls.settings.sync}>应用离线修改</button>
+          <button className="text-button" disabled={controls.settings.pending} onClick={controls.settings.clearDraft}>丢弃离线修改</button>
+        </div>}
+        {failure && page!=='device' && (
           <div role="alert" className="warning">
             {failure} · 当前为上次读取结果{' '}
             {remoteId?<HostSelector busy={false} recover={reconnect}/>:
@@ -263,7 +312,7 @@ function Shell({
           </div>
         )}
         <main id="main-content" data-profile-switch={switchedPage===page+'/'+task || undefined} tabIndex={-1} key={page + '/' + task} aria-busy={changing}>
-          {changing ? null : page === 'task' && task ? (
+          {page==='device' && workspace ? <DevicePage/> : changing ? null : page === 'task' && task ? (
             <TaskConfig mode={mode} data={data} task={task} controls={controls} standalone={!!workspace} />
           ) : page === 'tasks' ? (
             <ModernOverview controls={controls} packet={packet}>
@@ -271,8 +320,6 @@ function Shell({
             </ModernOverview>
           ) : page === 'fleet' ? (
             <FleetSwitch data={data} controls={controls}/>
-          ) : page === 'device' && workspace ? (
-            desktop ? <DevicePage store={desktop}/> : <SetupPending error={failure}/>
           ) : page === 'settings' && workspace ? (
             desktop ? <SettingsPage store={desktop}/> : <SetupPending error={failure}/>
           ) : page === 'records' ? (

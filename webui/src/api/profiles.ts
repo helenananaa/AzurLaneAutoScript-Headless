@@ -1,10 +1,10 @@
 import { createContext, useEffect, useState } from 'react'
-import { deviceHost, hostUrl, remoteId, request } from './client'
+import { hostUrl, remoteId, request } from './client'
 import type {Operation, Setup} from './setup'
 import type {Bootstrap,Packet,Settings} from './types'
 
 export type ProfileView = {bootstrap:Bootstrap;setup:Setup;packet:Packet;settings:Settings|null}
-export type Activation = ProfileView & {groups:Group[]}
+export type Activation = ProfileView & {groups:Group[];offline?:boolean}
 export const ActivateProfile=createContext<((host:string,path:string,view:Activation)=>void)|undefined>(undefined)
 
 type Host = {id:string;name:string;ready:boolean}
@@ -17,7 +17,7 @@ export const profileKey=(p:Pick<Profile,'host'|'id'>)=>p.host+'/'+p.id
 export const atHost=<T>(host:string,path:string,session?:string,command?:object)=>
   request<T>(path,undefined,session,command,host)
 
-// Only names and IDs are cached. The owner always serves the actual ALAS settings and live state.
+// Runtime ownership stays with the peer even when editing an offline draft.
 export function useProfileDirectory(data:Setup|undefined,hostId:string,session:string,initial?:Group[]) {
   const [groups,setGroups]=useState<Group[]>(initial??[])
   const localName=data?.assets.linux&&!remoteId?'本机 · Linux':'本机 · Windows'
@@ -63,7 +63,7 @@ export function useProfileDirectory(data:Setup|undefined,hostId:string,session:s
     window.addEventListener('focus',refresh)
     return ()=>{stopped=true;clearInterval(timer);window.removeEventListener('focus',refresh)}
   },[enabled,revision,hostRevision])
-  const current={id:hostId,name:data?.remoteName||localName,ready:true,profiles:data?.profiles||[],
+  const current={id:hostId,name:data?.remoteName||localName,ready:!!session,profiles:data?.profiles||[],
     session:data?.profileView?session:undefined,revision:data?.revision}
   const hosts=groups.some(g=>g.id===hostId)?groups.map(g=>g.id===hostId?current:g):[...groups,current]
   const profiles:Profile[]=hosts.flatMap(g=>(g.id===hostId?current.profiles:g.profiles)
@@ -71,7 +71,44 @@ export function useProfileDirectory(data:Setup|undefined,hostId:string,session:s
   return {profiles,hosts}
 }
 
+export async function offlineProfile(host:string,id:string,groups:Group[]=[]):Promise<Activation>{
+  if(!/^[a-f0-9]{16}$/.test(host))throw Error('运行主机无效')
+  if(!id){
+    const book=await atHost<Book>('','hosts')
+    const rows=book.hosts.find(h=>h.id===host)?.profiles
+    if(rows?.length===1)id=rows[0]!.id
+  }
+  if(!/^[a-f0-9]{16}$/.test(id))throw Error('请从配置列表选择模板')
+  const copy=await atHost<Pick<ProfileView,'packet'|'settings'> & {
+    host:string;profile:string;label:string;profiles:Setup['profiles']
+  }>('', 'offline/'+host+'/'+id)
+  if(copy.host!==host||copy.profile!==id||!copy.profiles.some(p=>p.id===id&&p.name===copy.packet.view.name))
+    throw Error('离线模板与主机不匹配，请刷新。')
+  // No API session, machine inventory or connection from another profile.
+  const setup:Setup={
+    remoteName:copy.label,active:id,profiles:copy.profiles,revision:'',running:false,connection:null,
+    assets:{linux:true,files:{},servers:[],enServers:[],alas:false,python:false,powershell:false,
+      image:false,observer:false,game:false,adb:false,mirror:false,sdk:false,kvm:false,mumu:false,
+      mumuGuest:false,enImage:false,enGame:false,obb:false},
+    machines:[],devices:[],candidates:[],platforms:null,job:null,report:null,problem:'',
+    imported:{id:'',name:''},storage:{id:'',name:''}
+  }
+  return {groups,offline:true,setup,packet:copy.packet,settings:copy.settings,
+    bootstrap:{version:1,session:'',mode:'control',standalone:true,active:id,labels:[copy.packet.view.name]}}
+}
+
 export async function loadProfile(profile:Profile,groups:Group[],path:string){
+  if(profile.host&&!profile.online)return offlineProfile(profile.host,profile.id,groups)
+  try{
+    return await liveProfile(profile,groups,path)
+  }catch(error){
+    if(!profile.host || !(error instanceof TypeError || error instanceof DOMException ||
+      (error instanceof Error && /主机未连接|远程连接中断/.test(error.message))))throw error
+    return offlineProfile(profile.host,profile.id,groups)
+  }
+}
+
+async function liveProfile(profile:Profile,groups:Group[],path:string){
   const host=groups.find(g=>g.id===profile.host)
   const info=host?.session&&host.revision?host:await atHost<Bootstrap>(profile.host,'bootstrap')
   if(!info.session||!info.revision)return
@@ -108,8 +145,7 @@ export async function selectProfile(profile:Profile,path:string,remove=false){
       await new Promise(resolve=>setTimeout(resolve,350))
     }
   }
-  const hardware=path.endsWith('/device')||path.endsWith('/settings')?deviceHost:target
-  location.assign(hostUrl(target,path,hardware))
+  location.assign(hostUrl(target,path))
 }
 
 export async function routeProfile(target:string,source:string,profile:string,from:Setup,to:Setup,

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { hostUrl } from '../api/client'
 import { atHost, routeProfile } from '../api/profiles'
 import { Bell, ChevronRight, MonitorSmartphone, RefreshCw } from 'lucide-react'
@@ -11,9 +11,12 @@ import { Input } from './ui/input'
 import { Switch } from './task-ui/switch'
 import { Panel, PanelHeading } from './ui/page'
 
+const DeviceAction=lazy(()=>import('../pages/InstanceDevice').then(page=>({default:page.DeviceAction})))
+
 export function ConnectionSettings({pending}:{pending:boolean}) {
   const store=useDesktop()
   const current=store?.data.connection
+  if (store?.offline) return <p id="group-Emulator" className="muted">运行主机 · {store.data.remoteName}。连接后可查看或更改设备绑定。</p>
   if (!current || !store) return <p className="muted">正在读取模拟器设置…</p>
   return <Form key={[current.device,current.serial,current.server,current.package,current.autoStart,current.cleanup].join('-')} store={store} conn={current} pending={pending}/>
 }
@@ -27,7 +30,7 @@ function Form({store,conn,pending}:{store:SetupStore;conn:Connection;pending:boo
   const [failure,setFailure]=useState('')
   const across=target!==store.hostId
   const data=across&&other ? other : source
-  const hardwareUrl=hostUrl(store.hostId,'/i/0/device',target)
+  const hardwareUrl=hostUrl(store.hostId,'/i/0/device')
   const [device,setDevice]=useState(conn.device || (conn.serial ? 'manual' : ''))
   const [serial,setSerial]=useState(conn.serial)
   const [client,setClient]=useState<Client>(conn.package==='com.YoStarEN.AzurLane' ? 'en' : 'cn')
@@ -35,6 +38,7 @@ function Form({store,conn,pending}:{store:SetupStore;conn:Connection;pending:boo
   const [autoStart,setStart]=useState(conn.autoStart)
   const [cleanup,setStop]=useState(conn.cleanup)
   const [notify,setNotify]=useState(false)
+  const [login,setLogin]=useState(false)
   const machine=data.machines.find(m=>m.id===device)
   const selected=machine?.clients[client]
   const available = data.assets[client==='en' ? 'enServers':'servers']
@@ -161,6 +165,10 @@ function Form({store,conn,pending}:{store:SetupStore;conn:Connection;pending:boo
       <div className="field-row binding-actions">
         <div className="field-label"><strong>{data.running?'正在调度':changed?'尚未保存连接':selected?.report?.ready?'最近检测正常':conn.serial?'已选择模拟器':'尚未连接'}</strong></div>
         <div className="device-actions">
+          {!across && machine && selected?.supported && selected.null && !machine.login && !changed &&
+            <button className="button secondary" disabled={locked} onClick={()=>setLogin(true)}>ALAS 继续登录</button>}
+          {store.data.job?.busy && store.data.job.operation==='enterGame' && !login &&
+            <button className="button secondary" onClick={()=>void store.cancelLogin()}>停止登录</button>}
           <button className="button secondary" disabled={locked || !machine || changed}
             onClick={()=>machine && void run({action:'manage',target:machine.id,operation:'check',client})}>测试连接</button>
           <button className="button primary" disabled={locked || !changed || (device==='manual'&&!serial.trim())}
@@ -174,6 +182,10 @@ function Form({store,conn,pending}:{store:SetupStore;conn:Connection;pending:boo
         <button className="button secondary" disabled={busy || pending} onClick={()=>{store.clear();setNotify(true)}}>设置 OnePush</button></div>
     </Panel>}
     {notify && <Notification store={store} close={()=>setNotify(false)}/>}
+    {login && !across && machine && selected && !changed && <Suspense fallback={null}>
+      <DeviceAction store={store} machine={{...machine,client,...selected}} operation="enterGame"
+        close={()=>setLogin(false)} choose={()=>{}}/>
+    </Suspense>}
   </div>
 }
 

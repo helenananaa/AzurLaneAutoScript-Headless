@@ -140,7 +140,7 @@ def test_snapshot_requires_session_and_freezes_only_the_source_during_transfer(p
     assert not pair.local.handing_off()
 
 
-def test_desktop_persists_only_offline_tab_names_and_drops_forgotten_hosts(pair):
+def test_desktop_persists_only_tab_names_in_index_and_drops_forgotten_hosts(pair):
     from alas_headless.remote.registry import Registry, Target, Operation
 
     key = HOST
@@ -157,6 +157,52 @@ def test_desktop_persists_only_offline_tab_names_and_drops_forgotten_hosts(pair)
     restarted._perform(Operation(action="forget", id=key))
     assert json.loads(restarted.index_path.read_text("utf8")) == {}
     assert pair.remote.active and active(pair.remote)[0].config_path.is_file()
+
+
+def test_offline_cache_uses_peer_menu_without_activation_or_secrets(pair):
+    owner = pair.remote.active
+    template(pair.node, "second")
+    other = pair.remote.active
+    bundle, config = active(pair.remote)
+    config["Alas"]["Error"]["OnePushConfig"] = "private-token"
+    config["Hard"]["Scheduler"]["Enable"] = True
+    write(bundle.config_path, config)
+    before = bundle.config_path.read_bytes()
+    reply = pair.desktop.get(f"/api/remote/{HOST}/bootstrap")
+    assert reply.status_code == 200
+    assert pair.remote.active == other and not pair.remote.handing_off()
+    assert all(cmd["action"] == "describe" for cmd in pair.calls)
+    pair.hosts.links.clear()
+    first = pair.desktop.get(f"/api/offline/{HOST}/{owner}").json()
+    assert first["packet"]["view"]["name"] == "111"
+    cached = pair.desktop.get(f"/api/offline/{HOST}/{other}")
+    assert cached.status_code == 200
+    assert "private-token" not in cached.text and reply.json()["session"] not in cached.text
+    view = cached.json()["packet"]["view"]
+    assert view["name"] == "second" and view["report"]["state"] == "unknown"
+    assert not view["can_start"] and not view["can_stop"] and not view["can_edit"]
+    assert next(t for t in view["tasks"] if t["name"] == "Hard")["enabled"]
+    assert view["revision"] == cached.json()["settings"]["revision"]
+    assert bundle.config_path.read_bytes() == before
+    assert pair.desktop.get(f"/api/offline/{HOST}/{pair.local.active}").status_code == 409
+    assert pair.desktop.post(f"/api/offline/{HOST}/{other}", json={"action":"start"}).status_code == 405
+
+
+def test_offline_refresh_from_older_peer_checks_active_profile_and_revision(pair):
+    link = pair.hosts.links[HOST]
+    info = pair.node.get("/api/bootstrap").json()
+    info.pop("offlineTemplate")
+    pair.hosts.remember(HOST, link, info["profiles"])
+    pair.hosts.refresh_templates(HOST, link, info, True)
+    path = f"/api/offline/{HOST}/{pair.remote.active}"
+    saved = pair.desktop.get(path).json()
+    assert saved["settings"]["panels"]
+    assert not pair.calls
+    pair.hosts.links.clear()
+    pair.hosts.refresh_templates(HOST, link, info, True)
+    assert pair.desktop.get(path).json()["settings"] == saved["settings"]
+    pair.hosts.index[HOST] = []
+    assert pair.desktop.get(path).status_code == 409
 
 
 def test_newer_fields_survive_a_return_trip_via_an_older_host(pair, monkeypatch):

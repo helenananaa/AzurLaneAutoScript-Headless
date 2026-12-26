@@ -5,7 +5,9 @@ function hostRoute(){
   const selected=params.get('host')
   const devices=params.get('devices')
   const profile=!location.pathname.startsWith('/alas/') && selected && /^[a-f0-9]{16}$/.test(selected)?selected:''
-  return {profile,hardware:devices==='local'?'':devices && /^[a-f0-9]{16}$/.test(devices)?devices:profile}
+  // Legacy setup links explicitly opened a host before any template existed.
+  const legacy=devices===null && location.hash.startsWith('#/setup?page=devices')
+  return {profile,hardware:devices && /^[a-f0-9]{16}$/.test(devices)?devices:legacy?profile:''}
 }
 export let remoteId = hostRoute().profile
 const endpoint = (id:string) => id ? './api/remote/' + id + '/' : './api/'
@@ -23,8 +25,8 @@ function setDeviceHost(host:string){
 }
 export function commitDeviceRoute(host:string){
   const url=new URL(location.href)
-  if(host===remoteId)url.searchParams.delete('devices')
-  else url.searchParams.set('devices',host||'local')
+  if(host)url.searchParams.set('devices',host)
+  else url.searchParams.delete('devices')
   history.replaceState(history.state,'',url)
   setDeviceHost(host)
 }
@@ -35,22 +37,19 @@ window.addEventListener('popstate',()=>{
   if(profile!==remoteId)location.reload()
   else if(hardware!==deviceHost)setDeviceHost(hardware)
 })
-export function hostUrl(profileHost:string, path:string, hardware=profileHost) {
+export function hostUrl(profileHost:string, path:string, hardware=deviceHost, offline='') {
   const params = new URLSearchParams()
   if (profileHost) params.set('host',profileHost)
-  if (hardware!==profileHost) params.set('devices',hardware||'local')
+  if (hardware) params.set('devices',hardware)
+  if (offline) params.set('offline',offline)
   return './'+(params.size?'?'+params:'')+'#'+path
 }
 // Commit the route only after the matching host, profile and snapshot are ready.
 // Hash-router navigation keeps the document alive, including its loaded chunks.
-export function commitProfileRoute(target:string,path:string) {
-  const hardware=path.endsWith('/device')||path.endsWith('/settings')?deviceHost:target
-  if(target!==remoteId || hardware!==deviceHost){
-    history.replaceState(history.state,'',hostUrl(target,path,hardware))
-    remoteId=target
-    apiBase=endpoint(target)
-    deviceHost=hardware
-  }
+export function commitProfileRoute(target:string,path:string,offline='') {
+  history.replaceState(history.state,'',hostUrl(target,path,deviceHost,offline))
+  remoteId=target
+  apiBase=endpoint(target)
 }
 export const localDevices = './#/i/0/device'
 export async function request<T>(path: string, signal?: AbortSignal, session?: string, body?: object, desktop: boolean | string = false): Promise<T> {

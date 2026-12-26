@@ -7,7 +7,7 @@ import { Dialog } from './Dialog'
 import type { Status, Instance } from '../api/types'
 import { statusLabel } from '../api/session'
 import { ActivateProfile, loadProfile, profileKey, selectProfile, type Profile } from '../api/profiles'
-import { HostSelector } from './HostSelector'
+import { hostUrl, deviceHost } from '../api/client'
 type StatusIconProps = { className?: string; size?: number; 'aria-hidden'?: boolean | 'true' | 'false' }
 type StatusIconType = ComponentType<StatusIconProps>
 
@@ -63,7 +63,6 @@ export function InstanceTabs({ instances, standalone, pending, hideCreate }: { i
   const [creating,setCreating] = useState(false)
   const [switching,setSwitching] = useState('')
   const [deleting,setDeleting] = useState<Profile>()
-  const [offline,setOffline] = useState<Profile>()
   const [problem,setProblem] = useState('')
   const profiles=store?.directory.profiles||[]
   const blocked = !store || store.busy || pending || store.data.running
@@ -105,10 +104,13 @@ export function InstanceTabs({ instances, standalone, pending, hideCreate }: { i
     if(!store)return
     setProblem('')
     store.clear()
-    if(!profile.online){setOffline(profile);return}
+    if(!profile.online&&!activate){
+      location.assign(hostUrl(profile.host,'/i/0/tasks',deviceHost,profile.id))
+      return
+    }
     setSwitching(profileKey(profile))
     const shell=tabs.current?.closest<HTMLElement>('.app-shell')
-    if(shell)shell.inert=true
+    if(shell && profile.online)shell.inert=true
     try {
       if(activate){
         const view=await loadProfile(profile,store.directory.hosts,pathname)
@@ -130,7 +132,7 @@ export function InstanceTabs({ instances, standalone, pending, hideCreate }: { i
       {standalone && store ? profiles.map(profile => {
         const here=profile.host===store.hostId
         const active = here && profile.id === store.data.active
-        const disabled = !!switching || (here ? blocked : !!pending || store.busy)
+        const disabled = !!switching || !!pending || (!store.offline && (here ? blocked : store.busy))
         const name = profiles.some(p=>p.name===profile.name && p.host!==profile.host)
           ? profile.name+' · '+profile.label : profile.name
         return <div key={profileKey(profile)}
@@ -169,12 +171,6 @@ export function InstanceTabs({ instances, standalone, pending, hideCreate }: { i
       {standalone && !hideCreate && <button type="button" className="instance-tab-create" aria-label="新建配置"
         disabled={!store || pending || store.busy || store.data.running} title="新建配置"
         onClick={()=>{store?.clear();setCreating(true)}}><Plus size={15}/></button>}
-      {offline && <Dialog title={'连接 '+offline.label} close={()=>setOffline(undefined)}>
-        <p>连接后打开「{offline.name}」。</p>
-        <HostSelector busy={false} viewHost={offline.host} recover={()=>{
-          setOffline(undefined);void choose({...offline,online:true})
-        }}/>
-      </Dialog>}
       {problem&&<Dialog title="未能切换配置" close={()=>setProblem('')}><p role="alert">{problem}</p></Dialog>}
       {creating && store && <CreateProfile store={store} close={()=>setCreating(false)}/>}
       {deleting && store && <Dialog title="删除配置" busy={store.busy}

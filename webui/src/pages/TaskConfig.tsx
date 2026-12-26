@@ -117,7 +117,7 @@ export function TaskConfig({
   const inactive = !writable || controls.busy
   const panel = loaded?.panels.find((t) => t.name === task)
   if (!loaded) return <div className="page-card empty">
-    {problem ? <SaveStatus settings={settings} /> : '正在读取任务配置…'}
+    {problem ? <SaveStatus settings={settings} /> : settings.offline ? '尚未读取此模板的任务参数，请连接一次运行主机。' : '正在读取任务配置…'}
   </div>
   if (!panel) return <div className="page-card empty">该实例未提供这项任务，请从任务树选择其他面板。</div>
   const fields = panel.groups.flatMap((group) => group.items)

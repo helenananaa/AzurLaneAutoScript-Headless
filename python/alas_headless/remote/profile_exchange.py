@@ -27,7 +27,7 @@ class Assignment(BaseModel):
 
 class Exchange(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    action: Literal["snapshot", "receive", "release", "retire"]
+    action: Literal["snapshot", "receive", "release", "retire", "describe"]
     profile: ID
     revision: str = Field(min_length=1, max_length=80)
     version: str = Field(default="", max_length=256)
@@ -92,6 +92,14 @@ def exchange(workspace, request):
         check(not w.handing_off() and not w.updating and not (w.job or {}).get("busy"),
               "主机正在处理其他操作，请稍后重试。")
         check(w.revision == request.revision, "主机上的配置或设备已变化，请刷新后重试。")
+        if request.action == "describe":
+            from ..console.settings import Schema
+            from .offline import describe
+
+            check(key in w.entries, "未找到来源配置。")
+            name, directory = w.entries[key]
+            bundle, config = Bundle.load(directory)
+            return dict(name=name, profile=key, **describe(Schema.load(bundle.root), config))
         if request.action == "snapshot":
             check(key in w.entries, "未找到来源配置。")
             name, directory = w.entries[key]

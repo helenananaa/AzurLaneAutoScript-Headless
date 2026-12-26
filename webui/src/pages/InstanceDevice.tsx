@@ -23,7 +23,6 @@ const operations: Record<Action,string> = {start:'启动',stop:'关闭模拟器'
   benchmark:'测试读取速度',launch:'启动游戏',mirror:'打开窗口',login:'临时登录',finishLogin:'结束登录',
   enterGame:'ALAS 继续登录',enable:'启用无渲染',restore:'恢复正常渲染',installGame:'安装或更新游戏',
   importGame:'从其他实例安装',resources:'复用游戏资源',prepare:'一键初始化',copyUpgrade:'复制到 Android 15',forget:'从列表移除'}
-const targets = (store:SetupStore) => store.data.active ? '/i/0/settings' : '/setup?page=settings'
 
 const clientLabels = {cn:'国服官服',en:'美服 EN'}
 const editions:Client[] = ['cn','en']
@@ -38,7 +37,9 @@ function clientStatus(m: Machine, id: Client) {
   return '待检测'
 }
 
-export function DevicePage({store,profile,refreshing}:{store:SetupStore;profile:SetupStore;refreshing:boolean}) {
+// These are display choices for physical devices, independent of the task editor.
+const clientViews = new Map<string,Client>()
+export function DevicePage({store,refreshing,setup}:{store:SetupStore;refreshing:boolean;setup:boolean}) {
   const {data,busy,run,clear}=store
   const [modal,setModal]=useState<'new'|'attach'>()
   const [selected,setSelected]=useState<Machine>()
@@ -47,8 +48,11 @@ export function DevicePage({store,profile,refreshing}:{store:SetupStore;profile:
   const [initialKind,setInitialKind]=useState<Kind>()
   const [origin,setOrigin]=useState<Machine>()
   const [more,setMore]=useState('')
-  const [clients,setClients]=useState<Record<string,Client>>({})
-  const chooseClient=(id:string,client:Client)=>setClients(old=>({...old,[id]:client}))
+  const [,redraw]=useState(0)
+  const chooseClient=(id:string,client:Client)=>{
+    clientViews.set(store.hostId+'/'+id,client)
+    redraw(n=>n+1)
+  }
   const scanned=useRef(false)
   useEffect(()=>{
     if(data.platforms)scanned.current=false
@@ -81,12 +85,9 @@ export function DevicePage({store,profile,refreshing}:{store:SetupStore;profile:
     {data.job?.busy && data.job.operation==='enterGame' && !selected &&
       <button className="button secondary" onClick={()=>void store.cancelLogin()}>停止登录</button>}
     {data.machines.map(device=>{
-      const bound=data.connection?.serial===device.serial
-      const active=data.connection?.package==='com.YoStarEN.AzurLane'?'en':'cn'
-      const initial=bound ? active : device.clients.en.installed && !device.clients.cn.installed ? 'en' :
+      const initial=device.clients.en.installed && !device.clients.cn.installed ? 'en' :
         device.clients.cn.installed && !device.clients.en.installed ? 'cn' : device.client
-      const m=withClient(device, device.loginClient || clients[device.id] || initial)
-      const assigned=profile.hostId===store.hostId && bound && active===m.client
+      const m=withClient(device, device.loginClient || clientViews.get(store.hostId+'/'+device.id) || initial)
       // A saved check describes the previous session. Only the current inventory
       // or a successful device operation can establish that Android is online.
       const on = m.online === true
@@ -107,12 +108,11 @@ export function DevicePage({store,profile,refreshing}:{store:SetupStore;profile:
       const preferCopy = !system && canReuse && !m.null && (!m.supported || m.report?.state==='incompatible' || m.driverRefused)
       const copy = <button className={'button '+(preferCopy&&!upgrade?'primary':'secondary')} disabled={lock(m)}
         onClick={()=>{setOrigin(m);open('new')}}><Box size={14}/>从此设备新建无头实例</button>
-      if(assigned && m.supported && m.null) extras.push('enterGame')
       if(mumu12) extras.push('copyUpgrade')
       if(m.canBoot) extras.push('restart','stop')
       if(m.managed) extras.push('forget')
       const report=m.report
-      const state=bound && data.running?'调度中':m.login?'临时登录中':m.pending?'待启动':
+      const state=data.running && data.connection?.serial===device.serial?'调度中':m.login?'临时登录中':m.pending?'待启动':
         scanning?'检测中':m.online===false?(m.canBoot?'已停止':'未连接'):on?'在线':'待检测'
       function tool(op:Action) {
         return <button className="button secondary" key={op} disabled={lock(m) || (m.login && !['finishLogin','check','mirror'].includes(op))}
@@ -144,7 +144,6 @@ export function DevicePage({store,profile,refreshing}:{store:SetupStore;profile:
               value:key,label:<>{clientLabels[key]}<small>{clientStatus(m,key)}</small></>
             }))}/>
           <div className="machine-facts">
-          {assigned && <span>当前配置已选择</span>}
           {m.installed!==false && <span className={m.driverRefused?'client-warning':''}>
             {m.recover && !m.null?'需要恢复图形设置':m.null?'已设置 ANGLE NULL':system||mumu12?'普通渲染':m.driverRefused?'外部驱动不兼容':!m.supported?'无渲染需转译镜像':m.routingKnown?'普通渲染':'图形设置待检测'}
           </span>}
@@ -166,7 +165,6 @@ export function DevicePage({store,profile,refreshing}:{store:SetupStore;profile:
             {report.steps.map(step=><span key={step.title}>{step.title} · {step.text}</span>)}</div>}
           {on && <div className="device-command"><span>窗口与登录</span><div className="device-actions">
             {tool('mirror')}{!m.login && primary!=='login' && tool('login')}
-            {!m.login && extras.includes('enterGame') && tool('enterGame')}
           </div></div>}
           {on && !m.login && <div className="device-command"><span>游戏与资源</span><div className="device-actions">
             {data.assets.linux && m.supported && !m.null && tool('prepare')}
@@ -211,8 +209,8 @@ export function DevicePage({store,profile,refreshing}:{store:SetupStore;profile:
         </div>)}
       </PanelBody>
     </Panel>}
-    <div className="hardware-footer"><Link to={targets(profile)} className="text-button">管理安装包与运行环境<ChevronRight size={15}/></Link>
-      {profile.data.active && <Link className="text-button" to="/i/0/task/Alas">前往 ALAS 设置<ChevronRight size={15}/></Link>}</div>
+    <div className="hardware-footer"><Link to={setup?'/setup?page=settings':'/i/0/settings'} className="text-button">管理安装包与运行环境<ChevronRight size={15}/></Link>
+      {!setup && <Link className="text-button" to="/i/0/task/Alas">前往 ALAS 设置<ChevronRight size={15}/></Link>}</div>
     {modal && <CreateMachine store={store} initialKind={initialKind} attach={modal==='attach'} preferred={preferred} origin={origin}
       close={()=>{setModal(undefined);setPreferred('');setOrigin(undefined)}}/>}
     {selected && action && <DeviceAction store={store} machine={selected} operation={action}
@@ -378,7 +376,7 @@ const hints:Partial<Record<Action,string>>={
   prepare:'保留已安装的游戏，缺少时自动安装。启用无渲染后会重启游戏并检查状态。',
 }
 
-function DeviceAction({store,machine,operation,close,choose}:{
+export function DeviceAction({store,machine,operation,close,choose}:{
   store:SetupStore;machine:Machine;operation:Action;close:()=>void;choose:(client:Client)=>void
 }){
   const {busy,run,data:{assets,machines}}=store
@@ -494,7 +492,7 @@ export function SettingsPage({store,profile}:{store:SetupStore;profile:SetupStor
           <PanelBody>
             {current&&<div className="discover-line">
               <strong>{current.name}</strong>
-              <button className="text-button" disabled={profile.busy||profile.data.running} onClick={()=>open('edit')}>重命名<ChevronRight size={14}/></button>
+              <button className="text-button" disabled={busy||profile.busy||profile.data.running} onClick={()=>open('edit')}>重命名<ChevronRight size={14}/></button>
             </div>}
             <p className="muted">普通 ALAS 的 JSON 文件可以在新建配置中导入。已有无渲染运行包可直接连接使用。</p>
             {!profile.hostId&&<div className="device-actions"><button className="button secondary" disabled={profile.busy||profile.data.running}
