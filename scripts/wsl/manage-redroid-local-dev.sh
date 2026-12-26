@@ -144,9 +144,24 @@ start_container() {
             "${docker_cmd[@]}" start "$container" >/dev/null
         fi
     else
+        local config_root=${ALAS_REDROID_LOCAL_KERNEL_CONFIG:-}
+        local -a config_mounts=()
+        local owner=redroid-wsl
+        if [[ $container == alas-redroid-linux-* ]]; then owner=redroid-linux; fi
+        if [[ -n $config_root ]]; then
+            [[ $container == alas-redroid-linux-* && $config_root == "$data_root-kernel" ]] ||
+                die "kernel configuration path does not match this native Linux instance"
+            config_mounts=(
+                --label io.github.alas-headless.kernel-config=boot-v1
+                --mount "type=bind,src=$config_root/kernel.gz,dst=/system/kcfg.gz,readonly"
+                --mount "type=bind,src=$config_root/libvintf.so,dst=/system/lib64/libvintf.so,readonly"
+                --mount "type=bind,src=$config_root/libandroid_runtime.so,dst=/system/lib64/libandroid_runtime.so,readonly"
+            )
+        fi
         "${docker_cmd[@]}" run -d \
             --name "$container" \
-            --label io.github.alas-headless.runtime=redroid-wsl \
+            "${config_mounts[@]}" \
+            --label "io.github.alas-headless.runtime=$owner" \
             --privileged \
             --restart no \
             -v "$data_root:/data" \

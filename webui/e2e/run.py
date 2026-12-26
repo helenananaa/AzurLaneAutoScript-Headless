@@ -1,13 +1,13 @@
 """Run Chromium against isolated in-memory instances on an OS-assigned loopback port."""
 
 import os
+from contextlib import ExitStack
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack
 from pathlib import Path
 
 import uvicorn
@@ -23,32 +23,43 @@ from alas_headless.webui.server import create_app
 
 def main():
     with (
+        ExitStack() as stack,
         socket.socket() as sock,
         tempfile.TemporaryDirectory(prefix="web-") as temp,
-        ExitStack() as stack,
     ):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-        queued = "--queue" in sys.argv
-        if queued:
-            from alas_headless.agent.demo import example
-            from alas_headless.agent.runtime import background
-            from alas_headless.console.agent import AgentEndpoint
-
-            # Hold the simulated clock fixed so a slow browser can't race the next turn.
-            node = stack.enter_context(background(example(Path(temp) / "state"), demo=True))
-            hub = ConsoleHub.from_agents([AgentEndpoint(node, demo=True)], demo=True)
-        else:
-            hub = ConsoleHub(
-                [
-                    DemoInstance("日用", running=True),
-                    DemoInstance("验证", running=False),
-                ],
-                demo=True,
-            )
+        hub = ConsoleHub(
+            [DemoInstance("日用", running=True), DemoInstance("验证", running=False)],
+            demo=True,
+        )
+        workspace = None
+        native = "--native" in sys.argv
+        if native:
+            from native_fixture import fixture
+            sys.argv.remove("--native")
+            hub = fixture(Path(temp).resolve())
+        replay = "--replay" in sys.argv
+        if replay:
+            from replay_fixture import ReplayInstance
+            sys.argv.remove("--replay")
+            hub = ConsoleHub([ReplayInstance(Path(temp).resolve()), DemoInstance("空白实例", running=False)], demo=True)
+        paired = "--paired" in sys.argv
+        if paired:
+            sys.argv.remove("--paired")
+        if paired or "--setup" in sys.argv:
+            from setup_fixture import fixture
+            if not paired:
+                sys.argv.remove("--setup")
+            workspace = fixture(Path(temp).resolve(), stack)
+            hub = workspace.hub
+        app = create_app(hub, port, workspace=workspace)
+        if paired:
+            from setup_fixture import attach_peer
+            attach_peer(app, workspace, stack)
         server = uvicorn.Server(
             uvicorn.Config(
-                create_app(hub, port),
+                app,
                 host="127.0.0.1",
                 port=port,
                 ws="websockets-sansio",
@@ -68,9 +79,12 @@ def main():
             env = dict(
                 os.environ,
                 ALAS_TEST_PORT=str(port),
+                ALAS_TEST_PAIRED="1" if paired else "",
+                ALAS_TEST_SETUP="1" if workspace else "",
+                ALAS_TEST_REPLAY="1" if replay else "",
+                ALAS_TEST_NATIVE="1" if native else "",
                 ALAS_TEST_PYTHON=sys.executable,
                 ALAS_RESULTS=str(Path(temp) / "results"),
-                ALAS_TEST_QUEUE="1" if queued else "0",
                 PYTHONPATH=str(ROOT / "python"),
                 PYTHONIOENCODING="utf-8",
             )
@@ -79,7 +93,7 @@ def main():
                     "node",
                     "node_modules/@playwright/test/cli.js",
                     "test",
-                    *(arg for arg in sys.argv[1:] if arg != "--queue"),
+                    *sys.argv[1:],
                 ],
                 check=False,
                 cwd=WEB,

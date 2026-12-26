@@ -46,6 +46,7 @@ if ($EnDaily) {
         $manifest | Add-Member -Force -NotePropertyName scheduler_opsi_limits -NotePropertyValue $daily.opsi_limits
     }
 }
+$nativeTasks = $managed -and $Continuous
 $schedule = @()
 if ($managed) {
     $runtimePath = Join-Path $bundleRoot $manifest.runtime_config
@@ -243,11 +244,15 @@ if ($PSBoundParameters.ContainsKey('StopAt') -or $StopAt) {
     # Preserve the explicit UTC offset for the runner's existing ISO parser.
     $runnerArguments += @('--stop-at', $StopAt)
 }
-foreach ($budget in $manifest.scheduler_budgets) {
-    $runnerArguments += @('--budget', [string]$budget)
-}
-if ($manifest.scheduler_opsi_limits) {
-    $runnerArguments += @('--opsi-limits', ($manifest.scheduler_opsi_limits | ConvertTo-Json -Compress -Depth 4))
+if ($nativeTasks) {
+    $runnerArguments += '--native-task-settings'
+} else {
+    foreach ($budget in $manifest.scheduler_budgets) {
+        $runnerArguments += @('--budget', [string]$budget)
+    }
+    if ($manifest.scheduler_opsi_limits) {
+        $runnerArguments += @('--opsi-limits', ($manifest.scheduler_opsi_limits | ConvertTo-Json -Compress -Depth 4))
+    }
 }
 if ($null -ne $manifest.scheduler_cn_login_server) {
     if (!$managed -or $EnDaily -or $manifest.scheduler_cn_login_server -isnot [string] -or
@@ -258,6 +263,8 @@ if ($null -ne $manifest.scheduler_cn_login_server) {
 }
 
 if ($Plan) {
+    $planLimits = $null
+    if (!$nativeTasks) { $planLimits = $manifest.scheduler_opsi_limits }
     [ordered]@{
         repository = $repoRoot
         executable = $manifest.python
@@ -269,7 +276,8 @@ if ($Plan) {
         runtime_config = $runtimePath
         schedule = $schedule
         opsi = $opsiStatus
-        opsi_limits = $manifest.scheduler_opsi_limits
+        native_task_settings = $nativeTasks
+        opsi_limits = $planLimits
         stop_at = $StopAt
         output = $Output
         executes_game = $false

@@ -139,14 +139,17 @@ def test_stale_and_cross_instance_writes(demo):
     current = state(web)
     payload = cmd(current, changes=HARD)
     assert web.post("/api/action/1", json=payload).status_code == 409
-    assert web.post("/api/action/0", json=payload).status_code == 200
+    result = web.post("/api/action/0", json=payload)
+    assert result.status_code == 200
+    assert result.json()["revision"] == state(web)["revision"] != current["revision"]
     assert web.post("/api/action/0", json=payload).status_code == 409
     assert web.get("/api/settings/0", params={"revision": current["revision"]}).status_code == 409
     updated = state(web)
     assert not next(row for row in updated["tasks"] if row["name"] == "Hard")["enabled"]
     assert next(row for row in state(web, 1)["tasks"] if row["name"] == "Hard")["enabled"]
-    invalid = cmd(updated, changes=[{"path": "Main.Scheduler.Enable", "value": True}])
+    invalid = cmd(updated, changes=[{"path": "Main.Scheduler.Command", "value": "Other"}])
     assert web.post("/api/action/0", json=invalid).status_code == 409
+    assert state(web)["revision"] == updated["revision"]
     assert not demo.at(0).instance.running
 
 
@@ -199,17 +202,16 @@ def test_authenticated_socket_and_rejected_origins(demo):
         assert socket.receive_json()["logs"]["entries"] == []
 
 
-def test_extra_purchase_permissions_are_not_implicitly_confirmed(instance):
+def test_legacy_purchase_quotas_do_not_block_or_change_native_settings(instance):
     manifest = instance.directory / "manifest.json"
     write(
         manifest,
         {**read(manifest), "scheduler_opsi_limits": {"daily_purchases": ["opsi_shop"], "min_farming_ap": 90}},
     )
-    with pytest.raises(ConsoleError, match="购买"):
-        control.validate_daily(*Bundle.load(instance.directory))
+    control.validate_daily(*Bundle.load(instance.directory))
     client = browser(ConsoleHub([instance]))
     data = state(client)
-    assert data["limits"] == {"min_farming_ap": 90, "daily_purchases": 1}
+    assert data["limits"] == {} and data["native_settings"]
     assert "opsi_shop" not in json.dumps(data)
 
 
@@ -253,8 +255,14 @@ def test_web_launches_stub_only_and_shares_stop_with_native_service(stub_service
             if current["can_stop"]:
                 break
             time.sleep(0.12)
-        assert current["can_stop"] and not current["can_edit"]
+        assert current["can_stop"] and current["can_edit"] and not current["can_start"]
+        session = stub_service.snapshot().session
+        assert client.post("/api/action/0", json=cmd(current, changes=HARD)).status_code == 200
+        current = state(client)
+        assert not next(row for row in current["tasks"] if row["name"] == "Hard")["enabled"]
+        assert current["can_edit"] and current["can_stop"] and not current["can_start"]
         other = stub_service.snapshot()
+        assert other.session == session
         assert other.session and not other.session.stop_file.exists()
         assert client.post("/api/action/0", json=cmd(view, "stop")).status_code == 409
         assert not other.session.stop_file.exists()
@@ -264,3 +272,57 @@ def test_web_launches_stub_only_and_shares_stop_with_native_service(stub_service
     finally:
         if process.poll() is None:
             process.wait(timeout=15)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows bundle controls")
+def test_web_native_profile_persists_typed_fields_and_rejects_partial_save(instance, monkeypatch):
+    monkeypatch.setattr(control, "spawn", lambda *_: pytest.fail("unexpected launch"))
+    bundle, config = Bundle.load(instance.directory)
+    package = "com.bilibili.azurlane"
+    write(bundle.runtime_path, {**read(bundle.runtime_path), "package": package})
+    config["Alas"]["Emulator"]["PackageName"] = package
+    config["OpsiGeneral"] = {"OpsiGeneral": {"BuyActionPointLimit": 0}}
+    config["ShopFrequent"] = {
+        "Scheduler": {"Command": "ShopFrequent", "Enable": False, "NextRun": "2020-01-01 00:00:00"},
+        "GeneralShop": {"Filter": "BookRedT3", "UseGems": False},
+    }
+    write(bundle.config_path, config)
+    path = bundle.root / "module/config/argument/args.json"
+    args = read(path)
+    args["Hard"]["Hard"] = {"HardFleet": {"type": "select", "option": [1, 2]}, "HardStage": {"type": "input"}}
+    args["ShopFrequent"] = {
+        "Scheduler": {"Enable": {"type": "checkbox"}, "Command": {"value": "ShopFrequent", "display": "hide"}},
+        "GeneralShop": {"Filter": {"type": "textarea"}, "UseGems": {"type": "checkbox"}},
+    }
+    write(path, args)
+    manifest = instance.directory / "manifest.json"
+    meta = read(manifest)
+    meta["scheduler_cn_login_server"] = "test"
+    meta["scheduler_opsi_limits"] = dict(meowfficer_cycles=1, hazard_battle_starts=2, min_farming_ap=90,
+                                        beacon_battles=2, daily_purchases=["opsi_shop"])
+    meta["scheduler_budgets"].extend(["ALAS_SEMANTIC_OPSI_COORDINATE_CHECKOUT_BUDGET=0",
+                                      "ALAS_SEMANTIC_OPSI_ACTION_POINT_USE_BUDGET=0"])
+    write(manifest, meta)
+    instance.control_enabled = True
+    web = browser(ConsoleHub([instance]))
+    view = state(web)
+    assert view["native_settings"] and view["can_edit"]
+    changes = [{"path": path, "value": value} for path, value in [
+        ("Hard.Hard.HardStage", "12-2"), ("Hard.Hard.HardFleet", "2"),
+        ("Hard.Scheduler.NextRun", "2030-05-04 02:03:00"),
+        ("ShopFrequent.Scheduler.Enable", True), ("ShopFrequent.GeneralShop.Filter", "BookT3 > Cube"),
+    ]]
+    for path, value in [("Hard.Hard.HardFleet", "99"), ("Hard.Hard.HardStage", "../cmd"),
+                        ("Hard.Scheduler.NextRun", "2030-02-31 11:00:00"), ("Alas.Error.OnePushConfig", "x")]:
+        invalid = [c for c in changes if c["path"] != path] + [{"path": path, "value": value}]
+        assert web.post("/api/action/0", json=cmd(state(web), changes=invalid)).status_code == 409
+        assert read(bundle.config_path) == config
+    response = web.post("/api/action/0", json=cmd(state(web), changes=changes))
+    assert response.status_code == 200, response.text
+    fresh = read(bundle.config_path)
+    assert fresh["Hard"]["Hard"] == {"HardStage": "12-2", "HardFleet": 2}
+    assert fresh["ShopFrequent"]["Scheduler"]["Enable"]
+    assert fresh["Hard"]["Scheduler"]["NextRun"] == "2030-05-04 02:03:00"
+    assert fresh["ShopFrequent"]["GeneralShop"] == {"Filter": "BookT3 > Cube", "UseGems": False}
+    assert fresh["Alas"] == config["Alas"] and read(manifest) == meta
+    assert web.post("/api/action/0", json=cmd(view, changes=changes)).status_code == 409

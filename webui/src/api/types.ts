@@ -1,8 +1,5 @@
 export type Mode = 'readonly' | 'control' | 'demo'
 export type Status =
-  | 'queued'
-  | 'sleeping'
-  | 'paused'
   | 'idle'
   | 'starting'
   | 'running'
@@ -18,7 +15,23 @@ export type Value = boolean | string
 export type Change = { path: string; value: Value }
 export type Instance = { id: number; name: string; status: Status; currentTask: string }
 export type Task = { name: string; title: string; state: TaskState; enabled: boolean; nextRun: string }
+export type Metric = { value: number; at: number; current: boolean }
+export type GameState = {
+  source?: 'check'
+  live: boolean
+  generation: number
+  at: number
+  page: string | null
+  values: Partial<Record<string, Metric>>
+  stage: string | null
+  fleet: number | null
+  formation: number[]
+  sorties: number | null
+  combatTransitions: number | null
+}
+export type TaskStat = { command: string; returned: number; failed: number; timed: number; duration: number }
 export type Report = {
+  statistics?: TaskStat[]
   state: Status
   detail: string
   last_command: string
@@ -27,7 +40,6 @@ export type Report = {
   failed: number
   passed: boolean | null
   cleanup: boolean | null
-  stop_at: string
   stop_reason: string
   history: string[]
 }
@@ -38,27 +50,17 @@ export type Catalog = {
   titles: Record<string, string>
 }
 export type Overview = {
-  queue?: {
-    node: string
-    game: string
-    slots: number
-    used: number
-    mode: 'resident' | 'elastic' | 'queued'
-    phase: string
-    position: number | null
-    priority: number
-    wake_at: number | null
-    next_run: number | null
-    successor: string
-  }
+  game?: GameState | null
+  native_settings?: boolean
+  hosted: boolean
   id: number
   name: string
   backend: string | null
   config: string | null
-  stop_local: string | null
   report: Report
   warning: string
   revision: string
+  stop_revision?: string
   can_start: boolean
   can_stop: boolean
   can_edit: boolean
@@ -72,6 +74,8 @@ export type Overview = {
 }
 export type Packet = { view: Overview; mode: Mode; instances: Instance[] }
 export type Field = {
+  defaultValue?: Value
+  stored?: Value | number | null
   path: string
   arg: string
   title: string
@@ -85,5 +89,5 @@ export type Field = {
 }
 export type Group = { group_name: string; group_title: string; items: Field[] }
 export type Panel = { name: string; title: string; groups: Group[] }
-export type Settings = { revision: string; writable: boolean; panels: Panel[] }
-export type Bootstrap = { session: string; mode: Mode; labels: string[]; version: number }
+export type Settings = { priority?: Field | null; revision: string; live_run?: string; writable: boolean; panels: Panel[] }
+export type Bootstrap = { profileView?:number; revision?:string; profiles?:{id:string;name:string}[]; standalone?: boolean; active?: string; session: string; mode: Mode; labels: string[]; version: number }

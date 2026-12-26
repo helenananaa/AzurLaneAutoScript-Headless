@@ -1,0 +1,19 @@
+/* Adapted from wess09/AzurPilot frontend/src/styles/nav-collapse.css · c8ddc0c6f · GPL-3.0-only */
+@property --sidebar-width-preview {
+  syntax: '*';
+  inherits: false;
+}
+@media (min-width: 951px) {
+  /* 收起/展开为瞬时切换，避免低帧率下宽度动画挤压主内容；
+     grid 轨道用 auto，宽度由 .sidebar 自己的 width 承担 */
+  .sidebar:where(.app-shell *) {width: var(--sidebar-width-preview, var(--sidebar-width)); min-width: 0}
+  /* 收起时把侧栏那一列收到 0，展开时回到主题的侧栏宽度 */
+  :root body .app-shell {grid-template-columns: auto minmax(0, 1fr)}
+  :root body .app-shell.with-rail {grid-template-columns: auto minmax(0, 1fr) auto}
+  .right-rail:where(.app-shell *) {width: var(--right-rail-width)}
+  /* 展开按钮位于顶栏。只隐藏桌面导航，窄屏抽屉独立控制。 */
+  :root body .app-shell.nav-collapsed > .sidebar {display: none}
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-shell, .sidebar:where(.app-shell *) {transition: none}
+}

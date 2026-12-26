@@ -21,11 +21,18 @@ or use screenshot, OCR, approximate coordinate or generic input fallbacks.
   before retrying. Report unsupported pixel access explicitly.
 - A requested live task covers normal recoverable actions within that task,
   including navigation, combat, ordinary rewards and necessary restarts.
-  Bound and record routine resource use. Confirm the instance is available
-  before restarting it.
-- Purchases, premium currency, account binding or credential changes, destructive
-  resets, reinstalls that risk losing state and unrelated account mutations
-  require separate explicit authorization.
+  Confirm the instance is available before restarting it.
+- The user configures tasks and in-game spending in ALAS. In normal operation
+  use the installed ALAS menu, argument metadata, scheduler, filters and stop
+  conditions, including unlimited runs where ALAS supports them. Do not add
+  task or setting allowlists, approval prompts, independent resource budgets
+  or per-day purchase quotas. Record actions and verify their effects.
+- Keep bounded qualification runs and diagnostic fixtures separate from normal
+  operation. Evidence labels describe testing coverage only. A missing input
+  mapping stops that action and must explain the missing capability.
+- Keep credentials private and preserve device bindings. Account binding,
+  credential changes, destructive resets, reinstalls that risk losing state
+  and unrelated account mutations require separate explicit authorization.
 - Keep ANGLE NULL unless a separate rendered investigation was requested.
   Preserve system proxy, DNS and routing settings during guest troubleshooting.
 

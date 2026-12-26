@@ -1,0 +1,7 @@
+/* From wess09/AzurPilot frontend/src/styles/modern-fonts.css · c8ddc0c6f · GPL-3.0-only */
+/* 本机装有 MiSans 时沿用原字形，否则直接使用系统字体。 */
+@font-face {
+  font-family: 'MiSans';
+  src: local('MiSans Demibold'), local('MiSans-Demibold');
+  font-weight: 600;
+}

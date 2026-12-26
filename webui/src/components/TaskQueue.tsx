@@ -1,7 +1,12 @@
 /* Adapted wess09/AzurPilot frontend/src/components/TaskQueue.tsx · c8ddc0c6f · GPL-3.0-only · modified 2026-12-20 */
-import { useLayoutEffect, useRef } from 'react'
+import { queueGroups } from '../app/monitorPreferences'
+import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { Link } from 'react-router-dom'
-import { ChevronRight } from 'lucide-react'
+import { ContextMenu } from './ContextMenu'
+import { RunNowMenu, useTaskActions } from './RunNowMenu'
+import type { Controls } from './useSchedulerControls'
+import { SaveStatus } from './useTaskSettings'
+import { Play, ChevronRight } from 'lucide-react'
 import type { Overview, Task as QueueTask } from '../api/types'
 /** 条目位置。用布局坐标：它不含脚本正在写的 transform，
  *  动画没停时也能读到真实位置。 */
@@ -33,7 +38,9 @@ export function movedBy(before: Box | undefined, after: Box) {
   return { dx, dy }
 }
 
-export function TaskQueue({ instance, data }: { instance: number; data: Overview }) {
+export function TaskQueue({ instance, data, controls }: { instance: number; data: Overview; controls: Controls }) {
+  const { menuItems, canRun, run } = useTaskActions(data, controls)
+  const grouped = useSyncExternalStore(queueGroups.subscribe, queueGroups.read, queueGroups.read) === 'grouped'
   const positions = useRef(new Map<string, Placement>())
   const known = useRef(new Set<string>())
   const list = useRef<HTMLDivElement>(null)
@@ -168,18 +175,15 @@ export function TaskQueue({ instance, data }: { instance: number; data: Overview
       )
       animation.finished.then(() => source.remove()).catch(() => source.remove())
     }
-  }, [data.tasks])
+  }, [data.tasks, grouped])
   const labels = { running: '运行中', pending: '已到期', waiting: '已排期', disabled: '已停用' }
   const tasks = data.tasks.filter((task) => task.enabled)
   function renderTask(task: QueueTask) {
     const nextRun = task.nextRun?.replace('T', ' ').trim()
     return (
-      <Link
-        key={task.name}
-        data-task={task.name}
-        className={`rail-task-item ${task.state}`}
-        to={`/i/${instance}/task/${task.name}`}
-      >
+      <ContextMenu key={task.name} items={menuItems(task)}>
+      <div data-task={task.name} className={`rail-task-item ${task.state}`}>
+      <Link className="rail-task-link" to={`/i/${instance}/task/${task.name}`}>
         <div className="rail-task-main">
           <strong>{task.title}</strong>
           {nextRun && <small>{nextRun}</small>}
@@ -198,6 +202,10 @@ export function TaskQueue({ instance, data }: { instance: number; data: Overview
         }
         <ChevronRight size={13} />
       </Link>
+      {task.state === 'waiting' && canRun(task) && <button type="button" className="icon-button rail-now-action"
+          aria-label={'立刻运行' + task.title} title="立刻运行" onClick={() => run([task.name])}><Play size={14}/></button>}
+      </div>
+      </ContextMenu>
     )
   }
 
@@ -206,13 +214,22 @@ export function TaskQueue({ instance, data }: { instance: number; data: Overview
       <div className="rail-task-heading">
         <strong>任务计划</strong>
         <span>{tasks.length}</span>
+        <RunNowMenu data={data} controls={controls}/>
       </div>
-      <section className="rail-queue-group tasks" aria-label="已启用任务">
+      {location.hash.endsWith('/overview') && (controls.settings.problem || controls.settings.pending || controls.settings.saved) &&
+        <div className="queue-save"><SaveStatus settings={controls.settings}/></div>}
+      {grouped && tasks.length ? (['running','pending','waiting'] as const).map(key => {
+        const rows = tasks.filter(t => t.state === key)
+        return rows.length ? <section key={key} className={'rail-queue-group rail-queue-section ' + key} aria-label={labels[key]}>
+          <strong className="queue-group-label">{labels[key]} · {rows.length}</strong>
+          <div className="rail-queue-body">{rows.map(renderTask)}</div>
+        </section> : null
+      }) : <section className="rail-queue-group tasks" aria-label="已启用任务">
         <div className="rail-queue-body">
           {tasks.map(renderTask)}
           {!tasks.length && <p className="empty">{data.config ? '没有已启用任务' : '计划暂不可用'}</p>}
         </div>
-      </section>
+      </section>}
     </div>
   )
 }

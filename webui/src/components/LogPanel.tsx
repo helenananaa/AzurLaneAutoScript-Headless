@@ -1,4 +1,5 @@
 /* Adapted wess09/AzurPilot frontend/src/components/LogPanel.tsx · c8ddc0c6f · GPL-3.0-only · modified 2026-12-20 */
+import { Select } from './Select'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDownUp, Download, Pause, Play, Search, Terminal, Trash2 } from 'lucide-react'
 import { Input } from './ui/input'
@@ -285,13 +286,13 @@ export function LogPanel({ instance, logs, active }: { instance: string; logs: L
               onChange={(event) => setSearch(event.target.value)}
             />
           </div>
-          <select aria-label={'级别'} value={level} onChange={(event) => updateLevel(event.target.value)}>
+          <Select aria-label={'级别'} value={level} onChange={(event) => updateLevel(event.target.value)}>
             {LOG_LEVELS.map((item) => (
               <option key={item} value={item}>
                 {item === 'ALL' ? '所有级别' : item}
               </option>
             ))}
-          </select>
+          </Select>
           <span>{entries.length} 条</span>
         </div>
       )}

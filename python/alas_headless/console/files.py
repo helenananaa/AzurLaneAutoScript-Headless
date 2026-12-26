@@ -143,15 +143,7 @@ class Bundle:
             isinstance(stop, str) and (not stop or re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", stop)),
             "请检查 scheduler_stop_local 时间",
         )
-        budgets = manifest.get("scheduler_budgets", [])
-        check(
-            isinstance(budgets, list)
-            and all(
-                isinstance(b, str) and re.fullmatch(r"ALAS_SEMANTIC_[A-Z0-9_]+=\d{1,9}", b) for b in budgets
-            )
-            and len({b.partition("=")[0] for b in budgets}) == len(budgets),
-            "运行包额度无效或重复",
-        )
+        # Diagnostic allowances are not part of the native scheduler contract.
         hard = data.get("Hard", {}).get("Hard", {})
         stage = hard.get("HardStage", "")
         if not isinstance(stage, str) or not re.fullmatch(r"\d{1,2}-\d", stage):
@@ -165,11 +157,8 @@ class Bundle:
             serial,
             backend,
             stop,
-            tuple(budgets),
+            (),
             manifest_hash + runtime_hash + config_hash,
             stage,
             runtime["package"],
-            json.dumps(manifest["scheduler_opsi_limits"], sort_keys=True)
-            if manifest.get("scheduler_opsi_limits") is not None
-            else "",
         ), data

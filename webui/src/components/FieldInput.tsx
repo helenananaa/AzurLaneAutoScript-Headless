@@ -1,6 +1,14 @@
-/* Adapted wess09/AzurPilot frontend/src/components/FieldInput.tsx · c8ddc0c6f · GPL-3.0-only · modified 2026-12-20 */
+/* Adapted wess09/AzurPilot frontend/src/components/FieldInput.tsx · c8ddc0c6f · GPL-3.0-only · modified 2026-12-22 */
+import { lazy, Suspense } from 'react'
+import { Select } from './Select'
+import { Input } from './ui/input'
+import { AutoTextarea } from './AutoTextarea'
 import { Switch } from './task-ui/switch'
 import type { Value } from '../api/types'
+const FilterEditor = lazy(() => import('./FilterEditor').then(m => ({ default: m.FilterEditor })))
+export const isFilter = (id: string, value: Value) =>
+  typeof value === 'string' && (/(?:filter|priority|order)$/i.test(id) || /[>＞﹥›˃ᐳ❯]/.test(value))
+
 type Props = {
   id: string
   value: Value
@@ -28,7 +36,7 @@ export function FieldInput({ id, value, onChange, type, options, disabled, label
 
   if (options?.length) {
     return (
-      <select
+      <Select
         {...accessibility}
         id={id}
         value={JSON.stringify(value)}
@@ -43,8 +51,29 @@ export function FieldInput({ id, value, onChange, type, options, disabled, label
             {translateOption?.(option) ?? String(option)}
           </option>
         ))}
-      </select>
+      </Select>
     )
+  }
+  // AP's task editor preserves ALAS timestamps as local text, including seconds.
+  if (type === 'datetime') {
+    return <Input {...accessibility} id={id} disabled={disabled} type="text" autoComplete="off"
+      placeholder="YYYY-MM-DD HH:mm:ss" value={String(value ?? '')}
+      onChange={event => onChange(event.target.value)}
+      onKeyDown={event => {
+        if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
+      }} />
+  }
+  if (isFilter(id, value)) {
+    return <Suspense fallback={<AutoTextarea id={id} label={label} value={String(value)} disabled={disabled} onChange={onChange} />}>
+      <FilterEditor id={id} value={String(value)} label={label} disabled={disabled} onChange={onChange} />
+    </Suspense>
+  }
+  if (type === 'textarea') {
+    return <AutoTextarea id={id} label={label} value={String(value)} disabled={disabled} onChange={onChange} />
+  }
+  if (type === 'number' || type === 'text' || type === 'input') {
+    return <Input {...accessibility} id={id} disabled={disabled} type={type === 'number' ? 'number' : 'text'} step="any"
+      value={String(value)} onChange={({target}) => onChange(target.value)} />
   }
   return <output>{String(value)}</output>
 }

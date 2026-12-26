@@ -50,7 +50,7 @@ def test_layout_keyboard_refresh_and_switch(size):
             await pilot.pause(0.2)
             assert isinstance(app.screen, ConfigModal)
             assert app.screen.current_task == "Commission"
-            assert not app.screen.query("#btn-save")
+            assert app.screen.query("#btn-save")
             await pilot.press("q", "2", "s", "x")
             assert isinstance(app.screen, ConfigModal) and app.index == 0
             await pilot.press("escape", "2")

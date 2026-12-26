@@ -72,10 +72,14 @@ def commission_start_ui_record(observed):
     }
 
 
-def prepare_config(seed, campaign_run_limit):
+def prepare_config(seed, campaign_run_limit, *, native=False):
     config = copy.deepcopy(seed)
     # HandleError owns native restart/recovery and must retain the seed policy.
-    config['Alas']['Error'].update(SaveError=False, OnePushConfig='')
+    if native:
+        from alas_headless.headless_settings import adapt_for_headless
+        adapt_for_headless(config)
+    else:
+        config['Alas']['Error'].update(SaveError=False, OnePushConfig='')
     overrides = {}
     if campaign_run_limit is not None:
         # ALAS campaign variants expose the same native RunCount contract.
@@ -100,7 +104,7 @@ def config_path(alas_root, name):
     return alas_root / 'config' / (name + '.json')
 
 
-def prepare_run_config(alas_root, seed, campaign_run_limit, persistent_name=None, *, runtime=None):
+def prepare_run_config(alas_root, seed, campaign_run_limit, persistent_name=None, *, runtime=None, native=False):
     """Keep native timers and progress when resuming a named ALAS config."""
     name = persistent_name or '_codex_scheduler_' + uuid.uuid4().hex
     path = config_path(alas_root, name)
@@ -112,7 +116,7 @@ def prepare_run_config(alas_root, seed, campaign_run_limit, persistent_name=None
         emulator = source['Alas']['Emulator']
         if emulator.get('Serial') != runtime.serial or emulator.get('PackageName') != runtime.package:
             raise ValueError('persistent ALAS device or package differs from the Project runtime')
-    config, overrides = prepare_config(source, campaign_run_limit)
+    config, overrides = prepare_config(source, campaign_run_limit, native=native)
     if not resumed or config != source:
         write_scheduler_receipt(path, config)
     return name, path, config, overrides, resumed
@@ -120,26 +124,36 @@ def prepare_run_config(alas_root, seed, campaign_run_limit, persistent_name=None
 
 @contextmanager
 def scheduler_owner(alas_root, serial):
-    """Two Windows schedulers on one local ADB endpoint would interleave inputs."""
-    match = re.fullmatch(r'127\.0\.0\.1:(\d+)', serial)
-    if sys.platform != 'win32' or not match:
+    """Two schedulers on one local ADB endpoint would interleave inputs."""
+    match = re.fullmatch(r'(?:127\.0\.0\.1:|emulator-)(\d+)', serial)
+    if sys.platform not in ('win32', 'linux') or not match:
         yield
         return
-    import msvcrt
+    # The standalone Core bridge loads this helper before the adapter import path.
+    if sys.platform == "win32":
+        import msvcrt
+    else:
+        import fcntl
     # OS ownership ends on process exit, including a crash. File existence
     # never decides whether a previous session is still alive.
     path = alas_root / ('.scheduler-' + match[1] + '.owner')
     with path.open('a+b') as owner:
         owner.seek(0)
         try:
-            msvcrt.locking(owner.fileno(), msvcrt.LK_NBLCK, 1)
+            if sys.platform == "win32":
+                msvcrt.locking(owner.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(owner.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             raise ValueError(f'another scheduler already owns {serial} in this ALAS installation') from exc
         try:
             yield
         finally:
             owner.seek(0)
-            msvcrt.locking(owner.fileno(), msvcrt.LK_UNLCK, 1)
+            if sys.platform == "win32":
+                msvcrt.locking(owner.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(owner.fileno(), fcntl.LOCK_UN)
 
 
 def project_backend(path):
@@ -148,33 +162,78 @@ def project_backend(path):
     config = json.loads(path.read_text(encoding='utf-8-sig'))
     backend = backend_from_config(config, RuntimeCommandExecutor(RuntimeExecutionPolicy(True, True)))
     if not isinstance(backend, WslRedroidBackend):
-        raise ValueError('managed launch requires a Windows/WSL Redroid Project runtime')
+        from alas_headless.instances.device import backend_for
+        backend = backend_for(config)
+        if config.get('backend') != 'external-adb' or not backend.config.allow_game_restart:
+            raise ValueError('managed launch requires a local Redroid or a compatible ADB runtime')
+    manifest_path = path.parent / 'manifest.json'
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8-sig'))
+        if manifest.get('schema') == 'alas-headless.task-profile/v2':
+            backend.desktop_machine = dict(manifest['machine'], runtime=config)
+        if (manifest.get('schema') in ('alas-headless.local-profile/v1', 'alas-headless.task-profile/v2')
+                or config['backend'] == 'external-adb'):
+            if manifest.get('create_project'):
+                raise ValueError('initialize the new Redroid instance in WebUI before starting ALAS')
+            backend.local_profile = manifest
+    if config['backend'] == 'external-adb' and not hasattr(backend, 'local_profile'):
+        raise ValueError('a local ADB profile needs the observer identity from manifest.json')
     return backend
 
 
 @contextmanager
 def managed_project(backend, record, *, disconnect_owned=False):
     """Own only the host we start. Native Restart/LoginHandler owns the client."""
-    instance = backend.start(backend.existing_project())
-    try:
-        record.update(instance)
-        backend.wait_adb(instance, 45)
-        record.update(backend.wait_android_ready(instance, 60))
-        yield
-    finally:
+    machine = getattr(backend, 'desktop_machine', None)
+    with ExitStack() as cleanup:
+        if isinstance(machine, dict) and machine["kind"] in ("avd", "kvm", "mumu"):
+            from alas_headless.instances import emulators
+            if not emulators.running(machine):
+                if not backend.local_profile.get("auto_start", True):
+                    raise ValueError('Android emulator is stopped and automatic startup is disabled')
+                address = emulators.start(machine)
+                if address != backend.serial:
+                    raise ValueError('Android endpoint changed. Refresh the device in WebUI')
+                record['started_emulator'] = True
+                if backend.local_profile.get("auto_stop"):
+                    cleanup.callback(emulators.stop, machine)
+        existing = backend.existing_project() if hasattr(backend, "existing_project") else {}
+        if (isinstance(machine, dict) and machine['kind'] == 'redroid'
+                and not backend.local_profile.get('auto_start', True) and not existing['initially_running']):
+            raise ValueError('Redroid is stopped and automatic startup is disabled')
+        instance = backend.start(existing)
         try:
-            if disconnect_owned and instance.get('owned') and record.get('boot_completed'):
-                # ADB's server is shared with CN. Release only this loopback
-                # transport, after session.close() has removed its forward.
-                if instance['serial'] != backend.serial or not re.fullmatch(r'127\.0\.0\.1:\d+', backend.serial):
-                    raise RuntimeError('unverified managed ADB endpoint')
-                spec = backend._adb_server_spec('en-disconnect', ('disconnect', backend.serial),
-                                                timeout_seconds=10, mutating=True)
-                backend._require_success(backend.executor.run(spec), 'en-disconnect-failed')
-                record['transport_disconnected'] = True
+            record.update(instance)
+            backend.wait_adb(instance, 90 if isinstance(machine, dict) else 45)
+            record.update(backend.wait_android_ready(instance, 60))
+            if isinstance(machine, dict):
+                from alas_headless.instances.operations import check_target
+                check_target(machine)
+            if isinstance(getattr(backend, 'local_profile', None), dict):
+                from alas_headless.instances.device import check_ready_for_launch
+                check_ready_for_launch(backend, backend.local_profile)
+            yield
         finally:
-            backend.stop(instance)
-        record['cleanup_completed'] = True
+            try:
+                if disconnect_owned and instance.get('owned') and record.get('boot_completed'):
+                    # ADB's server is shared with CN. Release only this loopback
+                    # transport, after session.close() has removed its forward.
+                    if instance['serial'] != backend.serial or not re.fullmatch(r'127\.0\.0\.1:\d+', backend.serial):
+                        raise RuntimeError('unverified managed ADB endpoint')
+                    spec = backend._adb_server_spec('en-disconnect', ('disconnect', backend.serial),
+                                                    timeout_seconds=10, mutating=True)
+                    backend._require_success(backend.executor.run(spec), 'en-disconnect-failed')
+                    record['transport_disconnected'] = True
+            finally:
+                backend.stop(instance)
+            cleanup.close()
+            record['cleanup_completed'] = True
+
+
+def native_idle_navigation(native, command, config):
+    # ALAS leaves the next scheduled task bound during an idle return to port.
+    return (native and command == 'goto_main'
+            and config.Optimization_WhenTaskQueueEmpty == 'goto_main')
 
 
 def should_stop(returned, task_count, max_tasks, continue_after_failure=False):
@@ -203,6 +262,49 @@ def run_native_loop(app, config_class=None):
     # Native loop() normally breaks and returns after a running task yields.
     # Idle waits instead use SystemExit above. Neither changes ALAS decisions.
     return stop_event is not None and stop_event.is_set()
+
+
+def managed_startup_poll(stop_event, get_task):
+    """During a cold restart there can be no Unity frame until the operator signs in."""
+    from alas_headless.instances.device import AGREEMENT, SDK
+    from alas_headless.oracle.errors import ObserverTransportError
+    recheck = 0.
+    sdk_since = None
+
+    def poll(bridge):
+        nonlocal recheck, sdk_since
+        task = get_task()
+        if not task or task.get("command") != "restart":
+            return
+        if stop_event.is_set():
+            task.setdefault("startup_interrupted", "stop")
+            raise SystemExit(0)
+        now = time.monotonic()
+        if now < recheck:
+            return
+        recheck = now + 2
+        try:
+            component = bridge.foreground_component()
+        except ObserverTransportError:
+            sdk_since = None
+            return
+        if component == SDK:
+            if sdk_since is None:
+                sdk_since = now
+            if now - sdk_since < 12:
+                return
+        else:
+            sdk_since = None
+            if component != AGREEMENT:
+                return
+        if bridge.pid is None or bridge.package_pid() != bridge.pid:
+            raise ObserverTransportError("game PID changed during login")
+        task["startup_interrupted"] = "agreement" if component == AGREEMENT else "login"
+        print("请在实例管理中打开临时登录，完成官方协议或账号授权后重新启动 ALAS。", flush=True)
+        stop_event.set()
+        raise SystemExit(0)
+
+    return poll
 
 
 def watch_stop_file(path, stop_event, finished, stop_at=None, request_record=None):
@@ -366,6 +468,61 @@ def bind_opsi_limits(session, limits, current_record, *, en_exchange_dir=None):
         session.purchase_operation_siren_shop_item_once, True)
     session.purchase_operation_siren_voucher_item_once = guarded(
         session.purchase_operation_siren_voucher_item_once, False)
+
+
+@contextmanager
+def native_task(session, record, directory):
+    """Scope accounting to the original scheduler call, including its native subflows."""
+    from alas_headless.adapter.semantic.dorm_food_purchase import commission_food
+    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+    from alas_headless.adapter.task_lifecycle import current_semantic_task
+
+    command = record['command']
+    ledger = session.action_ledger
+    with ExitStack() as stack:
+        record['action_units'] = stack.enter_context(ledger.native_task())
+        if command == 'commission':
+            stack.enter_context(commission_food(directory, record))
+        if command.startswith('opsi_'):
+            if hasattr(session, 'opsi_current_record'):
+                stack.callback(setattr, session, 'opsi_current_record', session.opsi_current_record)
+            else:
+                stack.callback(delattr, session, 'opsi_current_record')
+            session.opsi_current_record = lambda: record
+        if command in ('opsi_shop', 'opsi_archive', 'opsi_voucher'):
+            # A pending receipt prevents an uncertain exchange being submitted
+            # again after a crash. ALAS owns the item, currency and quantity.
+            store = command == 'opsi_shop'
+            method = ('purchase_operation_siren_shop_item_once' if store
+                      else 'purchase_operation_siren_voucher_item_once')
+            original = getattr(session, method)
+            pending = directory / (command + '.pending.json')
+
+            def purchase(index, expected_name, expected_price, expected_currency='Voucher'):
+                if (current_semantic_task() != command or not expected_name or expected_name == 'DefaultItem'
+                        or type(expected_price) is not int or expected_price <= 0):
+                    raise AlasSemanticActionDeferred('OpSi selection or quote is not proven')
+                attempt = dict(item=expected_name, price=expected_price, index=index, verified=False,
+                               currency='SpecialExchangeTicket' if store else expected_currency)
+                directory.mkdir(exist_ok=True, parents=True)
+                try:
+                    with pending.open('x', encoding='utf-8') as handle:
+                        json.dump(attempt, handle)
+                except FileExistsError:
+                    raise AlasSemanticActionDeferred('Unverified exchange: reconcile stock and balance') from None
+                record.setdefault('opsi_purchases', []).append(attempt)
+                args = (index, expected_name, expected_price)
+                receipt = original(*args) if store else original(*args, expected_currency)
+                attempt.update(generation=receipt.generation, capability=receipt.capability_id, verified=True)
+                pending.unlink()
+                return receipt
+
+            if method in vars(session):
+                stack.callback(setattr, session, method, original)
+            else:
+                stack.callback(delattr, session, method)
+            setattr(session, method, purchase)
+        yield
 
 
 class _RecordedAction:
@@ -652,11 +809,13 @@ def parse_args(argv=None):
                          help='Resume native login on the running client before scheduled tasks')
     recovery.add_argument('--resume-task',
                          help='Prioritize one enabled native popup owner for startup recovery only')
+    parser.add_argument('--native-task-settings', action='store_true',
+                        help='Use native ALAS task settings without qualification budgets')
     parser.add_argument('--budget', action='append', default=[])
     parser.add_argument('--opsi-limits', help='Managed native OpSi task limits as JSON')
     parser.add_argument('--cn-login-server', help='Require this exact server before entering the managed CN client')
     parser.add_argument('--dock-equipment-policy', choices=('preserve', 'disassemble'),
-                        default='preserve', help='Equipment handling after enhancement or retirement')
+                        help='Override equipment handling after enhancement or retirement')
     parser.add_argument('--stop-file', type=Path,
                         help='Request native cooperative stop when this file exists; never deletes the file')
     parser.add_argument('--stop-at', type=parse_stop_at,
@@ -664,6 +823,13 @@ def parse_args(argv=None):
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args(argv)
     args.continue_after_failure = args.continuous or args.continue_after_failure
+    if (args.runtime_config and args.continuous and not args.budget
+            and args.opsi_limits is None and args.campaign_run_limit is None):
+        args.native_task_settings = True
+    # Retirement._retirement_confirm and Enhancement._enhance_confirm
+    # both confirm the equipment dialog as part of the ship transaction.
+    if args.dock_equipment_policy is None:
+        args.dock_equipment_policy = 'disassemble' if args.native_task_settings else 'preserve'
     if ((args.max_tasks is not None and args.max_tasks < 1)
             or (args.campaign_run_limit is not None and args.campaign_run_limit < 1)):
         parser.error('task and optional campaign limits must be positive')
@@ -696,10 +862,11 @@ def run_scheduler(owner):
     if (args.verify_en_restart or args.verify_en_dock or args.verify_en_storage) and not args.en_restart_profile:
         parser.error('restart verification needs the EN profile')
     if args.en_restart_profile:
-        if not runtime_path or args.dock_equipment_policy != 'preserve':
+        if not runtime_path or (not args.native_task_settings and args.dock_equipment_policy != 'preserve'):
             parser.error('EN requires managed launch and preserved equipment')
         # No automatic retry after an unverified login or an unexpected screen.
-        args.continue_after_failure = False
+        if not args.native_task_settings:
+            args.continue_after_failure = False
     if runtime_path and not (args.persistent_config and args.restart_before_loop and stop_file):
         parser.error('managed launch requires --persistent-config, --restart-before-loop and --stop-file')
     try:
@@ -714,10 +881,16 @@ def run_scheduler(owner):
         if args.en_restart_profile:
             from alas_headless.adapter.en_restart import EnRestart
             profile = json.loads(args.en_restart_profile.read_text(encoding='utf-8-sig'))
-            if (alas_root != runtime_path.parent / 'alas' or args.persistent_config != profile['config']
+            desktop = getattr(runtime, 'local_profile', {})
+            shared = (args.native_task_settings and desktop.get('schema') == 'alas-headless.task-profile/v2'
+                      and Path(desktop['alas_root']).resolve() == alas_root
+                      and desktop['scheduler_config'] == args.persistent_config)
+            if ((not shared and alas_root != runtime_path.parent / 'alas')
+                    or args.persistent_config != profile['config']
                     or args.en_restart_profile.resolve().parent != runtime_path.parent):
                 parser.error('EN Restart requires its own colocated ALAS runtime and config')
-            en_profile = EnRestart.from_config(profile, runtime, source, args.driver_revision, budgets)
+            en_profile = EnRestart.from_config(profile, runtime, source, args.driver_revision, budgets,
+                                               native_schedule=args.native_task_settings)
             if args.verify_en_restart and (args.max_tasks != 2 or en_profile.daily_tasks
                                            or args.verify_en_dock or args.verify_en_storage):
                 parser.error('double Restart requires the isolated login profile')
@@ -727,7 +900,7 @@ def run_scheduler(owner):
             en_profile.verify_storage = args.verify_en_storage
             if en_profile.capacity_recovery and (args.verify_en_storage or args.verify_en_dock):
                 parser.error('EN inventory diagnostics must run without capacity grants')
-            if runtime.existing_project()['initially_running']:
+            if not shared and runtime.existing_project()['initially_running']:
                 parser.error('EN instance already in use')
             owner.enter_context(en_profile.bind())
         elif runtime and runtime.package == 'com.YoStarEN.AzurLane':
@@ -739,27 +912,37 @@ def run_scheduler(owner):
             from alas_headless.adapter.flows.login import require_cn_login_server
             owner.enter_context(require_cn_login_server(args.cn_login_server))
         opsi_limits = None
-        if args.opsi_limits is not None:
+        if args.native_task_settings:
+            if not runtime or not args.continuous or args.campaign_run_limit is not None:
+                parser.error('native task settings require a managed ALAS schedule')
+            if args.budget or args.opsi_limits is not None:
+                parser.error('qualification options cannot be mixed with native task settings')
+        elif args.opsi_limits is not None:
             if not runtime:
                 raise ValueError('daily OpSi limits require a managed persistent config')
             from alas_headless.opsi_daily_limits import OpsiDailyLimits
             opsi_limits = OpsiDailyLimits.parse(args.opsi_limits)
             opsi_limits.validate_native(alas_root, source, budgets)
-        if en_profile:
+        if en_profile and not args.native_task_settings:
             from alas_headless.adapter.en_opsi import validate_limits
             validate_limits(en_profile.daily_tasks, opsi_limits)
+        from alas_headless.config_sync import endpoint_lock
+        owner.enter_context(endpoint_lock(source['Alas']['Emulator']['Serial']))
         owner.enter_context(scheduler_owner(alas_root, source['Alas']['Emulator']['Serial']))
         name, temporary, config, overrides, resumed = prepare_run_config(
-            alas_root, source, args.campaign_run_limit, args.persistent_config, runtime=runtime)
+            alas_root, source, args.campaign_run_limit, args.persistent_config, runtime=runtime,
+            native=args.native_task_settings)
     except ValueError as exc:
         parser.error(str(exc))
     if runtime:
-        # Only the managed bundle's grants apply, even in a shell previously
-        # used for broader qualification runs.
+        # Never inherit qualification settings from the shell.
         from alas_headless.adapter.legacy_environment import LEGACY_BOOLEAN_GRANTS, LEGACY_BUDGET_GRANTS
         for key in (*LEGACY_BUDGET_GRANTS, *LEGACY_BOOLEAN_GRANTS):
             os.environ.pop(key, None)
+        if args.native_task_settings:
+            os.environ.pop('ALAS_SEMANTIC_DORM_FOOD_PURCHASE_AUTHORIZATION', None)
         os.environ['ALAS_SEMANTIC_ADB_SERVER_PORT'] = str(runtime.adb_server_port)
+        os.environ['ANDROID_ADB_SERVER_PORT'] = str(runtime.adb_server_port)
     os.environ.update(ALAS_SEMANTIC_MODE='1', ALAS_SEMANTIC_DRIVER_REVISION=args.driver_revision,
                       ALAS_SEMANTIC_ADB=runtime.adb if runtime else 'adb',
                       ALAS_SEMANTIC_DOCK_EQUIPMENT_POLICY=args.dock_equipment_policy, **budgets)
@@ -781,7 +964,9 @@ def run_scheduler(owner):
               'startup_restart_requested': args.restart_before_loop,
               'startup_login_requested': args.login_before_loop,
               'startup_resume_task': args.resume_task,
-              'action_grant_scope': 'native_scheduled_task' if args.continuous else 'run',
+              'native_task_settings': args.native_task_settings,
+              'action_grant_scope': ('native' if args.native_task_settings else
+                                     'native_scheduled_task' if args.continuous else 'run'),
               'run_config': name, 'persistent_config': bool(args.persistent_config),
               'resumed_config': resumed, 'continue_after_failure': args.continue_after_failure,
               'tasks': [], 'terminal': False, 'passed': False}
@@ -800,12 +985,14 @@ def run_scheduler(owner):
             if en_profile:
                 result['en_events'] = en_profile.events
             save()
+            from alas_headless.config_sync import PROTOCOL
             write_scheduler_receipt(runtime_path.parent / 'operator-current.json', {
                 'pid': os.getpid(), 'output': str(output), 'stop_file': str(stop_file),
                 'run_config': name, 'serial': runtime.serial,
+                'config_sync': PROTOCOL if args.native_task_settings else None,
             })
             host.enter_context(managed_project(runtime, result['project'], disconnect_owned=en_profile is not None))
-            if en_profile and not result['project']['owned']:
+            if en_profile and not shared and not result['project']['owned']:
                 raise RuntimeError('EN ownership changed during startup')
             save()
         if en_profile:
@@ -814,7 +1001,10 @@ def run_scheduler(owner):
         from alas import AzurLaneAutoScript
         from alas import inflection
         from module.config.config import AzurLaneConfig
-        if en_profile:
+        if args.native_task_settings:
+            from alas_headless.config_sync import sync_native_config
+            owner.enter_context(sync_native_config(AzurLaneConfig, name, temporary))
+        if en_profile and not args.native_task_settings:
             from alas_headless.adapter.en_restart import restart_only_config
             owner.enter_context(restart_only_config(AzurLaneConfig, en_profile.daily_tasks))
         app = AzurLaneAutoScript(name)
@@ -834,16 +1024,38 @@ def run_scheduler(owner):
         instrumented = []
         instrumented_sessions = []
         action_receipts_seen = []
+        monitor = None
+        if runtime and args.native_task_settings:
+            from alas_headless.game_monitor import GameMonitor
+            monitor = GameMonitor(output, name)
+
+        if args.native_task_settings:
+            # Upstream normally serializes its screenshot deque on error.
+            # Preserve the user's switch while substituting a text-only report.
+            from alas_headless.headless_settings import save_error_summary
+
+            def save_headless_error():
+                try:
+                    if app.config.Error_SaveError:
+                        save_error_summary(alas_root, name, session, (current or {}).get('command', ''))
+                except (OSError, ValueError, AttributeError):
+                    result['diagnostic_write_failed'] = True
+
+            app.save_error_log = save_headless_error
 
         def bind_runtime(*, before_cold_start=False):
             nonlocal session, oracle
             session = app.device.semantic_adapter
+            if runtime and args.native_task_settings and (factory := getattr(session, "_runtime_handle_factory", None)):
+                factory.startup_poll = managed_startup_poll(app.stop_event, lambda: current)
             if not any(existing is session for existing in instrumented_sessions):
                 if opsi_limits:
                     bind_opsi_limits(session, opsi_limits, lambda: current,
                                      en_exchange_dir=(runtime_path.parent / 'en-exchanges'
                                                       if en_profile else None))
                 instrumented_sessions.append(session)
+                if monitor is not None:
+                    monitor.bind(session)
                 session.click = recorded_click(session.click, lambda: current, action_receipts_seen, session=session)
                 record_session_retirements(session, lambda: current)
                 record_session_enhancements(session, lambda: current)
@@ -1071,8 +1283,10 @@ def run_scheduler(owner):
             # ALAS can call goto_main during an idle wait; retain that native
             # navigation separately from its selected scheduled tasks.
             scheduled = app.config.task.command
-            if en_profile and (app.config.SERVER != 'en' or scheduled not in en_profile.daily_tasks | {'Restart'}
-                               or command != inflection.underscore(scheduled)
+            idle_navigation = native_idle_navigation(args.native_task_settings, command, app.config)
+            if en_profile and (app.config.SERVER != 'en'
+                               or (not args.native_task_settings and scheduled not in en_profile.daily_tasks | {'Restart'})
+                               or (command != inflection.underscore(scheduled) and not idle_navigation)
                                or (args.max_tasks and len(result['tasks']) >= args.max_tasks)):
                 raise RuntimeError('EN task is outside the active profile')
             current = {'selected_task': scheduled, 'command': command, 'actions': [],
@@ -1095,13 +1309,13 @@ def run_scheduler(owner):
                     if not cold_start:
                         map_swipe_offset = len(getattr(oracle, '_operation_siren_map_swipe_attempts', []))
                         current['runtime_bound'] = True
-                    if not cold_start and maybe_renew_native_task_grants(
+                    if not args.native_task_settings and not cold_start and maybe_renew_native_task_grants(
                             session, args.continuous, command, inflection.underscore(scheduled),
                             allowance_dir=(runtime_path.parent / 'opsi-allowances' / name
                                            if opsi_limits and not en_profile else None)):
                         current['native_task_grants_renewed'] = True
                     ledger = getattr(session, 'action_ledger', None)
-                    if ledger is not None:
+                    if ledger is not None and not args.native_task_settings:
                         current['starting_action_grants'] = {
                             key: ledger.remaining(key) for key in ledger.initial_grants}
                     if not cold_start:
@@ -1115,11 +1329,18 @@ def run_scheduler(owner):
                     # Observation recording must not prevent original restart
                     # from restoring a runtime that cannot yet be observed.
                     current['recording_error'] = str(exc)
-                    if opsi_limits and (command.startswith('opsi_') or
+                    if (args.native_task_settings and not cold_start) or opsi_limits and (command.startswith('opsi_') or
                                         getattr(session, 'opsi_limits', None) is not opsi_limits):
                         # A failed safety binding is not optional instrumentation.
                         raise
-                if en_profile and command != 'restart':
+                if args.native_task_settings and not cold_start and command == inflection.underscore(scheduled):
+                    journal = 'en-exchanges' if en_profile else 'cn-exchanges'
+                    with ExitStack() as task:
+                        if en_profile and command != 'restart':
+                            task.enter_context(en_profile.daily_command(scheduled, command, app.config.data[scheduled]))
+                        task.enter_context(native_task(session, current, runtime_path.parent / journal / name))
+                        current['return'] = original_run(command, *values, **options)
+                elif en_profile and command != 'restart':
                     if en_profile.capacity_recovery:
                         from alas_headless.adapter.en_capacity import validate_recovery
                         validate_recovery(app.config.data)
@@ -1162,6 +1383,8 @@ def run_scheduler(owner):
                         current['en_storage'] = storage_round_trip(app, en_profile)
                 return current['return']
             except BaseException as exc:
+                if isinstance(exc, SystemExit) and exc.code == 0 and current.get("startup_interrupted"):
+                    raise
                 current['exception'] = {'type': type(exc).__name__, 'message': str(exc),
                                         'traceback': traceback.format_exc()}
                 app.stop_event.set()
@@ -1195,7 +1418,7 @@ def run_scheduler(owner):
                     if command == 'dorm':
                         current['dorm_feed_consumption_proofs'] = encode_receipt_value(
                             getattr(getattr(session, 'adapter', None), '_dorm_feed_consumption_proofs', []))
-                    if ledger is not None:
+                    if ledger is not None and not args.native_task_settings:
                         current['remaining_action_grants'] = {
                             key: ledger.remaining(key) for key in ledger.initial_grants}
                     for key, offset in receipt_offsets.items():

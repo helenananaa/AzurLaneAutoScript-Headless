@@ -1,0 +1,18 @@
+.diagnostic-grid {display:grid;grid-template-columns:minmax(0,1.8fr) minmax(295px,1fr);gap:18px;align-items:start}
+.diagnostics .panel-body {display:flex;flex-direction:column;align-items:stretch;gap:16px}
+.diagnostics .panel-heading {display:flex;align-items:center;justify-content:space-between}
+.diagnostics .panel-body>.button {align-self:flex-start}
+.diagnostic-fields {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.diagnostic-fields label,.diagnostic-host {display:flex;flex-direction:column;gap:7px;min-width:0;font-size:13px}
+.diagnostic-fields input {width:100%;height:36px}
+.diagnostic-host {width:min(100%,340px)}
+.diagnostic-size strong {font-size:24px;font-weight:600;letter-spacing:-.025em}
+.diagnostic-size span {font-size:13px;color:var(--muted)}
+.diagnostics progress {width:100%;height:7px;accent-color:var(--accent);border:none;border-radius:5px;overflow:hidden}
+.diagnostics progress::-webkit-progress-bar {background:var(--surface-muted)}
+.diagnostics progress::-webkit-progress-value {background:var(--accent)}
+.diagnostics pre {font:12px/1.85 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;margin:0;padding:14px 16px;background:var(--surface-muted);border:1px solid var(--border);border-radius:9px;height:clamp(220px,34vh,460px)}
+.diagnostic-clean {border-top:1px solid var(--border);padding-top:16px;display:flex;align-items:flex-start;gap:12px;flex-direction:column}
+.diagnostic-clean .button {color:var(--red)}
+@container (max-width:780px){.diagnostic-grid {grid-template-columns:minmax(0,1fr)}}
+@container (max-width:430px){.diagnostic-fields {grid-template-columns:minmax(0,1fr)}}

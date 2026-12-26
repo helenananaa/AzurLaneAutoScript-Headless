@@ -8,6 +8,7 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
+from ..config_sync import PROTOCOL
 from .files import Bundle, ConsoleError, check, local_path, read_json, token
 
 
@@ -18,6 +19,7 @@ class Session:
     stop_file: Path
     config: str
     serial: str
+    config_sync: bool = False
 
     @classmethod
     def read(cls, bundle: Bundle):
@@ -42,7 +44,8 @@ class Session:
             and stop_file != output,
             "收据或停止路径异常",
         )
-        return cls(pid, output, stop_file, token(record.get("run_config"), "运行配置"), record["serial"])
+        return cls(pid, output, stop_file, token(record.get("run_config"), "运行配置"),
+                   record["serial"], record.get("config_sync") == PROTOCOL)
 
     def managed_output(self, bundle: Bundle) -> bool:
         return (
@@ -111,6 +114,8 @@ class Report:
     starts: tuple[int | None, ...] | None = None
     stale: bool = False
     sorties_left: int | None = None
+    statistics: tuple[dict, ...] = ()
+    startup_interrupted: str = ""
 
 
 @lru_cache(maxsize=16)
@@ -132,13 +137,26 @@ def _summary(session: Session, version: tuple) -> Report:
     )
     failed, command, current, history = 0, "", "", []
     starts = []
+    totals = {}
+    interrupted = ""
     for i, task in enumerate(tasks):
         check(isinstance(task, dict) and type(task.get("terminal")) is bool, "任务收据不完整")
         command = token(task.get("command"), "原生命令")
-        if task["terminal"]:
+        if (task["terminal"] and i == len(tasks) - 1 and command == "restart"
+                and task.get("startup_interrupted") in ("stop", "agreement", "login")
+                and not task.get("exception") and not task.get("return")):
+            interrupted = task["startup_interrupted"]
+            status = "等待授权" if interrupted != "stop" else "已停止"
+        elif task["terminal"]:
             returned = task.get("return") is True
             failed += int(not returned)
             status = "已返回" if returned else "未成功"
+            stats = totals.setdefault(command, {"command": command, "returned": 0, "failed": 0, "duration": 0, "timed": 0})
+            stats["returned" if returned else "failed"] += 1
+            seconds = task.get("elapsed_seconds")
+            if type(seconds) in (int, float) and 0 <= seconds <= 2**31:
+                stats["duration"] = round(stats["duration"] + seconds, 2)
+                stats["timed"] += 1
         else:
             check(i == len(tasks) - 1 and not terminal, "未结束的任务与收据冲突")
             # goto_main during idle time can record another task as selected_task.
@@ -163,8 +181,21 @@ def _summary(session: Session, version: tuple) -> Report:
     stop_at = datetime.fromisoformat(deadline).astimezone().strftime("%m-%d %H:%M") if deadline else ""
     if terminal:
         errors = any(data.get(key) for key in ("error", "cleanup_error", "project_cleanup_error"))
-        state = "stopped" if passed and not failed and cleanup is True and not errors else "failed"
-        detail = "上次调度已退出" if state == "stopped" else "上次运行异常，请检查收据"
+        cancelled = (not tasks and data.get("stopped_before_loop") is True
+                     and ((reason == "stop-file" and data.get("stop_file_requested") is True)
+                          or (reason == "deadline" and bool(stop_at))))
+        stopped = interrupted == "stop" and ((reason == "stop-file" and data.get("stop_file_requested") is True)
+                                             or (reason == "deadline" and bool(stop_at)))
+        manual = interrupted in ("agreement", "login")
+        state = "stopped" if (passed or cancelled or manual or stopped) and not failed and cleanup is True and not errors else "failed"
+        if state == "stopped":
+            detail = "启动期间已按请求停止，未执行任务" if cancelled else "上次调度已退出"
+            if manual:
+                detail = "等待官方授权，请在实例管理中使用临时登录"
+            elif stopped:
+                detail = "游戏启动期间已按请求停止"
+        else:
+            detail = "上次运行异常，请检查收据"
         if cleanup is not True:
             detail += " · 清理未确认"
         elif state == "stopped":
@@ -197,6 +228,8 @@ def _summary(session: Session, version: tuple) -> Report:
         tuple(history),
         starts=tuple(starts),
         sorties_left=remaining,
+        statistics=tuple(totals.values()),
+        startup_interrupted=interrupted,
     )
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from subprocess import SubprocessError
 from threading import RLock
 
+from ..config_sync import profile_lock
 from . import control
 from .files import Bundle, ConsoleError, check
 from .logs import LogTail
@@ -39,7 +40,10 @@ class Snapshot:
     can_start: bool = False
     can_stop: bool = False
     warning: str = ""
-    queue: dict | None = None
+    control_context: object | None = field(default=None, repr=False)
+
+    def limits(self):
+        return self.bundle.limits if self.bundle else {}
 
     def public(self):
         return {
@@ -47,14 +51,15 @@ class Snapshot:
             "backend": self.bundle.backend if self.bundle else None,
             "config": self.bundle.name if self.bundle else None,
             "stop_local": self.bundle.stop_local if self.bundle else None,
-            "limits": self.bundle.limits if self.bundle else {},
+            "limits": self.limits(),
             "report": asdict(self.report),
             "tasks": self.tasks,
             "can_edit": self.can_edit,
             "can_start": self.can_start,
             "can_stop": self.can_stop,
             "warning": self.warning,
-            **({"queue": self.queue} if self.queue is not None else {}),
+            "hosted": self.control_context is not None,
+            "native_settings": isinstance(self.bundle, Bundle) and not self.bundle.budgets,
         }
 
     def check_same(self, previous: Snapshot):
@@ -65,10 +70,16 @@ class Snapshot:
 
 
 def diagnostic(exc: Exception) -> str:
-    from ..agent.model import AgentError
-
-    if isinstance(exc, (ConsoleError, AgentError)):
+    if isinstance(exc, ConsoleError):
         return str(exc)
+    if isinstance(exc, ValueError):
+        try:
+            from autoscript_core import AgentError
+        except ModuleNotFoundError:
+            pass  # A read-only console may have no device library installed.
+        else:
+            if isinstance(exc, AgentError):
+                return str(exc)
     if isinstance(exc, SubprocessError):
         return "启动器超时或运行失败，请检查托管入口"
     if isinstance(exc, OSError):
@@ -77,11 +88,12 @@ def diagnostic(exc: Exception) -> str:
 
 
 class ManagedInstance:
-    def __init__(self, label: str, directory: Path, *, control_enabled=False, repo: Path = ROOT):
+    def __init__(self, label: str, directory: Path, *, control_enabled=False, repo: Path = ROOT, live_owner=None):
         self.label = label
         self.directory = directory.resolve()
         self.repo = repo.resolve()
         self.control_enabled = control_enabled
+        self.live_owner = live_owner
         self.runner = self.repo / "scripts/python/run_alas_configured_scheduler_live.py"
         self._lock = RLock()
         self._pending = None
@@ -112,7 +124,7 @@ class ManagedInstance:
                 report = Report("starting", "启动请求已发出 · 等待新收据")
         tasks = schema.schedule(data, report.current_task, datetime.now())
         enabled = self.control_enabled and control.eligible(bundle)
-        editable = enabled and report.state in IDLE and not schema.warning
+        released = report.state in IDLE or (report.state == "failed" and report.cleanup is True)
         can_stop = bool(
             enabled
             and report.state == "running"
@@ -120,19 +132,29 @@ class ManagedInstance:
             and session.managed_output(bundle)
             and session.matches_process(bundle, self.runner)
         )
+        live_edit = bool(
+            enabled and report.state == "running" and session and session.config_sync
+            and session.managed_output(bundle)
+            and (can_stop or (self.live_owner and self.live_owner(session)))
+        )
+        editable = enabled and (released or live_edit) and not schema.warning
         warning = schema.warning
         can_start = False
-        if editable:
+        if editable and released:
             try:
                 control.validate_daily(bundle, data)
+                if getattr(self, "start_check", None):
+                    self.start_check(bundle)
                 check(self.runner.is_file(), "托管运行器未找到，请检查 --repo")
-                check(bundle.stop_local > datetime.now().strftime("%H:%M"), "已过今日截止时间")
+                check(not bundle.stop_local or bundle.stop_local > datetime.now().strftime("%H:%M"), "已过今日截止时间")
                 can_start = True
             except READ_ERRORS as exc:
                 warning = diagnostic(exc)
         elif self.control_enabled and not enabled:
             warning = "此后端仅支持查看"
-        elif self.control_enabled and report.state == "running" and not can_stop:
+        elif can_stop and not live_edit:
+            warning = "当前进程不支持运行中保存，请使用新版持续调度器。"
+        elif self.control_enabled and report.state == "running" and not live_edit:
             warning = "此运行不属于当前托管入口，仅可查看"
         return Snapshot(self.label, report, tasks, bundle, session, editable, can_start, can_stop, warning)
 
@@ -159,23 +181,27 @@ class ManagedInstance:
         check(getattr(view, action) and getattr(current, action), current.warning or "当前状态不允许此操作")
         return current
 
-    def save(self, view: Snapshot, changes: list[dict], *, queued=False):
+    def save(self, view: Snapshot, changes: list[dict], *, host_owned=False):
         with self._lock:
             self._fresh(view, "can_edit")
-            with control.native_owner(view.bundle, queued=queued):
+            running = view.report.state == "running"
+            # The live runner retains its device lease. Only the config file
+            # changes hands, for the duration of a single read/modify/write.
+            guard = (profile_lock(view.bundle.config_path) if running
+                     else control.native_owner(view.bundle, host_owned=host_owned))
+            with guard:
                 doc = self.document(self._fresh(view, "can_edit"))
                 doc.apply(changes)
-                # An unrelated pre-existing task must not prevent a safe preference edit.
-                # Enabling a task requires the same checks as an interactive launch.
-                if any(c["path"].endswith(".Scheduler.Enable") and c["value"] for c in changes):
-                    control.validate_daily(doc.bundle, doc.data)
                 control.save_config(doc.bundle, doc.data)
-        return "配置已保存，下次启动生效"
+        return "配置已保存，ALAS 将在下次读取时应用" if running else "配置已保存，下次启动生效"
 
     def start(self, view: Snapshot):
         with self._lock:
             self._fresh(view, "can_start")
             output = control.new_output(view.bundle)
+            bundle, data = Bundle.load(self.directory)
+            check(bundle == view.bundle, "配置已变化，请刷新")
+            control.validate_daily(bundle, data)
             plan = control.launch_plan(view.bundle, self.repo, output)
             with control.native_owner(view.bundle):
                 self._fresh(view, "can_start")

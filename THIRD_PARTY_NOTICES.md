@@ -46,8 +46,15 @@ adaptations of [wess09/AzurPilot frontend](https://github.com/wess09/AzurPilot/t
 at the same revision as the terminal UI. Copyright remains with its contributors.
 The upstream GNU GPL v3 text is included in [LICENSE](LICENSE). See the
 [source inventory](webui/UPSTREAM.md) for file-level provenance and changes
-made on 2026-12-20. The original game assets and account-management code
-are excluded. Third-party npm dependencies remain subject to their own licenses.
+made on 2026-12-20 and 2026-12-22. The standalone profile dialog adapts AP’s
+application shell, creation dialog, tabs and shared form controls. Adaptations also include
+the CodeMirror filter editor, Radix menus, queue actions, fleet tabs and task
+priority editor. The default-neighbor insertion function in
+`python/alas_headless/task_priority.py` is from the same revision of
+`module/config/task_priority.py`. ALAS owns task execution and scheduling.
+The original game assets and account-management code are excluded.
+Third-party npm dependencies, including CodeMirror and Radix UI, retain
+their own licenses.
 
 ## ANGLE
 
@@ -90,10 +97,17 @@ artifact.
 ## Azur Lane game, accounts, and trademarks
 
 This repository does not distribute the Azur Lane APK, game resource packs,
-account data, images, audio, or proprietary game binaries. Local `artifacts/`
+account data, original game images, audio, or proprietary game binaries. Local `artifacts/`
 and `evidence/` directories are ignored and are not part of the open-source
 distribution. Users must obtain and use the game and any account data under
 the terms that apply to them.
+
+The README and WebUI use two unofficial, AI-generated illustrations of
+Observer Zero. The icon (`webui/public/mark.png` and `favicon.ico`) and
+pixel mascot (`webui/public/observer-zero.png`) reference the character
+[artwork catalogued on BWiki](https://wiki.biligame.com/blhx/织梦者).
+The reference artwork is not included. The project claims no rights to
+the underlying Azur Lane character design.
 
 Azur Lane and the names and marks of its publishers and developers belong to
 their respective owners. This is an unofficial research project and is not

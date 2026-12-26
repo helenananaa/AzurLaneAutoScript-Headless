@@ -10,6 +10,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence
 
+import alas_headless.angle_routes as angle_routes
 from .runtime_artifacts import RuntimeLock
 from .runtime_backend import (
     BackendKind,
@@ -314,10 +315,14 @@ class AdbAttachedBackend(RuntimeBackend):
         current = self._read_angle_settings()
         if instance_id not in self._original_angle_settings:
             self._original_angle_settings[instance_id] = current
-        for name, value in self._expected_angle_settings().items():
+        try:
+            target = angle_routes.enable(current, self._expected_angle_settings())
+        except ValueError as exc:
+            raise RuntimeIdentityMismatch("angle-routing-mismatch") from exc
+        for name, value in target.items():
             if current.get(name) != value:
                 self._write_angle_setting(name, value)
-        if self._read_angle_settings() != self._expected_angle_settings():
+        if not angle_routes.matches(self._read_angle_settings(), self._expected_angle_settings()):
             raise RuntimeIdentityMismatch("angle-routing-mismatch")
 
     def _restore_angle_routing(self, instance: Mapping[str, Any]) -> None:
@@ -416,7 +421,7 @@ class AdbAttachedBackend(RuntimeBackend):
     ) -> None:
         if self.manage_angle_routing:
             self._configure_angle_routing(instance)
-        if self._read_angle_settings() != self._expected_angle_settings():
+        if not angle_routes.matches(self._read_angle_settings(), self._expected_angle_settings()):
             raise RuntimeIdentityMismatch("angle-routing-mismatch")
         force_stop = self._adb(
             force_stop_label,
@@ -518,6 +523,72 @@ class AdbAttachedBackend(RuntimeBackend):
             timeout_seconds, offline, "android-restart-boundary-timeout"
         )
 
+    def read_observer_sample(self, bridge, expected_revision, *, fresh=False, include_state=False):
+        """Use the same typed protocol and coherence checks for qualification and local connection tests."""
+        try:
+            snapshot, buttons, atomic = request_observer_state(bridge.request)
+        except Exception:
+            return None
+        if not isinstance(snapshot, dict) or not isinstance(buttons, dict):
+            raise RuntimeBackendNotReady("observer-state-contract-mismatch")
+        if any(
+            value.get("protocol_schema") != OBSERVER_SCHEMA
+            for value in (snapshot, buttons)
+        ):
+            raise RuntimeBackendNotReady("observer-protocol-schema-mismatch")
+        if any(value.get("status") != "ok" for value in (snapshot, buttons)):
+            return None
+        if any(
+            value.get("package") != self.package for value in (snapshot, buttons)
+        ):
+            raise RuntimeBackendNotReady("observer-package-mismatch")
+        if any(value.get("pid") != bridge.pid for value in (snapshot, buttons)):
+            raise RuntimeBackendNotReady("observer-pid-mismatch")
+        if any(
+            value.get("driver_revision") != expected_revision
+            for value in (snapshot, buttons)
+        ):
+            raise RuntimeBackendNotReady("observer-driver-revision-mismatch")
+        if snapshot.get("snapshot_schema") != 1:
+            raise RuntimeBackendNotReady("observer-snapshot-schema-mismatch")
+        if (
+            buttons.get("semantic_schema") != BUTTON_SCHEMA
+            or buttons.get("schema") != 1
+        ):
+            raise RuntimeBackendNotReady("observer-button-schema-mismatch")
+        snapshot_generation = snapshot.get("generation")
+        button_generation = buttons.get("generation")
+        coherent = (
+            isinstance(snapshot_generation, int)
+            and not isinstance(snapshot_generation, bool)
+            and isinstance(button_generation, int)
+            and not isinstance(button_generation, bool)
+            and (
+                button_generation == snapshot_generation
+                if atomic
+                else snapshot_generation
+                <= button_generation
+                <= snapshot_generation + 2
+            )
+        )
+        if not coherent:
+            return None
+        if not observer_snapshot_semantic_ready(snapshot):
+            return None
+        if fresh:
+            age = snapshot.get("age_ms")
+            if type(age) not in (int, float) or not 0 <= age <= 2500:
+                return None
+            if any(item.get("truncated") for item in (snapshot, buttons)):
+                return None
+        return {
+            "pid": bridge.pid,
+            "generation": snapshot_generation,
+            "observer_schema": OBSERVER_SCHEMA,
+            "atomic": atomic,
+            **({"state": {"snapshot": snapshot, "buttons": buttons}} if include_state else {}),
+        }
+
     def wait_observer_ready(
         self, instance: Mapping[str, Any], timeout_seconds: float
     ) -> Mapping[str, Any]:
@@ -549,62 +620,7 @@ class AdbAttachedBackend(RuntimeBackend):
 
         def ready() -> Optional[Mapping[str, Any]]:
             self._check_observer_wait()
-            try:
-                snapshot, buttons, atomic = request_observer_state(bridge.request)
-            except Exception:
-                return None
-            if not isinstance(snapshot, dict) or not isinstance(buttons, dict):
-                raise RuntimeBackendNotReady("observer-state-contract-mismatch")
-            if any(
-                value.get("protocol_schema") != OBSERVER_SCHEMA
-                for value in (snapshot, buttons)
-            ):
-                raise RuntimeBackendNotReady("observer-protocol-schema-mismatch")
-            if any(value.get("status") != "ok" for value in (snapshot, buttons)):
-                return None
-            if any(
-                value.get("package") != self.package for value in (snapshot, buttons)
-            ):
-                raise RuntimeBackendNotReady("observer-package-mismatch")
-            if any(value.get("pid") != bridge.pid for value in (snapshot, buttons)):
-                raise RuntimeBackendNotReady("observer-pid-mismatch")
-            if any(
-                value.get("driver_revision") != expected_revision
-                for value in (snapshot, buttons)
-            ):
-                raise RuntimeBackendNotReady("observer-driver-revision-mismatch")
-            if snapshot.get("snapshot_schema") != 1:
-                raise RuntimeBackendNotReady("observer-snapshot-schema-mismatch")
-            if (
-                buttons.get("semantic_schema") != BUTTON_SCHEMA
-                or buttons.get("schema") != 1
-            ):
-                raise RuntimeBackendNotReady("observer-button-schema-mismatch")
-            snapshot_generation = snapshot.get("generation")
-            button_generation = buttons.get("generation")
-            coherent = (
-                isinstance(snapshot_generation, int)
-                and not isinstance(snapshot_generation, bool)
-                and isinstance(button_generation, int)
-                and not isinstance(button_generation, bool)
-                and (
-                    button_generation == snapshot_generation
-                    if atomic
-                    else snapshot_generation
-                    <= button_generation
-                    <= snapshot_generation + 2
-                )
-            )
-            if not coherent:
-                return None
-            if not observer_snapshot_semantic_ready(snapshot):
-                return None
-            return {
-                "pid": bridge.pid,
-                "generation": snapshot_generation,
-                "observer_schema": OBSERVER_SCHEMA,
-                "atomic": atomic,
-            }
+            return self.read_observer_sample(bridge, expected_revision)
 
         try:
             state = self._wait_for(timeout_seconds, ready, "observer-ready-timeout")

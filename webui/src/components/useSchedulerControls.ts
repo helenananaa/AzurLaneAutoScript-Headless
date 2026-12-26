@@ -1,18 +1,21 @@
-/* Adapted wess09/AzurPilot frontend/src/components/useSchedulerControls.ts · c8ddc0c6f · GPL-3.0-only · modified 2026-12-20 */
+/* Adapted wess09/AzurPilot frontend/src/components/useSchedulerControls.ts · c8ddc0c6f · GPL-3.0-only · modified 2026-12-22 */
 import { useEffect, useRef, useState } from 'react'
-import type { Action, Change, Overview } from '../api/types'
+import { useTaskSettings } from './useTaskSettings'
+import type { Action, Overview, Settings } from '../api/types'
 import { execute } from '../api/client'
 
 export type Intent = {
-  action: Action
+  action: Exclude<Action, 'save'>
   target: Overview
-  changes?: Change[]
-  before?: Record<string, Change['value']>
-  onSaved?: () => void
 }
 
-export function useSchedulerControls(data: Overview, session: string) {
+function actionRevision(action: Intent['action'], target: Overview) {
+  return action === 'stop' && target.stop_revision ? target.stop_revision : target.revision
+}
+
+export function useSchedulerControls(data: Overview, session: string, editing: boolean, initial?:Settings) {
   const [busy, setBusy] = useState(false)
+  const settings = useTaskSettings(data, session, editing, initial)
   const busyRef = useRef(false)
   const instanceRef = useRef(data.id)
   instanceRef.current = data.id
@@ -26,17 +29,16 @@ export function useSchedulerControls(data: Overview, session: string) {
     !!intent &&
     (!session ||
       invalidated === intent ||
-      intent.target.revision !== data.revision ||
+      actionRevision(intent.action, intent.target) !== actionRevision(intent.action, data) ||
       intent.target.id !== data.id)
   const confirm = async () => {
     if (!intent || busyRef.current || stale) return
-    const { target, action, changes = [], onSaved } = intent
+    const { target, action } = intent
     busyRef.current = true
     setBusy(true)
     try {
-      const response = await execute(session, target.id, target.revision, action, changes)
+      const response = await execute(session, target.id, actionRevision(action, target), action, [])
       if (instanceRef.current !== target.id) return
-      onSaved?.()
       setResult({ message: response.message, error: false })
     } catch (error) {
       if (instanceRef.current === target.id) {
@@ -56,11 +58,12 @@ export function useSchedulerControls(data: Overview, session: string) {
   const running = data?.tasks.filter((task) => task.state === 'running').length ?? 0
   const pending = data?.tasks.filter((task) => task.state === 'pending').length ?? 0
   const waiting = data.tasks.filter((task) => task.state === 'waiting').length
-  const disabled = busy || !session || !(isRunning ? data.can_stop : data.can_start)
+  const disabled = busy || (!isRunning && settings.pending) || !session || !(isRunning ? data.can_stop : data.can_start)
   const toggleScheduler = () => {
     if (!disabled) setIntent({ target: data, action: isRunning ? 'stop' : 'start' })
   }
   return {
+    settings,
     isRunning,
     running,
     pending,

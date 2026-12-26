@@ -25,9 +25,6 @@ from .widgets.sidebar import Sidebar
 from .widgets.task_table import TaskTable
 
 STATES = {
-    "queued": ("◷ 排队中", "cyan"),
-    "sleeping": ("○ 休眠中", "blue"),
-    "paused": ("○ 已暂停", "yellow"),
     "running": ("● 运行中", "bold green"),
     "starting": ("◐ 启动中", "yellow"),
     "idle": ("○ 未运行", "cyan"),
@@ -40,16 +37,16 @@ STATES = {
 }
 HELP = """上下键浏览任务，Enter 或 E 查看当前任务的原版 ALAS 配置。
 C 打开配置，Tab 切换控件，空格切换开关，Ctrl+S 核对改动。
-只读项受 ALAS、适配范围或当前运行状态限制。
+只读项由 ALAS、设备绑定或当前运行状态决定。
 
-1–9 切换实例，I 列出实例。H 查看最近一次调度记录，B 查看额度。
+H 查看最近一次调度记录，B 查看额度。
 P 暂停或恢复日志滚动，L 清屏，R 刷新。日志只显示筛选后的原生记录。
 已到期仅表示 NextRun 已到，实际执行顺序由 ALAS 决定。
 收据显示任务边界，不代表游戏当前画面或实时心跳。
 
 默认只读。在可信主机上加 --control 后可进入控制模式。
 S 启动，X 请求协作停止。控制模式下仍需确认。
-启动前确认账号、区服、设备、日用任务和额度，确保没有其他操作进程。
+启动前确认账号、区服、设备、任务与消费设置，确保没有其他操作进程。
 Q 只退出界面，不向调度器发送停止请求。"""
 
 
@@ -63,18 +60,19 @@ def budgets(view: Snapshot):
         lines.append("困难关卡  " + (bundle.stage or "请核对任务配置"))
     lines.extend(
         [
-            f"计划停止  {bundle.stop_local or '未设置'}  ·  启用 {len(enabled)} 项",
+            f"启用 {len(enabled)} 项",
             " / ".join(enabled),
             "",
             "持续模式 · 每个原生任务的动作额度",
         ]
     )
+    if getattr(bundle, "native_settings", False) or not bundle.budgets:
+        lines[-1] = "出击、资源消耗和购买由 ALAS 任务配置决定。"
+        return "\n".join(lines)
     if bundle.limits:
         lines.insert(-1, "大世界专项限制")
-        for key, value in bundle.limits.items():
+        for key, value in view.limits().items():
             lines.insert(-1, f"{value:>4}   {key}")
-        if bundle.limits.get("daily_purchases"):
-            lines.insert(-1, "包含独立购买授权，请从原日用入口核对。")
         lines.insert(-1, "")
     for grant in bundle.budgets:
         key, _, value = grant.removeprefix("ALAS_SEMANTIC_").partition("=")
@@ -85,8 +83,6 @@ def budgets(view: Snapshot):
 def history(view: Snapshot):
     report = view.report
     lines = [report.detail, f"共 {report.total} 次原生调用，{report.failed} 次未成功"]
-    if report.stop_at:
-        lines.append(f"本次收据截止  {report.stop_at}")
     if report.stop_reason:
         lines.append(f"停止原因  {report.stop_reason}")
     lines.extend(["", "最近 100 次调用 · 新到旧", *reversed(report.history)])
@@ -210,15 +206,10 @@ class HeadlessTUI(App):
         if bundle:
             title.append(f"    {bundle.backend} / {bundle.name}", style="dim")
         self.query_one("#identity", Label).update(title)
-        detail = rep.detail
-        if rep.state in ("starting", "running", "stopping") and rep.stop_at:
-            detail += "   ·   本次截止 " + rep.stop_at
-        self.query_one("#activity", Label).update(Text(detail))
+        self.query_one("#activity", Label).update(Text(rep.detail))
         summary = [f"调用 {rep.total}", f"未成功 {rep.failed}"]
         if rep.last_command:
             summary.append("最近 " + rep.last_command)
-        if bundle and bundle.stop_local:
-            summary.append("日用截止 " + bundle.stop_local)
         self.query_one("#summary", Label).update(Text("   ·   ".join(summary)))
         feedback = self.query_one("#feedback", Label)
         feedback.update(Text(view.warning))
@@ -276,10 +267,12 @@ class HeadlessTUI(App):
             f"{i}. {v.label}   {STATES[v.report.state][0]}   {v.report.detail}"
             for i, v in enumerate(self.views, 1)
         ]
-        self.push_screen(InfoScreen("实例 · 返回后按对应数字切换", "\n".join(lines)))
+        title = "实例 · 返回后按对应数字切换" if len(self.instances) > 1 else "当前实例"
+        self.push_screen(InfoScreen(title, "\n".join(lines)))
 
     def action_help(self):
-        self.push_screen(InfoScreen("ALAS Headless · 快捷键", HELP))
+        extra = "\n1–9 切换实例，I 列出实例。" if len(self.instances) > 1 else ""
+        self.push_screen(InfoScreen("ALAS Headless · 快捷键", HELP + extra))
 
     def action_history(self):
         if self.view:
@@ -321,7 +314,7 @@ class HeadlessTUI(App):
         if self.view and self.view.can_start:
             self._confirm(
                 "start",
-                "加入队列并允许到期唤醒？" if self.view.queue else "启动日用并重启游戏？",
+                "向 AutoScriptCore 请求恢复托管？" if self.view.control_context is not None else "启动日用并重启游戏？",
                 "请确认目标账号、区服和设备空闲，且未运行其他验证。\n\n" + budgets(self.view),
             )
 
@@ -329,7 +322,7 @@ class HeadlessTUI(App):
         if self.view and self.view.can_stop:
             self._confirm(
                 "stop",
-                "暂停托管并取消自动唤醒？" if self.view.queue else "请求协作停止？",
+                "向 AutoScriptCore 请求暂停托管？" if self.view.control_context is not None else "请求协作停止？",
                 self.view.bundle.name
                 + "\n"
                 + self.view.report.detail

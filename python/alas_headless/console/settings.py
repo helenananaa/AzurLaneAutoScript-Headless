@@ -11,41 +11,14 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
+from ..headless_settings import LABELS, hidden
+import alas_headless.task_priority as task_priority
+from .task_fields import campaign_default, decode, field_value, options
 from .files import Bundle, ConsoleError, check, read_json, token
 
 LEDGER = Path(__file__).resolve().parents[3] / "integration/alas/support-matrix-ledger.json"
-# Never make newly discovered ALAS controls writable by default.
-DAILY_SWITCHES = frozenset(
-    {
-        "Daily",
-        "Dorm",
-        "Exercise",
-        "Freebies",
-        "Guild",
-        "Hard",
-        "Meowfficer",
-        "OpsiDaily",
-        "Tactical",
-    }
-)
-NATIVE = frozenset({"Commission", "Reward", "Research", "Restart"})
-EDITABLE = frozenset(
-    {
-        *(f"{name}.Scheduler.Enable" for name in DAILY_SWITCHES),
-        "Reward.Reward.CollectCoin",
-        "Reward.Reward.CollectExp",
-        "Reward.Reward.CollectMission",
-        "Reward.Reward.CollectOil",
-        "Reward.Reward.CollectWeeklyMission",
-        "Dorm.Dorm.Collect",
-        "Freebies.BattlePass.Collect",
-        "Freebies.DataKey.Collect",
-        "Exercise.Exercise.OpponentChooseMode",
-        "Exercise.Exercise.ExerciseStrategy",
-    }
-)
 PRIVATE = re.compile(
-    r"password|secret|token|account|email|onepush|url|credential|azurstatsid|apikey", re.IGNORECASE
+    r"password|secret|token|account|email|onepush|(?<!az)url|credential|azurstatsid|apikey", re.IGNORECASE
 )
 
 
@@ -90,6 +63,8 @@ class Schema:
     translations: dict
     evidence: dict
     warning: str = ""
+    priority: tuple[str, ...] = ()
+    template: dict | None = None
 
     @classmethod
     def load(cls, root: Path):
@@ -106,8 +81,13 @@ class Schema:
             support = _support()
         except (ConsoleError, OSError, TypeError, KeyError):
             support = {}
-            warnings.append("支持台账")
-        return cls(*metadata, support, "无法读取 " + " / ".join(warnings) if warnings else "")
+            # Coverage is independent of whether ALAS exposes a setting.
+        try:
+            template = _load(root / "config/template.json")
+        except (ConsoleError, OSError):
+            template = {}
+        return cls(*metadata, support, "无法读取 " + " / ".join(warnings) if warnings else "",
+                   task_priority.default_order(base / "config_manual.py", metadata[0]), template)
 
     def get_task_title(self, task: str) -> str:
         task_info = self.translations.get("Task", {}).get(task, {})
@@ -123,7 +103,8 @@ class Schema:
             if task in self.args
         )
         names.update(dict.fromkeys(self.args))
-        return [(t, self.get_task_title(t)) for t in names]
+        # The original pixel benchmark is replaced by a live state test on the device page.
+        return [(t, self.get_task_title(t)) for t in names if t != "Benchmark"]
 
     def get_task_config_schema(self, task: str, data: dict, *, writable: bool) -> list[dict]:
         groups_result = []
@@ -137,41 +118,54 @@ class Schema:
                 if not isinstance(meta, dict) or meta.get("display") == "hide":
                     continue
                 path = f"{task}.{group}.{arg}"
+                if hidden(task, group, arg) or PRIVATE.search(path):
+                    continue
                 info = group_info.get(arg, {})
+                title, help_text = LABELS.get(path, (info.get("name") or arg, info.get("help") or ""))
                 values = data.get(task, {}).get(group, {})
-                current = values.get(arg)
+                current = values.get(arg, meta.get("value"))
                 kind = meta.get("type", "input")
                 support, live = self.evidence.get((task, f"{group}.{arg}"), ("unknown", "missing"))
-                # Never echo credentials, endpoints, renderer paths, or notification settings.
-                private = task == "Alas" or PRIVATE.search(path)
-                if private:
-                    current = "已隐藏"
-                options = meta.get("option") or []
                 choices = [
                     (opt, _text(info.get(str(opt), opt)))
-                    for opt in options
-                    if isinstance(opt, (str, int)) and not isinstance(opt, bool)
+                    for opt in options(meta, data)
+                    if type(opt) in (str, int, float)
                 ]
-                editable = (
-                    writable
-                    and path in EDITABLE
-                    and support == "supported"
-                    and not private
-                    and meta.get("display", "default") == "default"
-                    and (
-                        (kind == "checkbox" and isinstance(current, bool))
-                        or (kind == "select" and isinstance(current, str) and current in dict(choices))
-                    )
-                )
+                if (group, arg) == ("Campaign", "Event"):
+                    current = campaign_default(current, meta, data)
+                if (kind == "select" and len(choices) == 1 and current in (choices[0][0], "campaign_main")
+                        and choices[0][0] in meta.get("option_bold", [])):
+                    kind = "state"
+                native = kind in ("lock", "state") or meta.get("display") in ("readonly", "disabled")
+                field = None
+                if (writable and not native and arg != "Command"
+                        and meta.get("valuetype") != "ignore"):
+                    field = field_value(kind, current, meta, choices)
+                editable = field is not None
+                extra = {}
+                if editable:
+                    raw = current
+                    defaults = (self.template or {}).get(task, {}).get(group, {})
+                    default = defaults.get(arg, meta.get("value"))
+                    if kind == "select" and default not in [option for option, _ in choices] and choices:
+                        default = choices[0][0]
+                    if "value" in meta or arg in defaults:
+                        base = field_value(kind, default, meta, choices)
+                        if base is not None:
+                            extra["defaultValue"] = base[1]
+                    if raw is None or type(raw) in (str, int, float, bool):
+                        extra["stored"] = raw
+                    kind, current, choices = field
                 items.append(
                     {
+                        **extra,
                         "path": path,
                         "arg": arg,
-                        "title": _text(info.get("name") or arg),
-                        "help": _text(info.get("help") or ""),
+                        "title": _text(title),
+                        "help": _text(help_text),
                         "type": kind,
                         "value": current if editable else _display_value(current, info),
-                        "native": kind in ("lock", "state"),
+                        "native": native,
                         "options": choices if editable else [],
                         "editable": editable,
                         "evidence": "未支持"
@@ -215,7 +209,9 @@ class Schema:
             )
         check(tasks, "配置未包含原生调度任务")
         order = {"running": 0, "pending": 1, "waiting": 2, "disabled": 3}
-        return sorted(tasks, key=lambda row: (order[row["state"]], row["nextRun"] if row["enabled"] else ""))
+        priority = {task: index for index, task in enumerate(task_priority.effective(data, self.priority))}
+        return sorted(tasks, key=lambda row: (order[row["state"]],
+            row["nextRun"] if row["state"] == "waiting" else "", priority.get(row["name"], len(priority))))
 
 
 @dataclass(frozen=True)
@@ -231,31 +227,43 @@ class Document:
     def panels(self):
         return self.schema.get_all_configurable_tasks()
 
+    def priority_field(self):
+        if not self.schema.priority:
+            return None
+        default = task_priority.effective({k: v for k, v in self.data.items() if k != "Alas"}, self.schema.priority)
+        return {"path": task_priority.PRIORITY_PATH, "arg": "TaskPriority", "title": "任务优先级",
+                "type": "task_priority", "editable": self.writable, "native": False, "options": [],
+                "value": "\n> ".join(task_priority.effective(self.data, self.schema.priority)),
+                "defaultValue": "\n> ".join(default), "help": "由 ALAS 在多个任务同时到期时采用", "evidence": ""}
+
     def apply(self, changes: list[dict]):
         """Validate the complete patch before changing any value in the fresh in-memory copy."""
         check(self.writable and changes, "配置只读或变更为空")
-        seen = set()
+        updates = {}
+        priority = None
+        cache = {}
         for change in changes:
             path = change["path"]
-            check(path in EDITABLE and path not in seen, "存在重复或未开放的配置项")
-            seen.add(path)
+            check(isinstance(path, str) and path.count(".") == 2 and tuple(path.split(".")) not in updates,
+                  "存在重复或未开放的配置项")
             task = path.split(".")[0]
-            item = next(
-                (
-                    item
-                    for group in self.groups(task)
-                    for item in group["items"]
-                    if item["path"] == path and item["editable"]
-                ),
-                None,
-            )
+            if path == task_priority.PRIORITY_PATH:
+                check(priority is None, "任务优先级重复提交")
+                priority = task_priority.validated(change["value"], self.data, self.schema.priority)
+                continue
+            if task not in cache:
+                cache[task] = {i["path"]: i for g in self.groups(task) for i in g["items"] if i["editable"]}
+            item = cache[task].get(path)
             check(item is not None, "该配置项已变为只读")
-            value = change["value"]
-            check(
-                type(value) is type(item["value"])
-                and (item["type"] == "checkbox" or value in dict(item["options"])),
-                "参数类型或取值无效",
-            )
-        for change in changes:
-            task, group, arg = change["path"].split(".")
-            self.data[task][group][arg] = change["value"]
+            panel, section, name = path.split(".")
+            meta = self.schema.args[panel][section][name]
+            updates[(panel, section, name)] = decode(item, change["value"], meta, self.data)
+            # ALAS ConfigUpdater.save_callback refreshes the morale timestamp.
+            if section == "Emotion" and name.endswith("Value") and change["value"] != "":
+                record = name[:-5] + "Record"
+                if record in self.schema.args[panel][section]:
+                    updates[(panel, section, record)] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if priority is not None:
+            task_priority.write_priority(self.data, priority)
+        for (task, group, arg), value in updates.items():
+            self.data.setdefault(task, {}).setdefault(group, {})[arg] = value

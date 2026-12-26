@@ -1,8 +1,8 @@
 [CmdletBinding()]
 param(
-    [string]$AndroidSdkRoot = 'H:\Unity\Editor\Data\PlaybackEngines\AndroidPlayer\SDK',
+    [string]$AndroidSdkRoot = 'D:\Disk0Merged\H\Unity\Editor\Data\PlaybackEngines\AndroidPlayer\SDK',
     [string]$Adb = 'F:\platform-tools\adb.exe',
-    [string]$AvdHome = 'H:\AndroidAVDImageFoundation',
+    [string]$AvdHome = 'D:\Disk0Merged\H\AndroidAVDImageFoundation',
     [string]$AvdName = 'alas_update_lab_api32_x64',
     [int]$ApiLevel = 32,
     [ValidateSet('x86_64')][string]$Abi = 'x86_64',
@@ -12,6 +12,7 @@ param(
     [ValidateSet('Auto', 'Off')][string]$ClockMode = 'Auto',
     [string]$LogDirectory = '',
     [switch]$CreateIfMissing,
+    [switch]$ConfigureAlasDevice,
     [switch]$PlanOnly
 )
 
@@ -27,12 +28,8 @@ if ([IO.Path]::GetPathRoot($resolvedAvdHome).TrimEnd('\') -eq $resolvedAvdHome.T
     throw 'AVD home cannot be a drive root'
 }
 $emulator = Join-Path $resolvedSdk 'emulator\emulator.exe'
-$avdManager = Get-ChildItem (Join-Path $resolvedSdk 'cmdline-tools') -Recurse -Filter avdmanager.bat |
-    Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
-foreach ($required in @($emulator, $avdManager)) {
-    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
-        throw "Required Android tool is missing: $required"
-    }
+if (-not (Test-Path -LiteralPath $emulator -PathType Leaf)) {
+    throw "Required Android tool is missing: $emulator"
 }
 
 $package = "system-images;android-$ApiLevel;default;$Abi"
@@ -45,13 +42,36 @@ if (-not (Test-Path -LiteralPath $avdDirectory -PathType Container)) {
     if (-not $CreateIfMissing -or $PlanOnly) {
         throw 'Dedicated AVD is missing; rerun with -CreateIfMissing'
     }
-    New-Item -ItemType Directory -Path $resolvedAvdHome -Force | Out-Null
-    $env:ANDROID_SDK_ROOT = $resolvedSdk
-    $env:ANDROID_HOME = $resolvedSdk
-    $env:ANDROID_AVD_HOME = $resolvedAvdHome
-    'no' | & $avdManager create avd --name $AvdName --package $package --device pixel_2 --force | Out-Host
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $avdDirectory)) {
-        throw 'avdmanager did not create the dedicated AVD'
+    if ($ConfigureAlasDevice) {
+        # Use the same small, named AVD as the Linux launcher. This also works
+        # with an isolated SDK containing only Emulator, platform-tools and the image.
+        if ($AvdName -cnotmatch '^alas_[a-f0-9]{16}$' -or $ApiLevel -ne 32 -or (Test-Path -LiteralPath $resolvedAvdHome)) {
+            throw 'A new ALAS AVD needs a unique name and an unused directory'
+        }
+        New-Item -ItemType Directory -Path $resolvedAvdHome | Out-Null
+        New-Item -ItemType Directory -Path $avdDirectory | Out-Null
+        $encoding = [Text.UTF8Encoding]::new($false)
+        [IO.File]::WriteAllLines((Join-Path $resolvedAvdHome "$AvdName.ini"), @(
+            'avd.ini.encoding=UTF-8', "path=$avdDirectory", "target=android-$ApiLevel"
+        ), $encoding)
+        [IO.File]::WriteAllLines((Join-Path $avdDirectory 'config.ini'), @(
+            "AvdId=$AvdName", "avd.ini.displayname=$AvdName", "image.sysdir.1=system-images\android-$ApiLevel\default\$Abi\",
+            "abi.type=$Abi", "hw.cpu.arch=$Abi", 'hw.cpu.ncore=4', 'hw.ramSize=4096',
+            'hw.lcd.width=720', 'hw.lcd.height=1280', 'hw.lcd.density=240', 'hw.keyboard=yes',
+            'disk.dataPartition.size=64G', 'tag.id=default', 'showDeviceFrame=no'
+        ), $encoding)
+    } else {
+        $avdManager = Get-ChildItem (Join-Path $resolvedSdk 'cmdline-tools') -Recurse -Filter avdmanager.bat |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+        if (-not $avdManager) { throw 'avdmanager is required to create a general purpose AVD' }
+        New-Item -ItemType Directory -Path $resolvedAvdHome -Force | Out-Null
+        $env:ANDROID_SDK_ROOT = $resolvedSdk
+        $env:ANDROID_HOME = $resolvedSdk
+        $env:ANDROID_AVD_HOME = $resolvedAvdHome
+        'no' | & $avdManager create avd --name $AvdName --package $package --device pixel_2 --force | Out-Host
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $avdDirectory)) {
+            throw 'avdmanager did not create the dedicated AVD'
+        }
     }
 }
 

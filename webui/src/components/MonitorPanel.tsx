@@ -1,20 +1,23 @@
 /* Adapted wess09/AzurPilot frontend/src/components/MonitorPanel.tsx · c8ddc0c6f · GPL-3.0-only · modified 2026-12-20 */
-import { useState } from 'react'
-import { Terminal, Server } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
+import { Activity, ChartNoAxesColumn, Terminal, Server } from 'lucide-react'
 import { SegmentedControl } from './SegmentedControl'
+import { GameStatePanel, RunStatistics } from './GameStatePanel'
 import { LogPanel } from './LogPanel'
-import { Details } from '../pages/Records'
+import { InstanceDetails } from './InstanceDetails'
 import type { Overview } from '../api/types'
 
 export function MonitorPanel({ data }: { data: Overview }) {
-  const [view, setView] = useState<'logs' | 'details'>('logs')
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('tab')
+  const view = tab === 'game' || tab === 'stats' || tab === 'details' ? tab : 'logs'
   return (
     <section className="monitor-panel">
       <div className="monitor-tabs">
         <SegmentedControl
           label="监控视图"
           value={view}
-          onChange={setView}
+          onChange={next => setParams(next === 'logs' ? {} : {tab:next}, {replace:true, preventScrollReset:true})}
           options={[
             {
               value: 'logs',
@@ -25,6 +28,8 @@ export function MonitorPanel({ data }: { data: Overview }) {
                 </>
               ),
             },
+            { value: 'game', label: <><Activity size={15}/>游戏状态</> },
+            { value: 'stats', label: <><ChartNoAxesColumn size={15}/>运行统计</> },
             {
               value: 'details',
               label: (
@@ -43,8 +48,10 @@ export function MonitorPanel({ data }: { data: Overview }) {
       <div className="monitor-view" role="tabpanel" hidden={view !== 'logs'}>
         <LogPanel instance={String(data.id)} active={view === 'logs'} logs={data.logs} />
       </div>
+      {view === 'game' && <div className="monitor-view scroll" role="tabpanel"><GameStatePanel data={data}/></div>}
+      {view === 'stats' && <div className="monitor-view scroll" role="tabpanel"><RunStatistics data={data}/></div>}
       <div className="monitor-view scroll" role="tabpanel" hidden={view !== 'details'}>
-        <Details data={data} />
+        <InstanceDetails data={data} />
       </div>
     </section>
   )

@@ -31,7 +31,7 @@ class WslRedroidRuntimeConfig:
     image_manifest_digest: str
     userdata_path: str
     manager_script: str
-    project_artifact_directory: str
+    project_artifact_directory: str | None
     project_instance: str = "projectlocal"
     distro: str = "Ubuntu-22.04"
     wsl: str = "wsl.exe"
@@ -77,7 +77,12 @@ class WslRedroidRuntimeConfig:
             raise ValueError("WSL cleanup switch must be boolean")
         if not re.fullmatch(r"[A-Za-z0-9._-]+", self.distro) or self.distro.lower() == "docker-desktop":
             raise ValueError("a local development WSL distribution is required")
-        for value in (self.manager_script, self.project_artifact_directory, self.wsl, self.powershell):
+        if self.project_artifact_directory is None:
+            if self.host_class != "linux-docker" or self.distro != "Linux":
+                raise ValueError("only an existing native Linux project can omit its archive")
+        elif not isinstance(self.project_artifact_directory, str) or not self.project_artifact_directory.strip():
+            raise ValueError("WSL Project artifact directory is missing")
+        for value in (self.manager_script, self.wsl, self.powershell):
             if not isinstance(value, str) or not value.strip():
                 raise ValueError("WSL Project command/path is missing")
         if not isinstance(self.allow_sdk_activity_reentry, bool):
@@ -309,6 +314,8 @@ class WslRedroidBackend(RedroidBackend):
             "-ProjectInstance", self.config.project_instance,
             "-ProjectAdbPort", self.serial.rsplit(":", 1)[1],
         )
+        if not self.config.userdata_path.endswith("/.local/share/alas-redroid/" + self.config.project_instance + "-data"):
+            argv += ("-ProjectDataPath", self.config.userdata_path)
         selected = self._json(self._command("wsl-project-config", argv + ("-Action", "Config")), "wsl-project-config-failed")
         if not isinstance(selected, dict) or any(selected.get(name) != getattr(self.config, name) for name in ("container_id", "serial", "userdata_path", "image_manifest_digest")):
             raise RuntimeIdentityMismatch("wsl-project-manager-target-mismatch")

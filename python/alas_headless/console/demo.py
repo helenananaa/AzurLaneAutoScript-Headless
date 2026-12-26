@@ -36,7 +36,7 @@ class DemoInstance:
             Path(),
             "",
             "redroid",
-            "22:30",
+            "",
             ("ALAS_SEMANTIC_CAMPAIGN_SORTIE_BUDGET=3",),
             "demo",
             stage="12-4",
@@ -57,9 +57,10 @@ class DemoInstance:
         self.data["Hard"]["Hard"] = {"HardStage": "12-4"}
         self.schema = Schema(
             args={
-                name: {"Scheduler": {"Enable": {"type": "checkbox"}, "NextRun": {"type": "datetime"}}}
+                name: {"Scheduler": {"Enable": {"type": "checkbox", "value": name != "Main"}, "NextRun": {"type": "datetime", "value": "2020-01-01 00:00:00"}}}
                 for name in TITLES
             },
+            priority=tuple(TITLES),
             menu={
                 "Farm": {"tasks": ["Main"]},
                 "Reward": {"tasks": ["Commission", "Research", "Dorm", "Reward"]},
@@ -71,16 +72,19 @@ class DemoInstance:
                 "Scheduler": {
                     "_info": {"name": "任务设置"},
                     "Enable": {"name": "启用该功能"},
-                    "NextRun": {"name": "下次到期"},
+                    "NextRun": {"name": "下一次运行时间"},
                 },
                 "Hard": {"_info": {"name": "困难图"}, "HardStage": {"name": "困难关卡"}},
             },
             evidence={(task, "Scheduler.Enable"): ("supported", "partial") for task in TITLES},
         )
-        self.schema.args["Hard"]["Hard"] = {"HardStage": {"type": "input"}}
+        self.schema.args["Hard"]["Hard"] = {"HardStage": {"type": "input", "value": "12-4"}}
+        self.data["Research"]["Research"] = {"Filter": "D-2 > 0:30 > reset"}
+        self.schema.args["Research"]["Research"] = {"Filter": {"type": "textarea", "value": "D-2 > 0:30 > reset"}}
+        self.schema.translations["Research"] = {"_info": {"name": "科研"}, "Filter": {"name": "科研筛选器"}}
         self.data["Exercise"]["Exercise"] = {"ExerciseStrategy": "sun0"}
         self.schema.args["Exercise"]["Exercise"] = {
-            "ExerciseStrategy": {"type": "select", "option": ["sun0", "sat0"]}
+            "ExerciseStrategy": {"type": "select", "option": ["sun0", "sat0"], "value": "sun0"}
         }
         self.schema.translations["Exercise"] = {
             "_info": {"name": "演习"},
@@ -107,7 +111,7 @@ class DemoInstance:
             report,
             self.schema.schedule(self.data, report.current_task, self.clock()),
             self.bundle,
-            can_edit=not self.running,
+            can_edit=True,
             can_start=not self.running,
             can_stop=self.running,
             warning="演示数据 · 操作仅在内存中生效",

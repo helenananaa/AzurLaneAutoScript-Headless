@@ -18,9 +18,6 @@ from textual.widgets.option_list import Option
 
 # 状态 → (符号, 颜色)，使用通用符号，避免旧终端无法渲染 emoji。
 STATUS_STYLE = {
-    "queued": ("◷", "cyan"),
-    "sleeping": ("○", "blue"),
-    "paused": ("○", "yellow"),
     "running": ("●", "bold green"),
     "error": ("●", "bold red"),
     "idle": ("○", "dim white"),
@@ -100,9 +97,10 @@ class Sidebar(ScrollableContainer):
         self.instance_names: list[str] = []
         self.current_selected: str = ""
         self._signature: tuple | None = None
+        self._hosted = False
 
     def compose(self) -> ComposeResult:
-        yield Label("运行实例  1–9", id="instances-title")
+        yield Label("运行实例", id="instances-title")
         yield OptionList(id="instance-list")
         yield Label("管理", id="actions-title")
         # Text 不会被当作 Rich markup 解析，方括号提示才能原样显示。
@@ -146,6 +144,7 @@ class Sidebar(ScrollableContainer):
         if signature == self._signature and not current_changed:
             return
 
+        self.query_one("#instances-title", Label).update("运行实例  1–9" if len(instances) > 1 else "运行实例")
         highlighted_id = self._highlighted_id(option_list)
         previous_names = self.instance_names
         self.instance_names = [str(inst.get("name", "")) for inst in instances]
@@ -189,8 +188,15 @@ class Sidebar(ScrollableContainer):
         return None
 
     def update_button_states(self, view, busy: bool = False) -> None:
-        self.query_one("#btn-start", Button).disabled = busy or not view.can_start
-        self.query_one("#btn-stop", Button).disabled = busy or not view.can_stop
+        start = self.query_one("#btn-start", Button)
+        stop = self.query_one("#btn-stop", Button)
+        hosted = view.control_context is not None
+        if hosted != self._hosted:
+            self._hosted = hosted
+            start.label = Text("恢复托管 [S]" if hosted else "启动日用 [S]")
+            stop.label = Text("暂停托管 [X]" if hosted else "请求停止 [X]")
+        start.disabled = busy or not view.can_start
+        stop.disabled = busy or not view.can_stop
         for button_id in ACTION_BUTTON_IDS:
             self.query_one(f"#{button_id}", Button).disabled = busy or (
                 button_id in ("btn-config", "btn-budget") and not view.bundle

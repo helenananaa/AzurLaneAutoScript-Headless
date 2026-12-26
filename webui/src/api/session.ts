@@ -1,12 +1,10 @@
+import type { Activation } from './profiles'
 import { useCallback, useEffect, useState } from 'react'
-import { bootstrap } from './client'
+import { bootstrap, apiBase, deviceHost, remoteId } from './client'
 import type { Logs, Packet, Status } from './types'
 import { mergeLogEntries } from '../components/log-panel/buffer'
 
 export const statusLabel: Record<Status, string> = {
-  queued: '排队中',
-  sleeping: '休眠中',
-  paused: '已暂停',
   running: '运行中',
   starting: '启动中',
   stopping: '停止中',
@@ -18,9 +16,10 @@ export const statusLabel: Record<Status, string> = {
   foreign: '其他配置占用',
 }
 export const modeLabel = { readonly: '只读模式', control: '控制模式', demo: '演示模式' }
-export function useSession(index: number) {
-  const [packet, setPacket] = useState<Packet>()
-  const [session, setSession] = useState('')
+export function useSession(index: number,initial?:Activation) {
+  const [workspace, setWorkspace] = useState<string|undefined>(initial?.bootstrap.active)
+  const [packet, setPacket] = useState<Packet|undefined>(initial?.packet)
+  const [session, setSession] = useState(initial?.bootstrap.session??'')
   const [failure, setFailure] = useState('')
   const [attempt, setAttempt] = useState(0)
   const reconnect = useCallback(() => setAttempt((n) => n + 1), [])
@@ -29,26 +28,33 @@ export function useSession(index: number) {
     let socket: WebSocket | undefined
     let timer: number
     let timeout: number
-    setSession('')
+    let prepared=attempt===0?initial?.bootstrap:undefined
+    if(!prepared)setSession('')
     setFailure('')
     function retry() {
       if (ended) return
       clearTimeout(timeout)
       setSession('')
-      setFailure('与本机服务的连接已中断，正在重连')
+      setFailure(remoteId?'与运行主机的连接已中断，正在重连':'与本机服务的连接已中断，正在重连')
       timer = window.setTimeout(open, 2500)
     }
     async function open() {
       try {
-        const info = await bootstrap()
+        const info = prepared ?? await bootstrap()
+        prepared=undefined
         if (ended) return
+        if (info.standalone && !info.labels.length) {
+          location.hash = (remoteId || deviceHost) ? '#/setup?page=devices' : '#/setup'
+          return
+        }
         if (!Number.isInteger(index) || index < 0 || index >= info.labels.length) {
           setFailure('当前实例不存在，请返回首个实例')
           return
         }
         if (info.version !== 1) throw Error('版本不兼容')
-        const endpoint = new URL('./api/live/' + index, location.href)
+        const endpoint = new URL(apiBase + 'live/' + index, location.href)
         endpoint.protocol = 'ws:'
+        if (info.standalone && info.active) endpoint.searchParams.set('profile', info.active)
         const ws = (socket = new WebSocket(endpoint, [
           'alas.v1',
           info.session,
@@ -57,22 +63,34 @@ export function useSession(index: number) {
           clearTimeout(timeout)
           timeout = window.setTimeout(() => {
             setSession('')
-            setFailure('本机服务响应超时，正在重连')
+            setFailure('运行服务响应超时，正在重连')
             ws.close()
           }, 8500)
         }
         heartbeat()
-        ws.onclose = retry
+        let first = true
+        ws.onclose = (event) => {
+          if (ended || ws !== socket) return
+          if (event.code === 4001) {
+            clearTimeout(timeout)
+            // Keep the current shell until its replacement has a full snapshot.
+            void open()
+          } else retry()
+        }
         ws.onmessage = (event) => {
           if (ended || ws !== socket) return
           heartbeat()
           const next: Packet | { logs: Logs; read_at: string } = JSON.parse(event.data)
+          const fresh = first
+          if (fresh && (!('view' in next) || next.view.id !== index)) return
+          first = false
+          if (fresh) setWorkspace(info.standalone ? info.active : undefined)
           setPacket((old) => {
             if ('view' in next && next.view.id !== index) return old
             const base = 'view' in next ? next : old
             if (!base || base.view.id !== index) return old
             const delta = 'view' in next ? next.view.logs : next.logs
-            const entries = mergeLogEntries(old?.view.logs.entries ?? [], delta.entries, delta.reset)
+            const entries = mergeLogEntries(fresh ? [] : old?.view.logs.entries ?? [], delta.entries, delta.reset)
             return {
               ...base,
               view: {
@@ -97,5 +115,10 @@ export function useSession(index: number) {
       socket?.close()
     }
   }, [index, attempt])
-  return { packet: packet?.view.id === index ? packet : undefined, session, failure, reconnect }
+  const visible = packet?.view.id === index ? packet : undefined
+  if (visible?.view.game && !session && visible.view.game.live) {
+    const game = { ...visible.view.game, live: false }
+    return { workspace, packet: { ...visible, view: { ...visible.view, game } }, session, failure, reconnect }
+  }
+  return { workspace, packet: visible, session, failure, reconnect }
 }

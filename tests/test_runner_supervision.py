@@ -13,6 +13,8 @@ from dataclasses import replace
 from unittest import mock
 from pathlib import Path
 
+from tests.alas_test_source import pinned_alas_root
+
 from alas_headless.runner_supervision import (
     ACTIVATION_RECORD_BYTES,
     BOUND_RECORD_SCHEMA,
@@ -76,7 +78,7 @@ from alas_headless.runner_supervision import (
 )
 
 TEST_TEMPLATE_SHA256 = (
-    "2de0a47643d9ad73417473f66be75dadcc1a82e11d405e1f2421ade3e31eaced"
+    "2521a49482659a77dfd51598ca652a81b150641d13cf32f2c554755e3e24049b"
 )
 TEST_BUDGETS = {
     "stage_entry": 1,
@@ -1253,7 +1255,7 @@ class RunnerSupervisionTests(unittest.TestCase):
         alas_root = Path(
             os.environ.get(
                 "ALAS_PINNED_ROOT",
-                str(Path(__file__).resolve().parents[2] / "AzurLaneAutoScript-upstream-readonly"),
+                str(pinned_alas_root()),
             )
         )
         if not (alas_root / "module" / "config" / "config_updater.py").is_file():

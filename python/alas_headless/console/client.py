@@ -52,6 +52,7 @@ class PublicTarget:
     revision: str
     limits: dict[str, int]
     package: str = ""
+    native_settings: bool = False
 
 
 @dataclass
@@ -78,6 +79,7 @@ class ConnectedInstance:
         try:
             packet = self.client.request(f"state/{self.id}?after={self._cursor}")
             data = packet["view"]
+            check("queue" not in data, "旧版托管服务请从 AutoScriptCore 连接")
             check(data["name"] == self.label, "服务实例已更换，请重新连接")
             self._entries = data["logs"]["entries"]
             self._cursor = data["logs"]["cursor"]
@@ -90,6 +92,7 @@ class ConnectedInstance:
                     data["stage"],
                     data["revision"],
                     data["limits"],
+                    native_settings=data.get("native_settings", False),
                 )
                 if data["config"]
                 else None
@@ -103,7 +106,7 @@ class ConnectedInstance:
                 can_start=self.control_enabled and data["can_start"],
                 can_stop=self.control_enabled and data["can_stop"],
                 warning=data["warning"],
-                queue=data.get("queue"),
+                control_context=True if data.get("hosted") else None,
             )
         except ConsoleError as exc:
             self._entries = []
@@ -115,10 +118,10 @@ class ConnectedInstance:
     def document(self, view):
         query = urlencode({"revision": view.bundle.revision})
         result = self.client.request(f"settings/{self.id}?{query}")
-        if not view.can_edit:
-            for panel in result["panels"]:
-                for group in panel["groups"]:
-                    for item in group["items"]:
+        for panel in result["panels"]:
+            for group in panel["groups"]:
+                for item in group["items"]:
+                    if not view.can_edit:
                         item["editable"] = False
         return PublicSettings(view.bundle, view.can_edit and result["writable"], result["panels"])
 

@@ -190,6 +190,40 @@ def test_login_modal_needs_verified_server_and_unique_actionable_close(tag):
         send.assert_called_once_with(11, 13)
 
 
+def test_post_login_event_back_only_on_uncovered_activity_page():
+    from alas_headless.adapter.en_restart import ACTIVITY_BACK
+    profile = EnRestart.from_config(*settings())
+    bridge = profile.make_bridge(profile.serial, PACKAGE)
+    bridge.pid = 311
+    bridge.package_pid = lambda: 311
+    bridge.foreground_component = lambda: COMPONENT
+    reader = Mock()
+    reader._matches.return_value = ()
+    reader._blocking_rules.return_value = ()
+    target = NS(point=NS(x=11, y=13), path=ACTIVITY_BACK)
+    reader._unique.return_value = target
+    state = NS(generation=9, buttons=[target])
+    bridge.frame = lambda: (reader, state, NS(generation=9))
+    with patch.object(AdbObserverBridge, "tap") as send:
+        with pytest.raises(SemanticGateClosed):
+            bridge.tap(11, 13)
+        profile.events.append(dict(surface="server", pid=311))
+        state.buttons.append(NS(path="OverlayCamera/Overlay/UIMain/AwardInfoUI(Clone)/items/close"))
+        with pytest.raises(SemanticGateClosed):
+            bridge.tap(11, 13)
+        state.buttons.pop()
+        reader.enabled.return_value = False
+        with pytest.raises(SemanticGateClosed):
+            bridge.tap(11, 13)
+        reader.enabled.side_effect = lambda key: key == "event-list/page/back"
+        with pytest.raises(SemanticGateClosed):
+            bridge.tap(10, 13)
+        send.assert_not_called()
+        bridge.tap(11, 13)
+        send.assert_called_once_with(11, 13)
+        assert profile.events[-1]["surface"] == "activity_back"
+
+
 def test_ignore_home_beneath_loading_or_guild_notice():
     oracle = Mock()
     oracle.main_page_visible.return_value = True
@@ -219,3 +253,23 @@ def test_login_handler_rechecks_server_after_sdk():
         assert flow.observe("LOGIN_CHECK")
         p.events.append(dict(surface="server"))
         assert not flow.observe("LOGIN_CHECK")
+
+
+def test_native_en_schedule_uses_own_settings_and_still_requires_the_verified_device():
+    profile, runtime, config, revision = settings()
+    profile["daily_tasks"] = ["Exercise"]
+    config["Alas"]["Optimization"]["WhenTaskQueueEmpty"] = "close_game"
+    config["ShopFrequent"] = {"Scheduler": {"Enable": True, "Command": "ShopFrequent"}}
+    config["Research"] = {"Scheduler": {"Enable": True, "Command": "Research"},
+                          "Research": {"UseCube": "always"}}
+    owner = EnRestart.from_config(profile, runtime, config, revision, native_schedule=True)
+    with pytest.raises(SemanticGateClosed), owner.daily_command("Research", "research", config["Research"]):
+        pytest.fail("unverified session")
+    owner.bridge = NS(pid=91)
+    owner.verified_pid = 91
+    with owner.daily_command("Research", "research", config["Research"]):
+        assert owner.active_command == "research"
+    assert owner.active_command is None
+    runtime.serial = "another-device"
+    with pytest.raises(ValueError):
+        EnRestart.from_config(profile, runtime, config, revision, native_schedule=True)

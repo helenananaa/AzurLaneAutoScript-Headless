@@ -1,13 +1,15 @@
 """Serve built frontend and the shared console API on the same loopback port."""
 
 import argparse
+import os
 import socket
+import sys
 import webbrowser
 from pathlib import Path
 from threading import Event, Thread, Timer
 
-from ..console.agent import add_node_sources, host
-from ..console.cli import add_sources
+from ..console.cli import add_sources, standalone_instance
+from ..console.hub import ConsoleHub
 
 
 def _changed(path: Path):
@@ -17,24 +19,47 @@ def _changed(path: Path):
         return None
 
 
-def _watch_exit(server, path: Path, done: Event):
+def _watch_exit(server, path: Path, done: Event, workspace=None):
     # A desktop launcher may signal its own hidden WebUI. Never touch operator
     # stop files, send process signals, or expose server shutdown over HTTP.
     initial = _changed(path)
     while not done.wait(1):
-        if _changed(path) != initial:
+        current = _changed(path)
+        if current != initial:
+            initial = current
+            if workspace and not workspace.begin_update():
+                continue
             server.should_exit = True
             return
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="ALAS Headless WebUI · 仅监听本机，默认只读")
-    add_node_sources(add_sources(parser))
-    parser.add_argument("--port", type=int, help="本机端口，默认只读 25549、演示 25550、控制 25551、队列演示 25552")
+    add_sources(parser, required=False)
+    parser.add_argument("--home", type=Path, help="独立实例库目录，默认使用本机用户数据")
+    parser.add_argument("--default-bundle", type=Path, help="无已选实例时接入旧版默认运行包")
+    parser.add_argument("--port", type=int, help="本机端口，默认只读 25549、演示 25550、控制 25551")
     parser.add_argument("--open", action="store_true", help="启动后在浏览器中打开")
     parser.add_argument("--web-stop-file", type=Path, help="文件时间变化时仅关闭本 WebUI 进程")
     args = parser.parse_args(argv)
-    default_port = 25552 if args.queue_demo else 25550 if args.demo else 25551 if args.control else 25549
+    workspace = None
+    if args.control and not args.demo:
+        from ..instances.workspace import Workspace
+        from ..instances.sources import home_path
+        from ..console.service import ManagedInstance
+        from ..console.files import ConsoleError
+        seed = standalone_instance(parser, args) if args.bundle else None
+        if not seed and args.default_bundle and (args.default_bundle / "manifest.json").is_file():
+            seed = ManagedInstance("ALAS", args.default_bundle, control_enabled=True, repo=args.repo)
+        try:
+            workspace = Workspace(args.home or home_path(), seed, repo=args.repo, fallback=not args.bundle)
+        except ConsoleError as exc:
+            parser.error(str(exc))
+        hub = workspace.hub
+    else:
+        instance = standalone_instance(parser, args)
+        hub = ConsoleHub([instance], demo=args.demo)
+    default_port = 25550 if args.demo else 25551 if args.control else 25549
     port = args.port if args.port is not None else default_port
     if not 1024 <= port <= 65535:
         parser.error("端口范围为 1024 到 65535")
@@ -47,58 +72,64 @@ def main(argv=None):
     if not (DIST / "index.html").is_file():
         parser.error("未找到前端产物，请运行 npm ci --prefix webui 和 npm run build --prefix webui")
     url = f"http://127.0.0.1:{port}/"
+    if args.control:
+        url += "#/i/0/tasks" if hub.channels else "#/setup"
     with socket.socket() as sock:
+        if sys.platform == "linux":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("127.0.0.1", port))
         except OSError:
-            if args.open and not (args.control or args.node or args.queue_demo):
+            if args.open:
                 from ..console.client import Client
                 from ..console.files import ConsoleError
 
                 try:
-                    with host(parser, args) as hub:
-                        current = Client(port).request("bootstrap")
+                    current = Client(port).request("bootstrap")
                     if (
                         current.get("mode") == hub.mode
                         and current.get("version") == 1
                         and current.get("labels") == [i.instance.label for i in hub.channels]
+                        and (not args.control or current.get("standalone") and not args.bundle and not args.home)
                     ):
                         webbrowser.open(url)
                         return 0
                 except ConsoleError:
                     pass
             parser.error(f"本机端口 {port} 不可用，请检查已有服务或使用 --port")
-        with host(parser, args) as hub:
-            app = create_app(hub, port)
-            server = uvicorn.Server(
-                uvicorn.Config(
-                    app,
-                    host="127.0.0.1",
-                    port=port,
-                    access_log=False,
-                    proxy_headers=False,
-                    ws="websockets-sansio",
-                    ws_max_size=16384,
-                    timeout_graceful_shutdown=3,
-                )
+        app = create_app(hub, port, workspace=workspace)
+        server = uvicorn.Server(
+            uvicorn.Config(
+                app,
+                host="127.0.0.1",
+                port=port,
+                access_log=False,
+                proxy_headers=False,
+                ws="websockets-sansio",
+                ws_max_size=16384,
+                timeout_graceful_shutdown=3,
             )
-            print(
-                f"ALAS Headless  ·  {hub.mode}  ·  {url}  ·  Ctrl+C 退出 Web 服务",
-                flush=True,
-            )
-            if args.open:
-                Timer(0.65, webbrowser.open, args=[url]).start()
-            done = Event()
-            if args.web_stop_file:
-                Thread(
-                    target=_watch_exit,
-                    args=(server, args.web_stop_file, done),
-                    daemon=True,
-                ).start()
-            try:
-                server.run(sockets=[sock])
-            finally:
-                done.set()
+        )
+        print(
+            f"ALAS Headless  ·  {hub.mode}  ·  {url}  ·  Ctrl+C 退出 Web 服务",
+            flush=True,
+        )
+        if args.open:
+            Timer(0.65, webbrowser.open, args=[url]).start()
+        done = Event()
+        if args.web_stop_file:
+            Thread(
+                target=_watch_exit,
+                args=(server, args.web_stop_file, done, workspace if os.getenv("ALAS_NODE_FILE") else None),
+                daemon=True,
+            ).start()
+        try:
+            server.run(sockets=[sock])
+        except KeyboardInterrupt:
+            # Uvicorn can replay SIGINT after completing graceful shutdown.
+            return 0
+        finally:
+            done.set()
     return 0
 
 

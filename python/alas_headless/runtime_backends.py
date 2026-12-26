@@ -201,13 +201,18 @@ def backend_from_config(
         return MacosHvfBackend(config, executor, trace=trace, **kwargs)
 
     if kind == BackendKind.REDROID:
-        if value.get("container_engine") == "wsl-docker":
+        if value.get("container_engine") in ("wsl-docker", "linux-docker"):
             config_fields = fields(WslRedroidRuntimeConfig)
             allowed = {item.name for item in config_fields} | {"schema", "backend", "container_engine"}
             required = {item.name for item in config_fields if item.default is MISSING}
             if required - set(value) or set(value) - allowed:
                 raise ValueError("WSL Redroid config fields differ")
             config = WslRedroidRuntimeConfig(**{item.name: value[item.name] for item in config_fields if item.name in value})
+            if value["container_engine"] == "linux-docker":
+                from .runtime_backend_redroid_linux import LinuxRedroidBackend
+                return LinuxRedroidBackend(config, executor, trace=trace, **kwargs)
+            if config.project_artifact_directory is None:
+                raise ValueError("WSL projects require their artifact directory")
             return WslRedroidBackend(config, executor, trace=trace, **kwargs)
         required = common_required | {
             "container_id",

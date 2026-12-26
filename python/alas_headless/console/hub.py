@@ -9,6 +9,7 @@ from datetime import datetime
 from subprocess import SubprocessError
 from threading import RLock
 
+from ..game_monitor import read_game
 from .files import ConsoleError, check
 from .service import READ_ERRORS, Snapshot, diagnostic
 
@@ -57,6 +58,9 @@ class Channel:
         self._logs = deque(maxlen=1000)
         self._catalog = None
         self._identity = None
+        self._run_key = None
+        self._device_check = None
+        self._live_run = ""
         self._sequence = 0
         self._reset_before = 0
         self._log_error = ""
@@ -69,6 +73,13 @@ class Channel:
         view = self.instance.snapshot()
         bundle = view.bundle
         identity = (bundle.root, bundle.name, bundle.serial) if bundle else None
+        # Keep an opaque run identity across ordinary ALAS progress writes.
+        # Bundle revisions end with the profile digest, after manifest + runtime.
+        run_key = ((identity, bundle.revision[:-64], view.session)
+                   if bundle and view.can_edit and view.report.state == "running" else None)
+        if run_key != self._run_key:
+            self._run_key = run_key
+            self._live_run = secrets.token_urlsafe(18) if run_key else ""
         if identity != self._identity:
             self._identity = identity
             self._logs.clear()
@@ -87,7 +98,7 @@ class Channel:
             or self._view.can_start != view.can_start
             or self._view.can_stop != view.can_stop
             or self._view.can_edit != view.can_edit
-            or self._view.queue != view.queue
+            or self._view.control_context != view.control_context
         ):
             self._revision = secrets.token_urlsafe(18)
         self._view = view
@@ -112,6 +123,22 @@ class Channel:
                 "currentTask": view.report.current_task,
             }
 
+    def record_device_check(self, bundle, observation):
+        with self._lock:
+            self._device_check = (bundle, observation) if observation else None
+
+    def _game(self, view):
+        previous = read_game(view)
+        if self._device_check is not None:
+            checked, observation = self._device_check
+            if (view.report.state not in ("idle", "stopped", "failed") or not view.bundle
+                    or checked.root != view.bundle.root or checked.name != view.bundle.name
+                    or checked.serial != view.bundle.serial or checked.revision[:-64] != view.bundle.revision[:-64]):
+                self._device_check = None
+            elif previous is None or previous["at"] < observation["at"]:
+                return observation
+        return previous
+
     def state(self, after: int):
         with self._lock:
             view = self._read()
@@ -130,8 +157,10 @@ class Channel:
             entries = [line for line in self._logs if reset or line["id"] > after]
             return {
                 **view.public(),
+                "game": self._game(view),
                 "id": self.id,
                 "revision": self._revision,
+                "stop_revision": self._stop_revision(view),
                 "warning": warning,
                 "read_at": self._timestamp,
                 "catalog": self._catalog or {"menu": {}, "titles": {}},
@@ -145,9 +174,17 @@ class Channel:
                 },
             }
 
-    def _verified(self, revision: str) -> Snapshot:
+    def _stop_revision(self, view):
+        # A native worker may save timers or accept a Web edit while the
+        # confirmation is visible. The stop target is the exact running session.
+        if view.can_stop and view.session and view.control_context is None:
+            return self._live_run
+        return ""
+
+    def _verified(self, revision: str, *, stop=False) -> Snapshot:
         view = self._read(force=True)
-        check(self._revision == revision, "配置或运行状态已变化，请刷新后重试")
+        same_run = stop and revision and revision == self._stop_revision(view)
+        check(self._revision == revision or same_run, "配置或运行状态已变化，请刷新后重试")
         check(view.bundle, "实例暂时不可用")
         return view
 
@@ -155,26 +192,58 @@ class Channel:
         with self._lock:
             view = self._verified(revision)
             document = self.instance.document(view)
-            return {
-                "revision": revision,
-                "writable": view.can_edit,
-                "panels": [
-                    {
-                        "name": name,
-                        "title": title,
-                        "groups": document.schema.get_task_config_schema(
-                            name, document.data, writable=not document.schema.warning
-                        )
-                        if describe_fields
-                        else document.groups(name),
-                    }
-                    for name, title in document.panels()
-                ],
-            }
+            return self._settings(view, document, revision, describe_fields)
+
+    def switch_view(self, include_settings, panel_cache):
+        """Read a single native revision for the setup, scheduler and settings views."""
+        with self._lock:
+            view = self._read(force=True)
+            document = self.instance.document(view) if view.bundle else None
+            if document and self._catalog is None:
+                self._catalog = _catalog(document)
+            packet = self.state(-1)
+            settings = None
+            if include_settings and document:
+                # Only public field descriptions are reusable. Verify the
+                # bundle, schema and editability and always issue fresh tokens.
+                identity = (view.bundle.directory, view.bundle.revision, view.can_edit)
+                previous = panel_cache.pop(identity, None)
+                if previous and previous[0] == document.schema:
+                    fields = previous[1]
+                else:
+                    fields = self._fields(document, False)
+                if len(panel_cache) >= 4:
+                    panel_cache.pop(next(iter(panel_cache)))
+                panel_cache[identity] = (document.schema, fields)
+                settings = dict(revision=packet["revision"], live_run=self._live_run,
+                                writable=view.can_edit, **fields)
+            return view, document, packet, settings
+
+    def _settings(self, view, document, revision, describe_fields):
+        return dict(revision=revision, live_run=self._live_run, writable=view.can_edit,
+                    **self._fields(document, describe_fields))
+
+    @staticmethod
+    def _fields(document, describe_fields):
+        return {
+            **({"priority": document.priority_field()} if not describe_fields else {}),
+            "panels": [
+                {
+                    "name": name,
+                    "title": title,
+                    "groups": document.schema.get_task_config_schema(
+                        name, document.data, writable=not document.schema.warning
+                    )
+                    if describe_fields
+                    else document.groups(name),
+                }
+                for name, title in document.panels()
+            ],
+        }
 
     def execute(self, revision: str, action: str, changes: list[dict]):
         with self._lock:
-            view = self._verified(revision)
+            view = self._verified(revision, stop=action == "stop")
             try:
                 if action == "save":
                     check(view.can_edit and changes, "此时不能保存设置")
@@ -190,8 +259,15 @@ class Channel:
             except (*READ_ERRORS, SubprocessError) as exc:
                 raise ConsoleError(diagnostic(exc)) from exc
             finally:
-                # A confirmation is single-use, including a failed or interrupted operation.
+                # Start/stop confirmations are single-use. A rejected settings
+                # edit can be corrected against the same unchanged snapshot.
+                if action != "save":
+                    self._view = None
+            if action == "save":
+                # Publish the exact next version under the same channel lock.
                 self._view = None
+                self._read(force=True)
+                return {"message": message, "revision": self._revision}
             return {"message": message}
 
 
@@ -199,14 +275,6 @@ class ConsoleHub:
     def __init__(self, instances, *, demo: bool = False):
         self.mode = "demo" if demo else "control" if any(i.control_enabled for i in instances) else "readonly"
         self.channels = [Channel(instance, index) for index, instance in enumerate(instances)]
-        self.agents = ()
-
-    @classmethod
-    def from_agents(cls, agents, *, demo=False):
-        agents = tuple(agents)
-        hub = cls([instance for agent in agents for instance in agent.instances], demo=demo)
-        hub.agents = agents
-        return hub
 
     def at(self, index: int):
         check(0 <= index < len(self.channels), "实例不存在")
@@ -217,6 +285,5 @@ class ConsoleHub:
         return {
             "mode": self.mode,
             "instances": [channel.summary() for channel in self.channels],
-            **({"nodes": [agent.status() for agent in self.agents]} if self.agents else {}),
             "view": view,
         }

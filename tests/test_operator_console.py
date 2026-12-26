@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from contextlib import suppress
@@ -60,7 +61,7 @@ def instance(tmp_path):
             "serial": SERIAL,
             "package": "test.package",
             "backend": "redroid",
-            "container_engine": "wsl-docker",
+            "container_engine": "linux-docker" if sys.platform == "linux" else "wsl-docker",
         },
     )
     config = {
@@ -80,7 +81,7 @@ def instance(tmp_path):
         }
         args[name] = {
             "Scheduler": {
-                "Enable": {"type": "checkbox"},
+                "Enable": {"type": "lock" if name in {"Commission", "Reward", "Research"} else "state" if name == "Restart" else "checkbox"},
                 "NextRun": {"type": "datetime"},
                 "Command": {"type": "input", "display": "hide"},
             }
@@ -164,21 +165,22 @@ def test_read_only_cli_and_ledger(instance, capsys):
     assert files == {p: p.read_bytes() for p in instance.directory.parent.rglob("*") if p.is_file()}
 
 
-def test_one_bad_bundle_does_not_disable_others(instance, capsys):
-    assert (
-        main(
-            [
-                "--snapshot",
-                "--bundle",
-                "bad=" + str(instance.directory / "nope"),
-                "--bundle",
-                str(instance.directory),
-            ]
-        )
-        == 1
-    )
-    bad, good = json.loads(capsys.readouterr().out)
-    assert bad["report"]["state"] == "error" and good["tasks"]
+def test_standalone_single_bundle(instance, capsys):
+    assert main(["--snapshot", "--bundle", str(instance.directory / "nope")]) == 1
+    assert json.loads(capsys.readouterr().out)[0]["report"]["state"] == "error"
+    assert main(["--snapshot", "--demo"]) == 0
+    (view,) = json.loads(capsys.readouterr().out)
+    assert view["tasks"] and not view["hosted"] and "queue" not in view
+
+
+def test_standalone_rejects_node_and_multiple_bundles():
+    from alas_headless.webui.__main__ import main as web
+
+    for entry in (main, web):
+        for args in (["--node", "unused"], ["--queue-demo"], ["--bundle", "one", "--bundle", "two"]):
+            with pytest.raises(SystemExit) as error:
+                entry(args)
+            assert error.value.code == 2
     for args in [
         ["--demo", "--control"],
         ["--bundle", "same", "--bundle", "same"],
@@ -195,7 +197,6 @@ def test_one_bad_bundle_does_not_disable_others(instance, capsys):
         ("scheduler_managed", 1),
         ("runtime_config", "../config/profile.json"),
         ("scheduler_stop_local", "24:00"),
-        ("scheduler_budgets", ["ALAS_SEMANTIC_ALLOW_TACTICAL_REWARDS=1"] * 2),
     ],
 )
 def test_bad_manifest_is_not_actionable(instance, key, value):
@@ -292,7 +293,7 @@ def test_edit_only_reviewed_changes_and_preserve_timers(instance):
     for path, value in (
         ("Commission.Scheduler.Enable", False),
         ("Hard.Scheduler.NextRun", "2020-01-01"),
-        ("Main.Scheduler.Enable", True),
+        ("Main.Scheduler.Command", "other"),
         ("Hard.Scheduler.Enable", 1),
         ("Exercise.Exercise.ExerciseStrategy", "unknown"),
     ):
@@ -348,6 +349,41 @@ def test_changed_config_or_session_cannot_be_overwritten(instance, monkeypatch):
 
 
 @windows
+@pytest.mark.parametrize("other_writer", [False, True])
+def test_windows_transient_read_during_atomic_settings_commit(instance, monkeypatch, other_writer):
+    bundle, data = Bundle.load(instance.directory)
+    path = bundle.config_path
+    original = path.read_bytes()
+    data["Hard"]["Scheduler"]["Enable"] = False
+    replace = os.replace
+    attempts = []
+
+    def collide(source, target):
+        attempts.append(target)
+        if len(attempts) == 1:
+            try:
+                # Exercise the real Windows sharing violation on the first write.
+                with path.open("rb"):
+                    replace(source, target)
+            except PermissionError:
+                if other_writer:
+                    path.write_bytes(original + b"\n")
+                raise
+        else:
+            replace(source, target)
+
+    monkeypatch.setattr(control.os, "replace", collide)
+    if other_writer:
+        with pytest.raises(ConsoleError, match="保存前配置已变化"):
+            control.save_config(bundle, data)
+        assert attempts == [path] and path.read_bytes() == original + b"\n"
+    else:
+        control.save_config(bundle, data)
+        assert attempts == [path, path] and read(path) == data
+    assert not list(path.parent.glob(".alas-tui-*.tmp"))
+
+
+@windows
 def test_changed_run_cannot_receive_stop(instance, monkeypatch):
     instance.control_enabled = True
     monkeypatch.setattr(Session, "matches_process", lambda *a: True)
@@ -390,80 +426,55 @@ def test_non_managed_validation_conflict(instance, monkeypatch, same):
             control.check_other_runners(bundle)
 
 
-@pytest.mark.parametrize("mutation", ["purchase", "stage", "task", "command", "grant"])
-def test_console_cannot_elevate_risk(instance, mutation):
+def test_launcher_validates_identity_not_task_or_purchase_preferences(instance):
+    manifest = instance.directory / "manifest.json"
+    write(manifest, {**read(manifest), "scheduler_budgets": ["ALAS_SEMANTIC_SHOP_PURCHASE_BUDGET=1"],
+                     "scheduler_opsi_limits": {"daily_purchases": ["opsi_shop"]}})
     bundle, data = Bundle.load(instance.directory)
-    if mutation == "purchase":
-        path = instance.directory / "manifest.json"
-        write(path, {**read(path), "scheduler_budgets": ["ALAS_SEMANTIC_SHOP_PURCHASE_BUDGET=1"]})
-        bundle, data = Bundle.load(instance.directory)
-    elif mutation == "stage":
-        del data["Hard"]["Hard"]["HardStage"]
-        write(bundle.config_path, data)
-        bundle, data = Bundle.load(instance.directory)
-    elif mutation == "task":
-        data["Main"]["Scheduler"]["Enable"] = True
-    elif mutation == "command":
-        data["Hard"]["Scheduler"]["Command"] = "Main"
-    else:
-        data["Research"]["Research"]["UseCube"] = "always"
-    with pytest.raises(ConsoleError):
-        control.validate_daily(bundle, data)
-
-
-@pytest.mark.parametrize("task", ["OpsiAshBeacon", "OpsiAshAssist", "OpsiShop", "OpsiArchive", "OpsiVoucher"])
-def test_existing_opsi_selection_requires_native_menu_and_no_spending(instance, task):
-    original = instance.snapshot().bundle
-    args = original.root / "module/config/argument/args.json"
-    menu = args.with_name("menu.json")
-    write(menu, {"Opsi": {"tasks": [task]}})
-    write(
-        args,
-        {**read(args), task: {"Scheduler": {"Command": {"value": task}, "Enable": {"type": "checkbox"}}}},
-    )
-    data = read(original.config_path)
-    data["OpsiGeneral"] = {"OpsiGeneral": {"BuyActionPointLimit": 0}}
-    data[task] = {"Scheduler": {"Enable": True, "Command": task, "NextRun": "2100-01-01 00:00:00"}}
-    write(original.config_path, data)
-    path = instance.directory / "manifest.json"
-    manifest = read(path)
-    manifest["scheduler_budgets"] += [
-        "ALAS_SEMANTIC_OPSI_COORDINATE_CHECKOUT_BUDGET=0",
-        "ALAS_SEMANTIC_OPSI_ACTION_POINT_USE_BUDGET=0",
-    ]
-    write(path, manifest)
-    bundle, saved = Bundle.load(instance.directory)
-    control.validate_daily(bundle, saved)
-    assert not instance.document(instance.snapshot()).schema.get_task_config_schema(
-        task, saved, writable=True
-    )[0]["items"][1]["editable"]
-    saved["OpsiGeneral"]["OpsiGeneral"]["BuyActionPointLimit"] = 1
-    with pytest.raises(ConsoleError):
-        control.validate_daily(bundle, saved)
-    manifest["scheduler_budgets"].pop()
-    write(path, manifest)
-    with pytest.raises(ConsoleError):
-        control.validate_daily(*Bundle.load(instance.directory))
-    write(menu, {"Opsi": {"tasks": []}})
-    with pytest.raises(ConsoleError):
+    assert not bundle.budgets and not bundle.opsi_limits
+    data["Main"]["Scheduler"]["Enable"] = True
+    data["Main"]["StopCondition"] = {"RunCount": 0, "StageIncrease": True}
+    data["Research"]["Research"]["UseCube"] = "always"
+    data["OpsiGeneral"] = {"OpsiGeneral": {"BuyActionPointLimit": 5}}
+    control.validate_daily(bundle, data)
+    data["Hard"]["Scheduler"]["Command"] = "Main"
+    with pytest.raises(ConsoleError, match="原生命令"):
         control.validate_daily(bundle, data)
 
 
 @windows
-def test_unreviewed_selection_blocks_launch_but_preserves_independent_edits(instance):
+def test_new_tasks_use_installed_metadata_and_preserve_unlimited_run(instance):
     instance.control_enabled = True
-    path = instance.snapshot().bundle.config_path
-    data = read(path)
-    data["Main"]["Scheduler"]["Enable"] = True
-    write(path, data)
+    bundle, data = Bundle.load(instance.directory)
+    path = bundle.root / "module/config/argument/args.json"
+    args = read(path)
+    args["Main"]["StopCondition"] = {"RunCount": {"type": "input", "value": 0},
+                                     "StageIncrease": {"type": "checkbox"}}
+    data["Main"]["StopCondition"] = {"RunCount": 0, "StageIncrease": False}
+    data["NewTask"] = {"Scheduler": {**data["Main"]["Scheduler"], "Command": "NewTask"},
+                       "NewGroup": {"Limit": 5, "Hidden": False, "State": False}}
+    args["NewTask"] = {"Scheduler": args["Main"]["Scheduler"],
+                       "NewGroup": {"Limit": {"type": "input", "value": 1},
+                                    "Hidden": {"type": "checkbox", "display": "hide"},
+                                    "State": {"type": "checkbox", "display": "disabled"}}}
+    write(path, args)
+    write(bundle.config_path, data)
     view = instance.snapshot()
-    assert not view.can_start and view.can_edit
-    instance.save(view, SWITCH)
-    data["Hard"]["Scheduler"]["Enable"] = False
-    assert read(path) == data
-    with pytest.raises(ConsoleError):
-        instance.save(instance.snapshot(), [{"path": "Hard.Scheduler.Enable", "value": True}])
-    assert read(path) == data
+    settings = instance.document(view)
+    for bad in ("Hidden", "State", "Unknown"):
+        with pytest.raises(ConsoleError):
+            settings.apply([{"path": "NewTask.NewGroup." + bad, "value": True}])
+    instance.save(view, [
+        {"path": "NewTask.Scheduler.Enable", "value": True},
+        {"path": "NewTask.NewGroup.Limit", "value": "999999"},
+        {"path": "Main.Scheduler.Enable", "value": True},
+        {"path": "Main.StopCondition.StageIncrease", "value": True},
+    ])
+    saved = read(bundle.config_path)
+    assert saved["NewTask"]["Scheduler"]["Enable"]
+    assert saved["NewTask"]["NewGroup"]["Limit"] == 999999
+    assert saved["Main"]["StopCondition"] == {"RunCount": 0, "StageIncrease": True}
+    control.validate_daily(bundle, saved)
 
 
 def test_device_binding_and_session_consistency(instance):
@@ -497,7 +508,7 @@ from pathlib import Path
 def arg(name):
     return sys.argv[sys.argv.index(name)+1]
 assert '--restart-before-loop' in sys.argv and '--continuous' in sys.argv
-assert arg('--budget') == 'ALAS_SEMANTIC_MISSION_CLAIM_BUDGET=1'
+assert '--budget' not in sys.argv and '--native-task-settings' in sys.argv
 assert arg('--stop-at')
 root = Path(arg('--runtime-config')).parent
 receipt = Path(arg('--output'))
@@ -508,7 +519,7 @@ def report(done):
                    terminal=done, project={'cleanup_completed':done}, tasks=[])
     receipt.write_text(json.dumps(payload))
 report(False)
-(root/'operator-current.json').write_text(json.dumps(dict(record, pid=os.getpid(), output=str(receipt))))
+(root/'operator-current.json').write_text(json.dumps(dict(record, pid=os.getpid(), output=str(receipt), config_sync="alas-config-lock/v1")))
 until = time.monotonic()+12
 while not stop.is_file() and time.monotonic()<until:
     time.sleep(.05)
@@ -533,6 +544,16 @@ def test_start_uses_real_plan_and_only_stub_runner(stub_service):
             time.sleep(0.05)
         view = service.snapshot()
         assert view.can_stop and view.report.state == "running"
+        assert view.can_edit and not view.can_start
+        # An older process without write coordination stays observable/stoppable.
+        marker = view.bundle.session_path
+        current = read(marker)
+        write(marker, {**current, "config_sync": None})
+        old = service.snapshot()
+        assert not old.can_edit and old.can_stop
+        with pytest.raises(ConsoleError):
+            service.save(view, SWITCH)
+        write(marker, current)
         with pytest.raises(ConsoleError):
             service.start(original)
         # A separate frontend can reconnect. No retained Popen or shared in-memory controller needed.
@@ -565,7 +586,7 @@ def test_reconnect_with_two_independent_terminal_apps(stub_service):
             await pilot.press("s", "y")
             await wait_for(first, pilot, "running")
             session = first.view.session
-            assert first.view.can_stop and not first.view.can_edit
+            assert first.view.can_stop and first.view.can_edit
             await pilot.press("q")
         assert session.matches_process(first.view.bundle)
         assert not session.stop_file.exists()
@@ -592,3 +613,125 @@ def test_reconnect_with_two_independent_terminal_apps(stub_service):
 
             with suppress(psutil.NoSuchProcess):
                 psutil.Process(read(record)["pid"]).wait(timeout=15)
+
+
+def test_standalone_demo_without_core():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            """
+import sys
+sys.stdout.reconfigure(encoding="utf-8")
+sys.path.insert(0, "python")
+sys.modules["autoscript_core"] = sys.modules["autoscript_host"] = None
+from alas_headless.tui.__main__ import main
+from alas_headless.webui.__main__ import main as web
+raise SystemExit(main(["--demo", "--snapshot"]))
+""",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+        timeout=15,
+    )
+    (view,) = json.loads(result.stdout)
+    assert view["tasks"] and not view["hosted"]
+
+
+@windows
+def test_active_server_options_defaults_and_upstream_morale_callback(instance, monkeypatch):
+    from alas_headless.console import settings
+    bundle, data = Bundle.load(instance.directory)
+    args_path = bundle.root / "module/config/argument/args.json"
+    args = read(args_path)
+    args["Main"]["Campaign"] = {"Name": {"type": "input", "value": "12-4"}}
+    args["Main"]["Emotion"] = {
+        "Fleet1Value": {"type": "input", "value": 0},
+        "Fleet1Record": {"type": "datetime", "display": "disabled"},
+    }
+    args["Main"]["Test"] = {"Stage": {"type": "input", "value": 0},
+                             "Type": {"type": "select", "option_cn": [1, 2], "option": [3]}}
+    data["Main"].update(Campaign={"Name": "9-1"}, Emotion={"Fleet1Value": 0, "Fleet1Record": "old"},
+                        Test={"Stage": "d3", "Type": 1})
+    write(args_path, args)
+    package = "com.bilibili.azurlane"
+    data["Alas"]["Emulator"]["PackageName"] = package
+    write(bundle.runtime_path, {**read(bundle.runtime_path), "package": package})
+    write(bundle.config_path, data)
+    monkeypatch.setattr(settings, "_support", lambda: {})
+    instance.control_enabled = True
+    with pytest.raises(ConsoleError):
+        instance.save(instance.snapshot(), [{"path": "Main.Test.Type", "value": "3"}])
+    instance.save(instance.snapshot(), [
+        {"path": "Main.Campaign.Name", "value": ""},
+        {"path": "Main.Emotion.Fleet1Value", "value": "141"},
+        {"path": "Main.Test.Stage", "value": "c2"},
+        {"path": "Main.Test.Type", "value": "2"},
+    ])
+    panel = read(bundle.config_path)["Main"]
+    assert panel["Campaign"]["Name"] == "12-4"
+    assert panel["Emotion"]["Fleet1Value"] == 141 and panel["Emotion"]["Fleet1Record"] != "old"
+    assert panel["Test"] == {"Stage": "c2", "Type": 2}
+
+
+@pytest.mark.parametrize("reason,stop_file,clean,has_error,expected", [
+    ("stop-file", True, True, False, "stopped"),
+    ("deadline", False, True, False, "stopped"),
+    ("", False, True, False, "failed"),
+    ("stop-file", False, True, False, "failed"),
+    ("stop-file", True, False, False, "failed"),
+    ("stop-file", True, True, True, "failed"),
+])
+def test_clean_stop_while_starting_is_not_a_task_failure(instance, reason, stop_file, clean, has_error, expected):
+    publish(instance)
+    receipt = instance.directory / "operator-one.json"
+    data = read(receipt)
+    data.update(tasks=[], passed=False, cooperative_stop_request={"reason": reason},
+                stopped_before_loop=True, stop_file_requested=stop_file, project={"cleanup_completed": clean})
+    if has_error:
+        data["error"] = {"type":"StartupError"}
+    write(receipt, data)
+    report = instance.snapshot().report
+    assert report.state == expected and report.passed is False and report.total == 0
+
+
+@windows
+def test_stop_token_survives_live_profile_edits_but_never_another_worker(instance, monkeypatch):
+    from alas_headless.config_sync import PROTOCOL
+    from alas_headless.console.hub import Channel
+
+    instance.control_enabled = True
+    monkeypatch.setattr(Session, "matches_process", lambda *args: True)
+    channel = Channel(instance, 0)
+    marker = instance.directory / "operator-current.json"
+
+    def start(stem):
+        _, stop = publish(instance, stem=stem, done=False)
+        write(marker, dict(read(marker), config_sync=PROTOCOL))
+        return stop
+
+    first = start("operator-live-1")
+    begin = channel.state(-1)
+    key = begin["stop_revision"]
+    assert key and key != begin["revision"]
+    config = instance.snapshot().bundle.config_path
+    current = read(config)
+    current["Hard"]["Scheduler"]["Enable"] = False
+    write(config, current)
+    with pytest.raises(ConsoleError):
+        channel.execute(begin["revision"], "stop", [])
+    with pytest.raises(ConsoleError):
+        channel.execute(key, "save", [{"path":"Hard.Scheduler.Enable","value":True}])
+    assert not first.exists()
+    assert channel.state(-1)["stop_revision"] == key
+    channel.execute(key, "stop", [])
+    assert first.exists()
+    second = start("operator-live-2")
+    with pytest.raises(ConsoleError):
+        channel.execute(key, "stop", [])
+    assert not second.exists()
+    channel.execute(channel.state(-1)["stop_revision"], "stop", [])
+    assert second.exists()

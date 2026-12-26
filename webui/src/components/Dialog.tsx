@@ -8,12 +8,14 @@ export function Dialog({
   close,
   footer,
   busy = false,
+  className = '',
 }: {
-  title: string
+  title: ReactNode
   children: ReactNode
   close: () => void
   footer?: ReactNode
   busy?: boolean
+  className?: string
 }) {
   return (
     <DialogUI.Root
@@ -24,7 +26,8 @@ export function Dialog({
     >
       <DialogUI.Portal>
         <DialogUI.Overlay className="overlay" />
-        <DialogUI.Content aria-describedby={undefined} className="dialog">
+        <DialogUI.Content data-slot="dialog-content" aria-describedby={undefined}
+          className={['dialog', className].join(' ')}>
           <div className="dialog-heading">
             <DialogUI.Title>{title}</DialogUI.Title>
             <DialogUI.Close disabled={busy} className="icon-button" aria-label="关闭">

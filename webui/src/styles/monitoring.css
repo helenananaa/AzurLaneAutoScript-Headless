@@ -1,0 +1,77 @@
+/* Local game-state and run statistics tabs in the AP monitor. */
+:root[data-alas-font="yahei"] {--theme-font-sans: "Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+:root[data-alas-font="system"] {--theme-font-sans: system-ui,sans-serif}
+:root[data-alas-font="serif"] {--theme-font-sans: "Noto Serif CJK SC",SimSun,serif}
+:root[data-alas-font]:not([data-alas-font="default"]) body {font-family:var(--theme-font-sans)}
+:root[data-density="compact"] .app-shell .rail-task-item {padding-block:5px}
+:root[data-density="compact"] .app-shell .task-line:not(.task-head) {min-height: 42px; padding-block:5px}
+:root[data-density="compact"] .app-shell .field-row {padding-block:7px}
+:root[data-density="compact"] .app-shell .resource-card-body {padding-block:4px}
+:root[data-density="compact"] .app-shell .log-entry-line {line-height:1.44; padding-block:1px}
+.display-settings .setup-options {gap:16px}
+.display-settings .setup-options label {font-size:14px}
+.display-settings h3 {border-top:1px solid var(--border); margin:0; padding-top:15px; font-size:14px}
+.queue-group-label {display:block; font-size:12px; color:var(--muted); padding:8px 2px}
+.rail-task-list .rail-queue-section {min-height:unset; flex:none; overflow:visible}
+.headless-resources {--resource-card-min:148px; gap:10px; flex-shrink:0}
+.headless-resources .resource-foot {font-size:11px}
+.headless-resources .resource-3 .resource-image-wrap {color:#db7289;background:#df607c20}
+.headless-resources .resource-4 .resource-image-wrap {color:#8970da;background:#7968ee20}
+.monitor-panel {container-type:inline-size}
+.game-facts {display:grid; gap:16px; padding:22px; color:var(--text); font-size:13px}
+.game-facts header,.game-facts h3,.feed-badge,.progress-list > div {display:flex;align-items:center;gap:8px}
+.game-facts header {justify-content:space-between}
+.game-facts h3,.game-facts h4,.game-facts p {margin:0}
+.game-facts h3 {font-size:16px; font-weight:600}
+.game-facts h4 {font-size:14px; font-weight:550}
+.game-facts .muted {font-size:12px; line-height:1.7}
+.feed-badge {font-size:12px; background:var(--surface-muted); color:var(--muted); padding:5px 10px; border-radius:18px}
+.feed-badge.active {background:#15957819;color:#169b7d}
+.game-facts dl {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 24px; margin:0}
+.game-facts dl div {display:flex; gap:10px; justify-content:space-between; min-width:0; border-bottom:1px solid var(--border); padding:10px 0}
+.game-facts dt {color:var(--muted); white-space:nowrap}
+.game-facts dd {margin:0; font-weight:550; overflow-wrap:anywhere; text-align:right}
+.balance-list,.progress-list {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.progress-list {grid-template-columns:repeat(2,minmax(0,1fr))}
+.balance-list > div, .progress-list > div {padding:13px; background:var(--surface-muted); border-radius:10px}
+.balance-list span,.balance-list small,.progress-list small {font-size:12px;display:block;color:var(--muted)}
+.balance-list strong {display:block;font-size:16px;font-weight:600; margin:6px 0}
+.progress-list > div > div:last-child {margin-left:auto;text-align:right}
+.progress-list small {margin-top:6px;font-size:11px}
+.game-facts strong,.stats-list span {font-variant-numeric:tabular-nums}
+.stats-list > div {display:grid;grid-template-columns:minmax(0,1fr) 70px 70px 87px; align-items:center;gap:8px;padding:11px 0;border-bottom:1px solid var(--border)}
+.stats-list button,.stats-list span:not(:first-child) {text-align:right}
+.stats-list button {border:none; padding:0; background:none; color:var(--muted); font-size:inherit; cursor:pointer}
+.stats-list button[aria-pressed='true'] {color:var(--text);font-weight:600}
+.stats-list i {display:block;height:3px;margin-top:5px;border-radius:3px;background:var(--accent);opacity:.6}
+@container (max-width:680px) {
+  .monitor-tabs .synced {display:none}
+  .monitor-tabs {padding:9px 10px}
+  .monitor-tabs .monitor-segmented {width:100%;justify-content:space-between;overflow:auto}
+  .monitor-tabs .monitor-segmented button {padding-inline:7px}
+  .progress-list {grid-template-columns:1fr}
+  .game-facts {padding:15px}
+  .game-facts dl {gap:0 16px}
+}
+@container (max-width:465px) {
+  .monitor-tabs .monitor-segmented button svg {display:none}
+  .monitor-tabs .monitor-segmented button {padding-inline:6px;font-size:12px}
+  .game-facts dl {grid-template-columns:1fr}
+  .balance-list {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .stats-list > div {grid-template-columns:minmax(0,1fr) 44px 44px 62px; font-size:11px; gap:4px}
+}
+@media (max-width:520px) {
+  .headless-resources .resource-value {height:26px; line-height:26px; font-size:18px}
+  .headless-resources .resource-foot {padding-top:3px; margin-top:2px}
+  .headless-resources {gap:6px}
+}
+
+.observation-empty {display:grid; gap:14px; padding:clamp(30px,14vh,150px) 10px 30px; justify-items:center; text-align:center}
+.observation-empty svg {color:var(--accent); background:var(--surface-muted); box-sizing:content-box; padding:16px; border-radius:20px}
+.observation-empty strong {font-size:16px; font-weight:550}
+.observation-empty p {max-width:28em; line-height:1.8; color:var(--muted)}
+.observation-empty span {border-radius:20px; background:var(--surface-muted); padding:5px 12px; font-size:12px; color:var(--muted)}
+
+.progress-list .has-reading {background:var(--accent-soft)}
+.progress-list .has-reading svg,.progress-list .has-reading div:last-child strong {color:var(--accent)}
+.progress-list .has-reading div:last-child strong {font-size:16px;letter-spacing:.02em}

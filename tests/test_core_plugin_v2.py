@@ -7,6 +7,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+
+from tests.alas_test_source import pinned_alas_root
 from types import SimpleNamespace
 
 import pytest
@@ -16,16 +18,17 @@ from autoscript_core.agent.model import Policy, Profile
 
 pytest.importorskip("autoscript_host.sdk_v2", reason="optional AutoScript Host SDK v2")
 from alas_headless.console import control, service
-from alas_headless.console.agent import QueuedInstance
 from alas_headless.console.files import Bundle
 from alas_headless.console.service import ManagedInstance
-from alas_headless.console.settings import EDITABLE
+from alas_headless.core_instance import CoreInstance
 from alas_headless.core_plugin_v2 import plugin
 from autoscript_host.plugins import Registry
 from autoscript_host.sdk_v2 import validate_changes, validate_group, workspace_payload
 from autoscript_host.service import Host, Observer
 
 from tests.test_agent_alas import complete
+from tests.test_agent_alas import fake_driver as fake_driver  # noqa: PLC0414
+from tests.test_operator_console import stub_service as stub_service  # noqa: PLC0414
 from tests.test_operator_console import SERIAL, SWITCH, publish, read, windows, write
 from tests.test_operator_console import instance as instance  # noqa: PLC0414
 
@@ -49,7 +52,7 @@ def observer(tmp_path, *views):
 
 
 def test_pinned_native_catalog(tmp_path, instance):
-    upstream = Path(os.getenv("ALAS_V2_UPSTREAM", "../AzurLaneAutoScript-upstream-readonly"))
+    upstream = Path(os.getenv("ALAS_V2_UPSTREAM", pinned_alas_root()))
     if not upstream.is_dir():
         pytest.skip("set ALAS_V2_UPSTREAM to the offline upstream Git checkout")
     commit = read(Path("integration/alas/upstream-lock.json"))["commit"]
@@ -65,7 +68,12 @@ def test_pinned_native_catalog(tmp_path, instance):
 
     bundle, _ = Bundle.load(instance.directory)
     data = load("config/template.json")
-    data["Alas"]["Emulator"].update(Serial=SERIAL, PackageName="test.package")
+    # Event menus in the new template use distinct CN and TW defaults. Exercise
+    # the same explicit client selection as a Linux deployment.
+    runtime = read(bundle.runtime_path)
+    runtime.update(package="com.bilibili.azurlane")
+    write(bundle.runtime_path, runtime)
+    data["Alas"]["Emulator"].update(Serial=SERIAL, PackageName=runtime["package"])
     write(bundle.config_path, data)
     for relative in ("argument/args.json", "argument/menu.json", "i18n/zh-CN.json"):
         path = "module/config/" + relative
@@ -76,19 +84,32 @@ def test_pinned_native_catalog(tmp_path, instance):
     panels = {p["name"]: p for p in doc["panels"]}
     expected = {name for name, task in data.items() if "Scheduler" in task}
     assert {t["name"] for t in tasks} == expected <= panels.keys()
-    assert len(panels) == len(doc["panels"]) == 60
+    # The current baseline adds Island and EventShop panels to the retained desktop catalog.
+    n_panels, n_tasks, n_fields = (69, 58, 895) if "IslandGeneral" in data else (59, 50, 838)
+    assert len(panels) == len(doc["panels"]) == n_panels
     items = fields(doc)
     assert len(items) == sum(len(g["items"]) for p in panels.values() for g in p["groups"])
     assert all(p["category"] and p["groups"] and p["title"] for p in panels.values())
     assert any(i["help"] for i in items.values())
     editable = {path for path, item in items.items() if item["editable"]}
-    assert len(tasks) == 50 and len(items) == 861
-    assert editable == EDITABLE
-    validate_changes(
-        {**doc, "writable": True},
-        doc["revision"],
-        [{"path": key, "value": items[key]["value"]} for key in editable],
+    assert len(tasks) == n_tasks and len(items) == n_fields
+    assert "Benchmark" not in panels
+    assert not any(key.startswith(("Alas.Emulator.", "Alas.EmulatorInfo.", "Alas.DropRecord.")) for key in items)
+    assert "Alas.Error.ScreenshotLength" not in items
+    assert "Alas.Error.OnePushConfig" not in items
+    assert items["Alas.Optimization.ScreenshotInterval"]["title"] == "游戏状态刷新间隔"
+    assert "Alas.Error.SaveError" in editable
+    assert {key.split(".")[0] for key in editable if key.endswith(".Scheduler.Enable")} == (
+        expected - {"Commission", "Research", "Reward", "Restart"}
     )
+    assert {"Main.StopCondition.StageIncrease", "Main.StopCondition.RunCount", "Main.Campaign.Use2xBook",
+            "ShopFrequent.GeneralShop.UseGems", "Hard.Scheduler.NextRun", "Awaken.Scheduler.Enable"} <= editable
+    keys = sorted(editable)
+    for i in range(0, len(keys), 32):
+        validate_changes(
+            {**doc, "writable": True}, doc["revision"],
+            [{"path": key, "value": items[key]["value"]} for key in keys[i:i+32]],
+        )
     assert SERIAL not in json.dumps(doc)
 
 
@@ -104,15 +125,15 @@ def test_v1_default_and_v2_explicit_demo(tmp_path):
             node.tick()
             node.tick()
             group, console = host.groups["alas"], host.consoles["C"]
-            assert isinstance(group.native_hub.at(0).instance, QueuedInstance)
+            assert isinstance(group.native_hub.at(0).instance, CoreInstance)
             assert node.used == 1 and console.current() == "Hard"
             before = node.status()
             doc = console.settings()
-            assert not doc["writable"] and len(doc["panels"]) == 8
+            assert doc["writable"] and len(doc["panels"]) == 8
             if api == 1:
                 assert group.native_server is not None and adapter.terminal
                 assert not hasattr(console, "control")
-                assert not fields(doc)["Hard.Scheduler.Enable"]["editable"]
+                assert fields(doc)["Hard.Scheduler.Enable"]["editable"]
                 with pytest.raises(AgentError):
                     host.instance("C", "workspace")
             else:
@@ -130,8 +151,8 @@ def test_v1_default_and_v2_explicit_demo(tmp_path):
                 state["tasks"][0].clear()
                 state["logs"][0].clear()
                 assert console.read()["tasks"][0] and console.read()["logs"][0]
-                with pytest.raises(AgentError):
-                    console.save(doc["revision"], SWITCH)
+            assert console.save(doc["revision"], SWITCH)
+            assert not fields(console.settings())["Hard.Scheduler.Enable"]["value"]
             assert node.status() == before
 
 
@@ -200,16 +221,10 @@ def test_observe_verified_receipt_redaction_and_task_fallback(tmp_path, instance
     timeline = by_id(pages["records"]["components"])["calls"]
     assert timeline["kind"] == "timeline" and timeline["events"][0]["at"] == 1770000000
     budgets = by_id(pages["budgets"]["components"])
-    assert {row["id"]: row["value"] for row in budgets["opsi"]["items"]} == {
-        "daily_purchases": 1,
-        "min_farming_ap": 0,
-        "abyssal_cycles": 1,
-        "abyssal_loggers": 0,
-        "stronghold_cycles": 1,
-        "month_boss_cycles": 1,
-        "obscure_cycles": 0,
-    }
-    assert budgets["grants"]["rows"][-1]["amount"] == 0
+    assert set(budgets) == {"plan"}
+    assert "sorties" not in by_id(packet["resources"])
+    assert "cutoff" not in by_id(packet["resources"])
+    assert "截止" not in json.dumps(pages["budgets"], ensure_ascii=False)
     text = json.dumps([state, doc, packet, host.public()], ensure_ascii=False)
     for private in (
         SERIAL,
@@ -306,7 +321,7 @@ def test_managed_paused_atomic_save_and_permissions(managed):
     rev = doc["revision"]
     assert doc["writable"] and doc["panels"][0]["category"] == "出击"
     assert fields(doc)["Hard.Scheduler.Enable"]["editable"]
-    assert not fields(doc)["Hard.Scheduler.NextRun"]["editable"]
+    assert fields(doc)["Hard.Scheduler.NextRun"]["editable"]
     assert not fields(doc)["Commission.Scheduler.Enable"]["editable"]
     path = node.drivers["CN"].bundle.config_path
     before = path.read_bytes()
@@ -353,15 +368,12 @@ def test_external_edit_and_native_validation_cannot_commit_partial_batch(managed
         console.save(old, SWITCH)
     current = console.settings()
     assert current["writable"] and current["revision"] != old
-    assert not actions(console)["resume"]["enabled"]
-    with pytest.raises(AgentError, match="必选任务"):
-        console.save(
-            current["revision"],
-            [
-                {"path": "Exercise.Exercise.ExerciseStrategy", "value": "sat0"},
-                {"path": "Hard.Scheduler.Enable", "value": True},
-            ],
-        )
+    assert actions(console)["resume"]["enabled"]
+    with pytest.raises(AgentError):
+        console.save(current["revision"], [
+            {"path": "Exercise.Exercise.ExerciseStrategy", "value": "sat0"},
+            {"path": "Hard.Scheduler.NextRun", "value": "not-a-date"},
+        ])
     assert path.read_bytes() == original and node.used == 0
 
 
@@ -508,3 +520,45 @@ def test_host_managed_queue_confirmation(managed):
             assert client.post("/api/control", json=request).status_code == 409
             assert node.records["CN"].phase == phase
             assert node.records["EN"].phase == "paused" and node.used == 0
+
+
+def test_core_observes_multiple_bundles_without_write_permission(instance, tmp_path):
+    args = SimpleNamespace(repo=None, bundle=[f"good={instance.directory}", f"bad={tmp_path / 'missing'}"])
+    good, bad = plugin.observe(args, None)
+    assert good.snapshot().tasks and not good.control_enabled
+    assert bad.snapshot().report.state == "error" and not bad.control_enabled
+    args.bundle.append(f"other={instance.directory}")
+    with pytest.raises(AgentError):
+        plugin.observe(args, None)
+
+
+@windows
+def test_existing_node_config_preflights_only_in_core(fake_driver, tmp_path, monkeypatch):
+    config = pytest.importorskip("autoscript_host.node_config")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "state"))
+    monkeypatch.setattr(control, "spawn", lambda *args: pytest.fail("preflight executed a game"))
+    path = write(
+        tmp_path / "node.json",
+        {
+            "schema": "alas-headless.node/v1",
+            "node": "desktop",
+            "policy": {"slots": 1},
+            "profiles": [
+                {
+                    "id": "one",
+                    "game": "alas",
+                    "account": "private-key",
+                    "mode": "queued",
+                    "enabled": True,
+                    "options": {"bundle": str(fake_driver.bundle.directory)},
+                }
+            ],
+        },
+    )
+    args = SimpleNamespace(node=path, repo=fake_driver.instance.repo, manage_mumu=[], resume=[])
+    before = {f: f.stat().st_mtime_ns for f in tmp_path.rglob("*") if f.is_file()}
+    node, _ = config.configured(args, {"alas": plugin})
+    result = config.preflight(node)
+    assert result["profiles"][0]["ready"] and not result["executes_game"]
+    assert all(s not in json.dumps(result) for s in ("private-key", "sensitive", SERIAL, "userdata"))
+    assert before == {f: f.stat().st_mtime_ns for f in tmp_path.rglob("*") if f.is_file()}

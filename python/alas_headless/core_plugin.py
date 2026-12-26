@@ -1,16 +1,17 @@
 """AutoScript host adapter. The native scheduler owns every ALAS task."""
 
+from pathlib import Path
+
 from autoscript_core import AgentError
 from autoscript_core.agent.demo import ExampleGame
-from autoscript_core.agent.model import Profile
+from autoscript_core.agent.model import Profile, require
 from autoscript_host.sdk import Console, GamePlugin, Group
 
-from .agent.config import alas_factory
-from .console.agent import AgentEndpoint
-from .console.cli import instances_from_args
+from .console.cli import bundle_instance
 from .console.files import ConsoleError
 from .console.hub import ConsoleHub
 from .console.service import ROOT
+from .core_instance import CoreInstance
 
 
 def demo(clock):
@@ -27,14 +28,19 @@ def observe(args, stack):
         return args.ships
     if not args.bundle:
         return []
-    args.repo = args.repo or ROOT
-
-    class Reject:
-        @staticmethod
-        def error(message):
-            raise AgentError(message)
-
-    return instances_from_args(Reject, args)
+    require(len(args.bundle) <= 9, "最多 9 个本地运行包")
+    views = []
+    for index, item in enumerate(args.bundle, 1):
+        try:
+            view = bundle_instance(item, repo=args.repo or ROOT, index=index)
+        except ConsoleError as exc:
+            raise AgentError(str(exc)) from None
+        require(
+            all(v.label != view.label and v.directory != view.directory for v in views),
+            "请为每个实例指定不同的名称和目录",
+        )
+        views.append(view)
+    return views
 
 
 def read_settings(channel, *, describe_fields=False):
@@ -54,10 +60,17 @@ def read_settings(channel, *, describe_fields=False):
     categories = {task: cat["title"] for cat in view["catalog"]["menu"].values() for task in cat["tasks"]}
     for panel in doc["panels"]:
         panel["category"] = categories.get(panel["name"], "其他设置")
+        for group in panel["groups"]:
+            for item in group["items"]:
+                item.pop("stored", None)
+                item.pop("defaultValue", None)
+                if item["editable"] and item["type"] not in ("select", "checkbox"):
+                    # The host SDK represents ALAS input, datetime and textarea as text.
+                    item.update(type="text", maxLength=16384)
     doc["note"] = (
         "只显示原生允许的可编辑字段，保存时复核运行包。"
         if doc["writable"]
-        else "只读。托管实例须暂停后才能修改。"
+        else "当前运行状态或连接模式不允许修改。"
     )
     return doc, view
 
@@ -71,7 +84,6 @@ def console(channel, demo):
             "metrics": [
                 ["原生调用", report["total"]],
                 ["未成功", report["failed"]],
-                ["日用截止", view["stop_local"] or "—"],
                 ["出击关卡", view["stage"] or "—"],
             ],
             "tasks": view["tasks"],
@@ -97,7 +109,7 @@ def console(channel, demo):
 def create_hub(node, keys, views, demo):
     if node is None:
         return ConsoleHub(views)
-    return ConsoleHub.from_agents([AgentEndpoint(node, demo=demo, names=keys)], demo=demo)
+    return ConsoleHub([CoreInstance(node, key, demo=demo) for key in keys], demo=demo)
 
 
 def bind(node, keys, views, demo, settings):
@@ -118,6 +130,25 @@ def terminal(port, row, control):
     app = HeadlessTUI(views, demo=demo_mode)
     app.index = i
     return app
+
+
+def alas_factory(profile, options, repo):
+    try:
+        from .core_driver import AlasDriver
+    except ModuleNotFoundError as exc:
+        if exc.name != "psutil":
+            raise
+        raise AgentError(
+            "ALAS 驱动需要 psutil，请安装 requirements-tui.txt 或 requirements-webui.txt"
+        ) from None
+
+    require(
+        set(options) == {"bundle"}
+        and isinstance(options["bundle"], str)
+        and Path(options["bundle"]).is_absolute(),
+        "ALAS 需要本机运行包绝对路径",
+    )
+    return AlasDriver(profile.id, Path(options["bundle"]), repo=repo)
 
 
 def factory(args):

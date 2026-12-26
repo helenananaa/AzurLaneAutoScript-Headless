@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Optional
 
+import alas_headless.angle_routes as angle_routes
 from ..oracle.errors import SemanticGateClosed
 from ..oracle.transport import AdbObserverBridge
 from ..semantic_oracle import OracleFingerprint, SemanticOracle
@@ -23,6 +24,8 @@ ROOT = "UICamera/Canvas/UIMain/LoginUI2(Clone)"
 SERVER_PATH = ROOT + "/adapt/current_server/server_name"
 GUILD_CLOSE = "OverlayCamera/Overlay/UIMain/GuildMsgBoxUI(Clone)/frame/close"
 BULLETIN_CLOSE = "OverlayCamera/Overlay/UIMain/NewBulletinBoardUI(Clone)/bg/close_btn"
+ACTIVITY_ROOT = "UICamera/Canvas/UIMain/ActivityMainUI(Clone)/"
+ACTIVITY_BACK = ACTIVITY_ROOT + "adapt/blur_panel/adapt/top/btnBack"
 LOGIN_DISMISSALS = (
     ("overlay/bulletin/close", "bulletin_close", BULLETIN_CLOSE),
     ("login/return-info/back", "manuals_back", "OverlayCamera/Overlay/UIMain/ManualsUI(Clone)/top/left/back"),
@@ -78,7 +81,8 @@ def login_surface(state, ui, expected_server):
     if servers:
         require(len(servers) == 1 and not servers[0].truncated
                 and servers[0].active_in_hierarchy and servers[0].active_and_enabled
-                and servers[0].text.strip() == expected_server, "server mismatch or unreadable")
+                and servers[0].text.strip() and (servers[0].text.strip() == expected_server or expected_server == ""),
+                "server mismatch or unreadable")
         require(len(buttons) == 5 and names == {"LoginUI2(Clone)", "repair_button",
                 "opBtn", "current_server", "background"}, "unreviewed server controls")
         return "server"
@@ -98,6 +102,7 @@ class EnRestart:
     events: list = field(default_factory=list)
     bridge: Optional["EnBridge"] = None
     daily_tasks: frozenset = frozenset()
+    native_schedule: bool = False
     verified_pid: Optional[int] = None
     active_command: Optional[str] = None
     verify_dock: bool = False
@@ -106,26 +111,49 @@ class EnRestart:
     pending_file_pin: Optional[tuple[str, int]] = None
 
     @classmethod
-    def from_config(cls, profile, runtime, source, revision, budgets=None):
+    def from_config(cls, profile, runtime, source, revision, budgets=None, *, native_schedule=False):
         from .en_daily import daily_scope
-        daily = daily_scope(profile, source, budgets or {})
+        daily = frozenset() if native_schedule else daily_scope(profile, source, budgets or {})
         emulator = source["Alas"]["Emulator"]
+        expected_server = "Washington"
+        if native_schedule and "server_id" in profile:
+            from pathlib import Path
+            from ..instances.sources import server_choices, server_label
+            root = Path(runtime.local_profile["alas_root"])
+            choices = {row["id"]: server_label(row["label"]) for row in server_choices(root, "en")}
+            server = emulator.get("ServerName")
+            if server not in choices or profile["server_id"] != server:
+                raise ValueError("EN server and ALAS configuration differ")
+            expected_server = "" if server == "disabled" else choices[server]
         enabled = [name for name, panel in source.items()
                    if isinstance(panel, dict) and panel.get("Scheduler", {}).get("Enable")]
+        if "mumu" in profile:
+            from ..instances import library, mumu_angle
+            machine = getattr(runtime, "local_profile", {}).get("machine", {})
+            target = profile["mumu"]
+            expected_hashes = dict(library.EN_HASHES, guest_egl=mumu_angle.GUEST_SHA,
+                                   bridge=mumu_angle.BRIDGE_SHA, platform_egl=mumu_angle.PLATFORM_SHA)
+            matches = (native_schedule and machine.get("kind") == "mumu" and bool(machine.get("created"))
+                       and target == {"created": machine["created"], "index": machine.get("index")}
+                       and profile["hashes"] == expected_hashes)
+        else:
+            matches = (getattr(runtime.config, "project_instance", None) == profile["instance"]
+                       and runtime.config.container_id == getattr(runtime, "container_prefix", "alas-redroid-wsl-") + profile["instance"]
+                       and runtime.config.image_manifest_digest == profile["image"])
         if (runtime.package != PACKAGE or runtime.component != COMPONENT
-                or runtime.serial != profile["serial"] or runtime.config.project_instance != profile["instance"]
-                or runtime.config.container_id != "alas-redroid-wsl-" + profile["instance"]
-                or runtime.config.image_manifest_digest != profile["image"]
+                or runtime.serial != profile["serial"] or not matches
                 or emulator["PackageName"] != PACKAGE or emulator["Serial"] != runtime.serial
-                or emulator.get("AdbRestart") is not False or set(enabled) != daily | {"Restart"}
-                or source["Alas"]["Optimization"]["WhenTaskQueueEmpty"] != "stay_there"
+                or emulator.get("AdbRestart") is not False
+                or (not native_schedule and set(enabled) != daily | {"Restart"})
+                or (not native_schedule and source["Alas"]["Optimization"]["WhenTaskQueueEmpty"] != "stay_there")
                 or source["Restart"]["Scheduler"]["Command"] != "Restart"
-                or profile["server"] != "Washington" or revision != profile["driver_revision"]
+                or profile["server"] != expected_server or revision != profile["driver_revision"]
                 or any(not re.fullmatch("[a-f0-9]{64}", profile["hashes"][k])
                        for k in ("apk", "il2cpp", "angle", "guest_egl", "bridge"))):
             raise ValueError("EN Restart configuration, device, server or task scope mismatch")
         return cls(runtime.serial, profile["server"], revision, profile["hashes"], daily_tasks=daily,
-                   capacity_recovery=profile.get("capacity_recovery") == "full_only")
+                   native_schedule=native_schedule,
+                   capacity_recovery=not native_schedule and profile.get("capacity_recovery") == "full_only")
 
     @contextmanager
     def bind(self):
@@ -157,6 +185,9 @@ class EnRestart:
             require(self.verify_storage and name == "StorageProbe", "storage probe not requested")
         elif command == "storage_capacity":
             require(self.capacity_recovery and name == "StorageCapacity", "storage recovery not requested")
+        elif self.native_schedule:
+            require(panel and panel.get("Scheduler", {}).get("Command") == name,
+                    "native scheduler command changed")
         else:
             from .en_opsi import COMMANDS
             require(name in self.daily_tasks and command == COMMANDS.get(name, name.lower()), "daily scope mismatch")
@@ -168,7 +199,7 @@ class EnRestart:
                 from .en_daily import commission_names
                 with commission_names(Commission):
                     yield
-            elif command == "opsi_voucher":
+            elif command == "opsi_voucher" and not self.native_schedule:
                 from module.os.operation_siren import OperationSiren
                 from .en_opsi import voucher_without_loggers
                 with voucher_without_loggers(OperationSiren):
@@ -219,12 +250,10 @@ class EnBridge(AdbObserverBridge):
         self.profile.verified_pid = None
         require(component == COMPONENT and kwargs.get("required_primary_abi") == "arm64-v8a",
                 "incorrect launch target")
-        for key, want in (("angle_debug_package", "org.chromium.angle"),
-                          ("angle_gl_driver_selection_pkgs", PACKAGE),
-                          ("angle_gl_driver_selection_values", "angle"),
-                          ("show_angle_in_use_dialog_box", "0")):
-            require(self._run(("shell", "settings", "get", "global", key)) == want,
-                    "ANGLE routing changed")
+        expected = {angle_routes.DRIVER: "org.chromium.angle", angle_routes.PACKAGES: PACKAGE,
+                    angle_routes.VALUES: "angle", angle_routes.DIALOG: "0"}
+        actual = {key: self._run(("shell", "settings", "get", "global", key)) for key in expected}
+        require(angle_routes.matches(actual, expected), "ANGLE routing changed")
         app = self.package_fingerprint()
         hashes = self.profile.hashes
         require(app.primary_abi == "arm64-v8a" and app.base_apk_sha256 == hashes["apk"]
@@ -236,6 +265,10 @@ class EnBridge(AdbObserverBridge):
                           ("/system/lib64/libnb.so", "bridge")):
             require(self._run(("shell", "sha256sum", path)).split()[0] == hashes[key],
                     key + " changed")
+        if "platform_egl" in hashes:
+            from ..instances.mumu_angle import PLATFORM
+            require(self._run(("shell", "sha256sum", PLATFORM)).split()[0] == hashes["platform_egl"],
+                    "MuMu platform EGL changed")
         previous = self.pid
         if previous is not None:
             require(self.package_pid() == previous and self.foreground_component() == COMPONENT,
@@ -250,7 +283,8 @@ class EnBridge(AdbObserverBridge):
             from .en_opsi import COMMANDS
             from .task_lifecycle import current_semantic_task
             command = self.profile.active_command
-            require(command in COMMANDS.values() and current_semantic_task() == command
+            require((command in COMMANDS.values() or (self.profile.native_schedule and command and command.startswith("opsi_")))
+                    and current_semantic_task() == command
                     and self.pid and self.profile.verified_pid == self.pid
                     and line.startswith(("GET /v1/globe-projection ", "GET /v1/globe-port-input ",
                                          "GET /v1/globe-map-drag ", "GET /v1/os-map-drag ")),
@@ -309,6 +343,12 @@ class EnBridge(AdbObserverBridge):
         oracle, state, ui = self.frame()
         dismissals = [(key, event, expected) for key, event, expected in LOGIN_DISMISSALS
                       if oracle._matches(state, key) and oracle.enabled(key)]
+        # ALAS GOTO_MAIN after the sign-in award. The underlying event page
+        # can already exist while the award is still covering its controls.
+        if (not dismissals and state.buttons
+                and all(button.path.startswith(ACTIVITY_ROOT) for button in state.buttons)
+                and oracle.enabled("event-list/page/back")):
+            dismissals.append(("event-list/page/back", "activity_back", ACTIVITY_BACK))
         if dismissals:
             require(len(dismissals) == 1, "ambiguous login modal")
             require(any(e["pid"] == self.pid and e["surface"] == "server"
@@ -319,8 +359,14 @@ class EnBridge(AdbObserverBridge):
         else:
             tag, path = "login/enter", ROOT
             surface = login_surface(state, ui, self.profile.server)
+            if surface == "server" and not self.profile.server:
+                # “Use the current server” pins the unique displayed choice for this session.
+                self.profile.server = next(t.text.strip() for t in ui.texts if t.path == SERVER_PATH)
         target = oracle._unique(state, tag)
-        require(target.actionable and (path is None or target.path == path) and not oracle._blocking_rules(state, tag)
+        # Use the same event-page actionability check as the shared ALAS
+        # oracle, including bounds, hit-test rejection and blockers.
+        actionable = oracle.enabled(tag) if surface == "activity_back" else target.actionable
+        require(actionable and (path is None or target.path == path) and not oracle._blocking_rules(state, tag)
                 and (x, y) == (round(target.point.x), round(target.point.y)), "target changed")
         require(not any(e["pid"] == self.pid and e["surface"] == surface
                         for e in self.profile.events), "duplicate login input")
@@ -400,6 +446,6 @@ class EnBridge(AdbObserverBridge):
     def swipe(self, *args, **kwargs):
         self._native_input()
         from .en_opsi import COMMANDS
-        require(self.profile.active_command in ("daily", "commission", "guild", "tactical")
+        require(self.profile.native_schedule or self.profile.active_command in ("daily", "commission", "guild", "tactical")
                 or self.profile.active_command in COMMANDS.values(), "swipe outside supported task")
         return super().swipe(*args, **kwargs)

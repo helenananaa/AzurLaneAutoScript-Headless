@@ -12,7 +12,6 @@ import importlib.util
 import os
 import re
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 
@@ -104,7 +103,9 @@ class Bridge:
 
         def idle(future):
             # ALAS also calls wait_until(now) to retry unavailable tasks. It isn't a sleep hint.
-            if active or not isinstance(future, datetime) or future.timestamp() <= time.time():
+            # Compare at ALAS' datetime precision. On Windows the float conversion
+            # can put datetime.now().timestamp() a ULP *after* a later time.time().
+            if active or not isinstance(future, datetime) or future <= datetime.now(future.tzinfo):
                 checkpoint()
                 return wait(future)
             self.wake, self.revision = future.timestamp(), digest(self.config)

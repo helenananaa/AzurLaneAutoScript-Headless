@@ -14,17 +14,20 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
+from ..config_sync import endpoint_lock, replace_settings
 from .files import Bundle, ConsoleError, check, local_path, read_json
 from .receipts import Session
-from .settings import DAILY_SWITCHES, NATIVE, Schema
+from .settings import Schema
 
 
 def eligible(bundle: Bundle) -> bool:
-    return (
-        sys.platform == "win32"
-        and bundle.backend == "redroid"
-        and re.fullmatch(r"127\.0\.0\.1:\d+", bundle.serial) is not None
-    )
+    if bundle.backend == "unbound":
+        return bundle.serial == "auto"
+    if sys.platform not in ("win32", "linux") or bundle.backend not in ("redroid", "external-adb"):
+        return False
+    if bundle.backend == "external-adb" and re.fullmatch(r"emulator-\d+", bundle.serial):
+        return True
+    return re.fullmatch(r"127\.0\.0\.1:\d+", bundle.serial) is not None
 
 
 def check_other_runners(bundle: Bundle):
@@ -47,6 +50,12 @@ def check_other_runners(bundle: Bundle):
             key, sep, value = arg.partition("=")
             if not sep and index + 1 < len(args):
                 value = args[index + 1]
+            if key == "--runtime-config" and Path(value).is_absolute() and not value.startswith(("\\\\", "//")):
+                try:
+                    other = read_json(Path(value), "设备")[0].get("serial")
+                except ConsoleError:
+                    other = None
+                check(other != bundle.serial, "同一 ADB 设备正在运行 ALAS 验证或调度进程，请等待其退出。")
             if (
                 (key == "--alas-root" and Path(value) == bundle.root)
                 or (key == "--runtime-config" and Path(value) == bundle.runtime_path)
@@ -56,20 +65,28 @@ def check_other_runners(bundle: Bundle):
 
 
 @contextmanager
-def native_owner(bundle: Bundle, *, queued=False):
+def native_owner(bundle: Bundle, *, host_owned=False):
     """Use the runner's scheduler_owner file and byte range, only during explicit operations."""
-    check(eligible(bundle), "控制操作需要 Windows 本机托管 Redroid")
-    import msvcrt
+    check(eligible(bundle), "控制操作需要本机 Redroid 或兼容的 Android 实例")
+    if bundle.backend == "unbound":
+        from ..config_sync import profile_lock
+        with profile_lock(bundle.config_path):
+            yield
+        return
+    from ..config_sync import lock_scheduler
 
-    from ..agent.state import lease
+    try:
+        from autoscript_core.agent.state import lease
+    except ModuleNotFoundError:
+        raise ConsoleError("请安装 requirements-core.txt 中的共享运行库") from None
 
-    path = bundle.root / (".scheduler-" + bundle.serial.partition(":")[2] + ".owner")
+    path = bundle.root / (".scheduler-" + bundle.serial.replace("emulator-", "").split(":")[-1] + ".owner")
     check(path.resolve() == path, "归属锁路径异常")
-    guard = nullcontext() if queued else lease(bundle.directory / ".agent-owner")
-    with guard, path.open("a+b") as owner:
+    guard = nullcontext() if host_owned else lease(bundle.directory / ".agent-owner")
+    with guard, endpoint_lock(bundle.serial), path.open("a+b") as owner:
         owner.seek(0)
         try:
-            msvcrt.locking(owner.fileno(), msvcrt.LK_NBLCK, 1)
+            lock_scheduler(owner)
         except OSError:
             raise ConsoleError("该设备已被其他调度器占用，未执行操作") from None
         try:
@@ -77,91 +94,31 @@ def native_owner(bundle: Bundle, *, queued=False):
             yield
         finally:
             owner.seek(0)
-            msvcrt.locking(owner.fileno(), msvcrt.LK_UNLCK, 1)
-
-
-def _existing_opsi(bundle: Bundle, data: dict, extra: set[str]):
-    """Allow existing managed OpSi selections without enabling new switches or granting purchases."""
-    schema = Schema.load(bundle.root)
-    configured = schema.menu.get("Opsi", {}).get("tasks", [])
-    for name in sorted(extra):
-        check(
-            name in configured
-            and name.startswith("Opsi")
-            and schema.args.get(name, {}).get("Scheduler", {}).get("Command", {}).get("value") == name
-            and schema.evidence.get((name, "Scheduler.Enable"), ("unknown",))[0] == "supported",
-            f"{name} 未在已适配的大世界调度菜单内，请检查日用配置",
-        )
-        check(
-            name not in {"OpsiMeowfficerFarming", "OpsiHazard1Leveling", "OpsiCrossMonth"},
-            f"{name} 的循环限额待验证，请从原入口核对",
-        )
-    limit = data.get("OpsiGeneral", {}).get("OpsiGeneral", {}).get("BuyActionPointLimit")
-    check(type(limit) is int and limit == 0, "请检查大世界行动力购买上限")
-    for grant in ("SHOP_PURCHASE", "OPSI_COORDINATE_CHECKOUT", "OPSI_ACTION_POINT_USE"):
-        check(f"ALAS_SEMANTIC_{grant}_BUDGET=0" in bundle.budgets, "需要明确关闭购买、坐标兑换和行动力补充")
+            lock_scheduler(owner, release=True)
 
 
 def validate_daily(bundle: Bundle, data: dict):
-    """Restrict interactive launch to the managed daily profile, not validation runs."""
-    if bundle.opsi_limits:
-        limits = json.loads(bundle.opsi_limits)
-        check(
-            isinstance(limits, dict) and limits.get("daily_purchases") == [],
-            "存在独立购买额度或未知授权，请在原日用入口核对；控制台不发起本次运行",
-        )
+    """Validate the transport and command identity. ALAS owns all task settings."""
+    check(bundle.backend != "unbound", "请在 ALAS 设置中选择模拟器，配置可先编辑。")
     runtime, _ = read_json(bundle.runtime_path, "运行时配置")
     check(
-        runtime.get("container_engine") == "wsl-docker"
+        ((bundle.backend == "redroid" and runtime.get("container_engine") == (
+            "linux-docker" if sys.platform == "linux" else "wsl-docker"))
+         or (bundle.backend == "external-adb" and runtime.get("package") == "com.bilibili.azurlane"
+             and runtime.get("launch_game") is True and runtime.get("allow_game_restart") is True
+             and runtime.get("unity_command_line") == "-force-gfx-st"))
         and runtime.get("unity_command_line", "-force-gfx-st") == "-force-gfx-st",
-        "仅支持托管 WSL Redroid 及规定的 Unity 启动参数",
+        "请检查 Redroid 或本机 ADB 实例及 Unity 无渲染启动参数。",
     )
-    enabled = {
-        name
-        for name, entry in data.items()
-        if isinstance(entry, dict) and entry.get("Scheduler", {}).get("Enable") is True
-    }
-    check(NATIVE <= enabled, "日用配置缺少原生必选任务")
-    extra = enabled - DAILY_SWITCHES - NATIVE
-    if extra:
-        _existing_opsi(bundle, data, extra)
-    check("Hard" not in enabled or bundle.stage, "请核对困难关卡配置")
-    check(all(data[name]["Scheduler"].get("Command") == name for name in enabled), "原生调度命令不匹配")
-    check(bundle.stop_local and bundle.budgets, "日用启动需要截止时间和明确额度")
-    # No additional approval or budget can be granted through the console.
-    for item in bundle.budgets:
-        key, _, value = item.partition("=")
-        if any(
-            word in key
-            for word in (
-                "PURCHASE",
-                "CHECKOUT",
-                "ACTION_POINT_USE",
-                "MAIL_",
-                "RETIREMENT",
-                "BUILD_SUBMIT",
-                "GUILD_EXCHANGE",
-            )
-        ):
-            check(int(value) == 0, "运行包包含非日用额度，请先核对")
-    for task, group, key, expected in (
-        ("Meowfficer", "Meowfficer", "BuyAmount", 0),
-        ("Meowfficer", "MeowfficerTrain", "Enable", False),
-        ("Dorm", "BuyFurniture", "Enable", False),
-        ("Commission", "Commission", "DoMajorCommission", False),
-        ("Research", "Research", "UseCube", "do_not_use"),
-        ("Research", "Research", "UsePart", "do_not_use"),
-        ("Freebies", "Mail", "DeleteCollected", False),
-        ("Freebies", "SupplyPack", "Collect", False),
-        ("OpsiDaily", "OpsiDaily", "UseTuningSample", False),
-        ("Guild", "GuildOperation", "SelectNewOperation", False),
-        ("Guild", "GuildOperation", "AttackBoss", False),
-    ):
-        if task in enabled:
-            actual = data[task].get(group, {}).get(key)
-            check(
-                type(actual) is type(expected) and actual == expected, f"{task}.{group}.{key} 不符合日用设置"
-            )
+    schema = Schema.load(bundle.root)
+    for name, panel in data.items():
+        if not isinstance(panel, dict) or "Scheduler" not in panel:
+            continue
+        schedule = panel["Scheduler"]
+        if schedule.get("Enable") is True:
+            command = schema.args.get(name, {}).get("Scheduler", {}).get("Command", {}).get("value", name)
+            check(isinstance(command, str) and schedule.get("Command") == command,
+                  f"{name} 与安装的原生命令不一致，请检查配置")
 
 
 def save_config(bundle: Bundle, data: dict):
@@ -180,8 +137,10 @@ def save_config(bundle: Bundle, data: dict):
             json.dump(data, file, ensure_ascii=False, indent=2, allow_nan=False)
             file.flush()
             os.fsync(file.fileno())
-        check(Bundle.load(bundle.directory)[0] == bundle, "保存前配置已变化，请重新打开")
-        os.replace(temp, bundle.config_path)
+        def verify():
+            check(Bundle.load(bundle.directory)[0] == bundle, "保存前配置已变化，请重新打开")
+
+        replace_settings(temp, bundle.config_path, verify=verify)
     finally:
         if temp is not None:
             temp.unlink(missing_ok=True)
@@ -202,6 +161,9 @@ def request_stop(bundle: Bundle, session: Session, runner: Path):
 
 
 def launch_plan(bundle: Bundle, repo: Path, output: Path) -> dict:
+    if sys.platform == "linux":
+        from .linux_plan import linux_plan
+        return linux_plan(bundle, repo, output)
     launcher = repo / "scripts/windows/run-alas-local-scheduler.ps1"
     shell = shutil.which("pwsh.exe")
     check(shell and launcher.is_file(), "未找到 PowerShell 7 或托管启动脚本")
@@ -225,14 +187,8 @@ def launch_plan(bundle: Bundle, repo: Path, output: Path) -> dict:
     check(result.returncode == 0, "原生启动计划生成失败，请先检查 ALAS.cmd plan")
     plan = json.loads(result.stdout.decode("utf-8-sig"))
     args = plan["arguments"]
-    if bundle.opsi_limits:
-        check(
-            args.count("--opsi-limits") == 1
-            and json.loads(args[args.index("--opsi-limits") + 1]) == json.loads(bundle.opsi_limits),
-            "启动器未保留大世界限额，请核对版本",
-        )
-    else:
-        check("--opsi-limits" not in args, "启动计划新增了未确认的大世界限额")
+    check("--opsi-limits" not in args and "--budget" not in args and "--campaign-run-limit" not in args,
+          "启动器仍在使用验证参数，请更新运行脚本")
     check(
         plan["managed"] is True
         and plan["executes_game"] is False
@@ -249,22 +205,25 @@ def launch_plan(bundle: Bundle, repo: Path, output: Path) -> dict:
         ("--stop-file", Path(str(output) + ".stop")),
         ("--alas-root", bundle.root),
         ("--persistent-config", bundle.name),
-        ("--stop-at", plan["stop_at"]),
     ):
         check(args.count(flag) == 1, f"原生计划缺少或重复 {flag}")
         actual = args[args.index(flag) + 1]
         check((Path(actual) if isinstance(value, Path) else actual) == value, f"原生计划的 {flag} 不匹配")
-    check(
-        tuple(args[i + 1] for i, v in enumerate(args) if v == "--budget") == bundle.budgets, "计划额度不匹配"
-    )
-    deadline = datetime.fromisoformat(plan["stop_at"])
-    check(
-        deadline.tzinfo
-        and deadline.astimezone().strftime("%H:%M") == bundle.stop_local
-        and deadline.astimezone().date() == datetime.now().date()
-        and deadline.timestamp() > datetime.now().timestamp(),
-        "已过今日截止时间或截止时间不匹配",
-    )
+    if bundle.stop_local:
+        check(args.count("--stop-at") == 1 and args[args.index("--stop-at") + 1] == plan["stop_at"],
+              "原生计划截止时间不匹配")
+        deadline = datetime.fromisoformat(plan["stop_at"])
+        check(
+            deadline.tzinfo
+            and deadline.astimezone().strftime("%H:%M") == bundle.stop_local
+            and deadline.astimezone().date() == datetime.now().date()
+            and deadline.timestamp() > datetime.now().timestamp(),
+            "已过今日截止时间或截止时间不匹配",
+        )
+    else:
+        check("--stop-at" not in args, "运行计划新增了未配置的截止时间")
+    check(args.count("--native-task-settings") == 1,
+          "启动器与运行包版本不匹配，请更新运行脚本")
     return plan
 
 
@@ -275,18 +234,25 @@ def new_output(bundle: Bundle):
 def spawn(plan: dict, repo: Path):
     """Run exactly the native -Plan command outside Textual's terminal and environment."""
     executable = local_path(plan["executable"], "托管 Python")
-    check(executable.is_file() and executable.name.lower() == "python.exe", "找不到托管 Python")
+    check(executable.is_file() and executable.name.lower() in (("python", "python3", "python3.11") if sys.platform == "linux" else ("python.exe",)), "找不到托管 Python")
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "TEXTUAL"):
         env.pop(key, None)
     if plan.get("adb_directory"):
         env["PATH"] = plan["adb_directory"] + os.pathsep + env.get("PATH", "")
-    return subprocess.Popen(
+    child = subprocess.Popen(
         [str(executable), *plan["arguments"]],
         cwd=repo,
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+        start_new_session=os.name != "nt",
+        creationflags=(subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0,
     )
+    if sys.platform == "linux":
+        # Once the receipt identifies the process the UI drops its pending handle.
+        # Reap it even when all browsers have gone away.
+        from threading import Thread
+        Thread(target=child.wait, daemon=True, name="alas-reap").start()
+    return child

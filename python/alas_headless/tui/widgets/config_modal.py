@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Adapted 2026-12-20 from wess09/AzurPilot @ c8ddc0c6f06b55f054742f5deb782e45a4aec0ea.
 # See THIRD_PARTY_NOTICES.md for source paths and changes.
-"""ALAS 参数分组、字段支持记录和受限的日用配置修改。"""
+"""ALAS 参数分组、字段记录和原生配置编辑。"""
 
 from typing import Any
 
@@ -10,7 +10,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Label, Select, Switch
+from textual.widgets import Button, Input, Label, Select, Switch, TextArea
 
 from ...console.settings import Document
 from ..dialogs import Confirm
@@ -98,6 +98,8 @@ class ConfigModal(ModalScreen[list]):
         width: 100%;
     }
     .field-ctrl { width: auto; min-width: 10; max-width: 100%; }
+    Input.field-ctrl { width: 100%; }
+    TextArea.field-ctrl { width: 100%; height: 6; }
     .readonly { color: #a8bbcc; height: auto; width: 100%; }
     #config-action-bar {
         height: 3;
@@ -233,6 +235,10 @@ class ConfigModal(ModalScreen[list]):
             children.append(Label(Text(item["help"]), classes="field-help"))
         if item["type"] == "checkbox":
             children.append(Switch(value=current, id=self._ctrl_id(path), classes="field-ctrl"))
+        elif item["type"] == "textarea":
+            children.append(TextArea(current, id=self._ctrl_id(path), classes="field-ctrl"))
+        elif item["type"] != "select":
+            children.append(Input(value=current, id=self._ctrl_id(path), classes="field-ctrl"))
         else:
             children.append(
                 Select(
@@ -251,7 +257,8 @@ class ConfigModal(ModalScreen[list]):
     def collect_changes(self):
         changes = []
         for path, item in self.active_fields.items():
-            value = self.query_one("#" + self._ctrl_id(path)).value
+            widget = self.query_one("#" + self._ctrl_id(path))
+            value = widget.text if isinstance(widget, TextArea) else widget.value
             if value != item["value"]:
                 changes.append({"path": path, "value": value})
         return changes
@@ -264,7 +271,7 @@ class ConfigModal(ModalScreen[list]):
             self.app.notify("没有改动")
             return
         diff = [f"{c['path']}   {self.active_fields[c['path']]['value']} → {c['value']}" for c in changes]
-        body = "\n".join(diff) + "\n\n保存到当前持久配置，下次启动生效。"
+        body = "\n".join(diff) + "\n\n保存到当前持久配置，ALAS 下次读取时生效。"
         self.app.push_screen(
             Confirm(f"保存到 {self.instance}？", body),
             lambda accepted: self.dismiss(changes) if accepted else None,

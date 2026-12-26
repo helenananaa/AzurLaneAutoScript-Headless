@@ -1,0 +1,205 @@
+/* Standalone Android library and configuration dialogs, using AP page and theme tokens. */
+.setup-note {display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; color: var(--accent); background: var(--accent-soft); font-size: 13px; border-radius: 8px; line-height: 1.65; overflow-wrap: anywhere}
+.setup-note svg {flex-shrink: 0; margin-top: 2px}
+.setup-note.bad {color: var(--red); background: color-mix(in srgb, var(--red) 9%, var(--surface))}
+.instance-page [data-slot='select-trigger'], .dialog .form-stack [data-slot='select-trigger'] {width: 100%; min-width: 0; color: var(--text); background: var(--surface)}
+.setup-source {display:grid; grid-template-columns: 28px minmax(0,1fr) auto; gap: 10px; align-items: center; padding: 12px 0; font-size: 13px}
+.setup-source + .setup-source {border-top: 1px solid var(--border)}
+.setup-source .muted {display:block; font-size: 12px; margin-top: 3px; white-space: nowrap; overflow:hidden; text-overflow: ellipsis}
+.setup-source small {font-size: 11px; margin-left: 7px; color: var(--muted); font-weight: 400}
+.source-icon {display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--surface-muted); color: var(--muted)}
+.source-icon.found {color: var(--accent); background: var(--accent-soft)}
+.setup-source .text-button, .device-actions .text-button {display:inline-flex; align-items: center; gap: 3px; font-size: 13px; padding: 5px 0; white-space: nowrap}
+.setup-source .text-button {color: var(--accent)}
+.instance-page {width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 18px; max-width: 1150px; margin: 0 auto 28px; container-type: inline-size}
+.instance-header {display: flex; align-items: center; justify-content: space-between; gap: 16px}
+.instance-header h1 {font-size: 24px; font-weight: 650; letter-spacing: -.04em; margin: 0 0 7px}
+.instance-header .button, .instance-page .panel-heading .button {flex-shrink: 0}
+.instance-page p, .instance-page .muted, .device-resources {margin: 0; font-size: 13px; line-height: 1.75}
+.device-grid {display:grid; grid-template-columns: minmax(0,1.45fr) minmax(280px,1fr); gap: 18px; align-items:start}
+.device-stack {display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px}
+.instance-page .panel-heading h2 {margin:0; font-size:16px; font-weight:600; overflow-wrap:anywhere}
+.instance-page .panel-heading {padding: 19px 21px 15px}
+.instance-page .panel-body {padding: 0 21px 20px}
+.instance-page .panel-heading > div {min-width:0}
+.instance-page .panel-heading svg {flex-shrink:0}
+.device-actions {display:flex; flex-wrap:wrap; align-items:center; gap:9px; margin-top:0}
+.device-actions .button, .instance-page .panel-heading .button {font-size: 13px; min-height: 34px}
+
+.desktop-empty {height:var(--viewport-height); display:flex; flex-direction:column; color:var(--text)}
+.desktop-empty .topbar {display:flex; gap:12px; align-items:center; padding:12px 24px; background:var(--surface); border-bottom:1px solid var(--border); position:static; height:auto}
+.desktop-empty .brand-title {display:flex; align-items:center; gap:9px; font-size:15px; font-weight:650; color:var(--text); text-decoration:none; white-space:nowrap}
+.desktop-empty .top-actions {display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-left:auto}
+.desktop-empty main {overflow:auto; flex:1; padding:clamp(16px,4vw,40px); display:flex; flex-direction:column}
+.no-config {display:flex; flex-direction:column; align-items:center; gap:16px; padding:32px 16px; text-align:center; color:var(--muted)}
+.desktop-empty main > .no-config {margin:auto}
+.no-config > img {flex-shrink:0}
+.no-config h1,.no-config h2 {font-size:18px; font-weight:600; margin:0; color:var(--text)}
+.no-config p {font-size:13px; margin:0; line-height:1.7}
+.dialog.profile-create,.dialog.machine-create,.dialog.machine-confirm {width:min(455px,calc(100vw - 28px))}
+.profile-create .dialog-heading h2 {display:flex; align-items:center; gap:12px}
+.dialog .form-stack p {margin:0}
+.dialog .form-stack label {font-size:13px}
+.profile-modes {min-width:0; border:0; margin:0; padding:0; display:grid; gap:7px; font-size:13px}
+.profile-modes legend {padding:0; margin-bottom:9px}
+.dialog .form-stack .profile-modes label {display:flex; gap:10px; align-items:center; flex-direction:row; border:1px solid var(--border); padding:12px 14px; border-radius:var(--theme-radius-control,9px); cursor:pointer}
+.profile-modes label svg {color:var(--muted)}
+.dialog .profile-modes label[data-checked=true] {border-color:var(--accent); color:var(--accent); background:var(--accent-soft)}
+.dialog .profile-modes label[data-checked=true] svg {color:inherit}
+.profile-modes label:has(:disabled) {opacity:.52; cursor:default}
+.profile-modes label input[type=radio] {appearance:auto; accent-color:var(--accent); width:15px; min-height:0; height:15px; padding:0; cursor:inherit; margin:0 0 0 auto; order:3; border:none; box-shadow:none}
+.modern-page-nav:has(.profile-tabs) {
+  --profile-strip: #e7ebf1;
+  --profile-paper: #fff;
+  --profile-ink: #182133;
+  --profile-hover: #f3f5f9;
+  --profile-marker: #2563be;
+}
+:root[data-theme='modern-dark'] .modern-page-nav:has(.profile-tabs) {
+  --profile-strip: #1c1d20;
+  --profile-paper: #3b3e44;
+  --profile-ink: #fff;
+  --profile-hover: #2b2d32;
+  --profile-marker: #93c5fd;
+}
+.app-shell.modern-shell .modern-page-nav:has(.profile-tabs) {
+  background:var(--profile-strip);
+}
+.profile-tabs {--theme-tab-current-bg:var(--profile-paper); --theme-tab-hover-bg:var(--profile-hover)}
+.profile-tab.instance-tab {
+  flex:0 1 224px; min-width:100px; padding-inline:9px 5px; gap:2px; cursor:default;
+  container-type:inline-size;
+}
+.profile-tab.instance-tab.current {
+  color:var(--profile-ink); font-weight:600; z-index:1;
+  box-shadow:0 -1px 3px rgb(0 0 0 / .06);
+}
+.profile-tab.current:not(.running,.error) .instance-tab-icon {color:var(--profile-marker)}
+.profile-tab.current:not(.running,.error) .instance-tab-name {color:var(--profile-ink)}
+.profile-tab[data-switching] .instance-tab-icon {animation:spin 1s linear infinite}
+.profile-tab:first-child {background-image:none}
+.profile-tabs .profile-switch .instance-tab-name {max-width:none; text-align:left}
+.profile-tabs .profile-switch:disabled {opacity:1}
+.profile-switch .instance-tab-icon {flex:none}
+.profile-switch, .profile-delete {
+  display:inline-flex; align-items:center; flex-shrink:0; justify-content:center;
+  padding:0; background:transparent; color:inherit; border:0; font:inherit; cursor:pointer;
+}
+.profile-switch {min-width:0; flex:1 1 auto; justify-content:flex-start; gap:.5em; height:100%}
+@container (max-width:120px) {
+  .profile-switch {gap:2px}
+  .profile-tab .profile-switch .instance-tab-icon {width:10px}
+}
+.profile-switch[aria-current="page"]:disabled {cursor:default}
+.profile-delete {width:22px; height:22px; border-radius:50%; color:var(--theme-muted)}
+.profile-delete .lucide {transform:scale(.85)}
+.profile-delete:not(:disabled):is(:hover,:focus-visible) {color:var(--red); background:#bd55551a}
+.global-nav {flex-shrink:0; border-top:1px solid var(--border); padding-top:9px}
+.binding-config {margin-bottom:16px}
+.binding-config .field-control {display:flex; align-items:center; gap:6px}
+.binding-config .field-control > [data-slot=select-trigger] {flex:1; min-width:0}
+.binding-config .field-control > .icon-button {flex:none}
+.binding-actions .device-actions {justify-content:flex-end}
+.binding-config .field-row > label {font-size:13px; font-weight:550}
+.binding-config .field-label p {margin:5px 0 0; color:var(--muted); line-height:1.6; font-size:12px}
+.hardware {flex:none}
+.hardware > .instance-header {order:-1}
+.hardware .panel {min-width:0}
+.hardware .machine {display:flex; flex-direction:column; padding:20px 22px; gap:13px}
+.machine-main,.discover-line,.option-line,.storage-line,.action-target {display:flex; align-items:center; gap:13px; min-width:0}
+.machine-icon {display:grid; place-items:center; width:43px; height:43px; flex:none; color:var(--accent); background:var(--accent-soft); border-radius:12px}
+.machine-icon svg {width:21px}
+.machine-info {flex:1; min-width:0}
+.machine-info h2 {display:flex; gap:9px; align-items:center; flex-wrap:wrap; font-size:16px; font-weight:600; margin:0 0 3px; overflow-wrap:anywhere}
+.hardware .machine-info p,.hardware .discover-line p {font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
+.machine-state {border-radius:999px; padding:2px 8px; font-size:11px; color:var(--muted); background:var(--surface-muted); font-weight:500}
+.machine-state.ok {color:#16896c; background:color-mix(in srgb,#28a084 11%,var(--surface))}
+.dark .machine-state.ok {color:#65d6ad}
+.machine-state.bad {color:var(--red); background:color-mix(in srgb,var(--red) 9%,var(--surface))}
+.machine-facts {display:flex; gap:6px 16px; align-items:center; flex-wrap:wrap; font-size:12px; color:var(--muted)}
+.machine-facts span {overflow-wrap:anywhere}
+.hardware .machine-message {font-size:13px; line-height:1.75; overflow-wrap:anywhere; border-top:1px solid var(--border); padding-top:12px}
+.machine-message.bad {color:var(--red)}
+.machine-more {display:grid; gap:15px; padding-top:12px; border-top:1px solid var(--border)}
+.hardware-footer {display:flex; align-items:center; gap:12px; justify-content:space-between; flex-wrap:wrap}
+.hardware a,.no-config a,.binding-config a {display:inline-flex; align-items:center; text-decoration:none; gap:4px}
+.hardware .text-button,.binding-config .text-button {font-size:13px; color:var(--accent)}
+.discover-line {justify-content:space-between; padding:12px 0; flex-wrap:wrap; font-size:13px}
+.discover-line + .discover-line {border-top:1px solid var(--border)}
+.discover-line strong {overflow-wrap:anywhere}
+.option-line,.storage-line,.action-target {font-size:13px; line-height:1.7}
+.option-line > div,.storage-line > div {flex:1; min-width:0}
+.option-line small,.storage-line .muted,.action-target span {display:block; color:var(--muted); font-size:12px; overflow-wrap:anywhere}
+.platform-help {font-size:12px; color:var(--muted)}
+.platform-help summary {cursor:pointer}
+.dialog .platform-help p {margin-top:8px}
+.settings-assets .device-actions {margin-block:10px}
+.settings-assets .device-actions + .setup-source {border-top:1px solid var(--border)}
+.settings-assets .panel-body > .muted {margin-block:10px; font-size:12px}
+@container (max-width: 730px) {
+  .device-grid {grid-template-columns:minmax(0,1fr)}
+  .hardware .panel-body {padding-inline:16px}
+  .instance-header {align-items:flex-start; flex-direction:column}
+  .instance-header h1 {font-size:20px}
+  .hardware .machine {padding:16px}
+  .machine-main {position:relative; flex-wrap:wrap}
+  .machine-main .machine-info {padding-inline-end:42px}
+  .machine-main .device-actions {width:100%}
+  .machine-main .icon-button {position:absolute; inset-block-start:0; inset-inline-end:0}
+}
+@container (max-width:400px) {
+  .machine-main .device-actions {gap:6px}
+  .machine-main .device-actions .button {padding-inline:10px}
+}
+@media(max-width:640px){
+  .desktop-empty .topbar {flex-direction:column; align-items:flex-start; padding:12px 14px; gap:8px}
+  .desktop-empty .top-actions {margin:0; gap:4px}
+  .desktop-empty .topbar .button {font-size:12px; padding:5px}
+  .machine-icon {display:none}
+  .instance-header .button {font-size:12px; padding-inline:9px}
+  .instance-header .device-actions {gap:5px}
+}
+
+.dialog-footer .button.primary:disabled {color:var(--muted); background:var(--surface-muted); border-color:var(--border); opacity:.8}
+.machine-create .form-stack {gap:15px}
+
+.binding-config .button.primary:disabled {color:var(--muted); background:var(--surface-muted); border-color:var(--border); opacity:.8}
+.binding-config .config-group .field-control:has(#device-target) {width: min(320px,62%)}
+.binding-config .field-row > span {font-size:13px}
+.binding-config .field-row .field-label > label {font-size:13px; font-weight:550}
+
+.machine-state.warn {color:#98610e; background:color-mix(in srgb,#f0a634 15%,var(--surface))}
+.dark .machine-state.warn {color:#f4c476}
+.device-command {display:grid; grid-template-columns:90px minmax(0,1fr); align-items:center; gap:6px}
+.device-command > span {color:var(--muted); font-size:13px}
+.device-command .device-actions {gap:6px}
+.device-command .button.secondary {background:var(--surface-muted); min-height:33px; font-size:12px}
+.device-command .button.secondary:hover {background:var(--accent-soft); color:var(--accent)}
+.machine-more {gap:9px}
+@container(max-width:580px){
+ .device-command {grid-template-columns:minmax(0,1fr); gap:6px; padding-block:4px}
+}
+
+.setup-progress {flex:1; min-width:0}
+.setup-progress > span {display:flex; align-items:baseline; justify-content:space-between; gap:8px; font-variant-numeric:tabular-nums}
+.setup-progress b {font-weight:600}
+.setup-progress progress {display:block; appearance:none; width:100%; height:5px; margin:9px 0 4px; border-radius:5px; overflow:hidden; background:var(--border); color:var(--accent)}
+.setup-progress progress::-webkit-progress-bar {background:var(--border)}
+.setup-progress progress::-webkit-progress-value {background:var(--accent); border-radius:5px}
+.setup-progress progress::-moz-progress-bar {background:var(--accent)}
+.binding-hint {line-height:1.7; font-size:12px; padding:11px 18px; color:var(--muted); background:var(--surface-muted)}
+.binding-hint a {color:var(--accent); font-weight:550}
+
+.client-strip {display:flex; align-items:center; flex-wrap:wrap; gap:10px 16px}
+.client-tabs.monitor-segmented {display:inline-flex; gap:3px; padding:3px; background:var(--surface-muted); border-radius:10px; max-width:100%}
+.client-tabs.monitor-segmented button {display:flex; align-items:center; justify-content:center; gap:9px; padding:7px 12px; font-size:13px; border-radius:7px; line-height:1.45; white-space:nowrap}
+.client-tabs.monitor-segmented small {font-size:11px; font-weight:400; opacity:.8}
+.machine-message > strong {font-size:12px; margin-inline-end:10px}
+.action-client {display:flex; justify-content:space-between; font-size:13px}
+.client-warning {color:#98610e}
+.dark .client-warning {color:#f4c476}
+@container(max-width:400px) {
+  .client-tabs.monitor-segmented {width:100%}
+  .client-tabs.monitor-segmented button {flex:1; gap:5px; padding-inline:4px}
+  .machine-main .device-actions {flex-wrap:wrap}
+}

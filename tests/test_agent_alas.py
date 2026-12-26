@@ -12,10 +12,10 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from alas_headless.agent.alas import BRIDGE, AlasDriver, adjacent, output_path
-from alas_headless.agent.model import AgentError, Policy, Profile, StartRefused
-from alas_headless.agent.node import LocalAgent
-from alas_headless.agent.state import Journal
+from alas_headless.core_driver import BRIDGE, AlasDriver, adjacent, output_path
+from autoscript_core.agent.model import AgentError, Policy, Profile, StartRefused
+from autoscript_core.agent.node import LocalAgent
+from autoscript_core.agent.state import Journal
 from alas_headless.console import control
 from alas_headless.console.files import ConsoleError
 from alas_headless.console.service import ROOT, ManagedInstance
@@ -84,7 +84,7 @@ def test_wait_uses_native_decision_and_restores_event(bridge):
 
 def test_config_reload_or_immediate_retry_invalidates_wait(bridge):
     def wait_until(future):
-        if future.timestamp() > time.time():
+        if future > datetime.now(future.tzinfo):
             assert read(bridge.sidecar)["phase"] == "idle"
             write(bridge.config, {"revision": 2})
         else:
@@ -98,6 +98,22 @@ def test_config_reload_or_immediate_retry_invalidates_wait(bridge):
     app = SimpleNamespace(stop_event=threading.Event(), run=lambda: None, loop=loop, wait_until=wait_until)
     assert not bridge.native_loop(bridge.runner.run_native_loop, app)
     assert bridge.wake is None and read(bridge.sidecar)["phase"] == "busy"
+
+
+def test_immediate_retry_does_not_depend_on_float_timestamp_rounding(bridge):
+    class RetryTimestamp(datetime):
+        def timestamp(self):
+            # Even a rounded-up timestamp must not turn a due retry into idle.
+            return super().timestamp() + 1
+
+    def loop():
+        bridge.marker.touch()
+        app.wait_until(RetryTimestamp.now())
+
+    app = SimpleNamespace(stop_event=threading.Event(), run=lambda: None, loop=loop,
+                          wait_until=lambda _: pytest.fail("rounded timestamp caused an idle wait"))
+    assert bridge.native_loop(bridge.runner.run_native_loop, app)
+    assert bridge.yielded and bridge.wake is None
 
 
 def test_rotation_never_sets_native_event_inside_a_task(bridge):
@@ -228,9 +244,10 @@ def project_backend(path):
     return backend
 
 def run_scheduler(owner):
+    sys.path.insert(0, str(ROOT / "python"))
     parser, args = parse_args()
     assert args.continuous and args.restart_before_loop and args.stop_at
-    assert args.budget == ['ALAS_SEMANTIC_MISSION_CLAIM_BUDGET=1', 'ALAS_SEMANTIC_SHOP_PURCHASE_BUDGET=0']
+    assert args.native_task_settings and not args.budget and args.opsi_limits is None
     backend = project_backend(args.runtime_config)
     owner.enter_context(scheduler_owner(args.alas_root, backend.serial))
     name, _, _, _, _ = prepare_run_config(args.alas_root, {}, None, args.persistent_config, runtime=backend)
@@ -239,7 +256,7 @@ def run_scheduler(owner):
                   tasks=[], project={})
     write_scheduler_receipt(args.output, result)
     write_scheduler_receipt(args.runtime_config.parent / 'operator-current.json',
-                            dict(record,pid=os.getpid(),output=str(args.output)))
+                            dict(record,pid=os.getpid(),output=str(args.output),config_sync="alas-config-lock/v1"))
     with managed_project(backend, result['project']):
         def wait(future):
             until = time.monotonic()+12
@@ -281,6 +298,11 @@ def fake_driver(stub_service):
     runner = stub_service.runner
     # Optionally review another trusted checkout without editing it or importing its runtime.
     source = Path(os.environ.get("ALAS_TEST_RUNNER_ROOT", ROOT))
+    # The real worker inserts its own Python source directory before taking
+    # the scheduler lock. The test worker only needs that lock implementation.
+    sync = Path("python/alas_headless/config_sync.py")
+    (stub_service.repo / sync).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source / sync, stub_service.repo / sync)
     launcher = Path("scripts/windows/run-alas-local-scheduler.ps1")
     shutil.copyfile(source / launcher, stub_service.repo / launcher)
     runner.write_text(
@@ -476,7 +498,8 @@ def test_bad_native_version_cannot_start_or_reserve_indefinitely(fake_driver):
 
 
 @pytest.mark.parametrize(
-    "bad", ["live", "sidecar", "owned", "target", "cleanup", "not_released", "stop", "ok"]
+    "bad", ["live", "sidecar", "owned", "target", "cleanup", "not_released", "stop", "ok",
+            "agreement", "login", "interrupted-error", "bad-code"]
 )
 def test_release_requires_consistent_native_and_agent_evidence(instance, monkeypatch, bad):
     complete(instance)
@@ -494,6 +517,12 @@ def test_release_requires_consistent_native_and_agent_evidence(instance, monkeyp
         container_id="other" if bad == "target" else d.runtime.container_id,
         cleanup_completed=bad != "cleanup",
     )
+    manual = bad in ("agreement", "login", "interrupted-error", "bad-code")
+    if manual:
+        doc.update(passed=False, tasks=[dict(command="restart", terminal=True, started_at=1750012345,
+                                            startup_interrupted="login" if bad == "login" else "agreement")])
+        if bad == "interrupted-error":
+            doc["error"] = "real task failure"
     write(path, doc)
     if bad == "stop":
         adjacent(path, ".stop").touch()
@@ -503,16 +532,51 @@ def test_release_requires_consistent_native_and_agent_evidence(instance, monkeyp
         "pid": current["pid"],
         "output": "another.json" if bad == "sidecar" else path.name,
         "released": bad != "not_released",
-        "yielded": True,
-        "code": 0,
+        "yielded": not manual,
+        "code": 2 if bad == "bad-code" else 1 if manual else 0,
         "next_run": time.time() + 1000,
         "revision": "v1",
     }
     write(adjacent(path, ".agent.json"), sidecar)
     monkeypatch.setattr("psutil.pid_exists", lambda pid: bad == "live")
     allowed = {"live": "draining", "stop": "stopped", "ok": "released"}
-    if bad in allowed:
+    if manual:
+        observed = d.observe(token)
+        if bad in ("agreement", "login"):
+            assert observed.phase == "stopped" and "临时登录" in observed.detail
+        else:
+            assert observed.phase == "failed"
+    elif bad in allowed:
         assert d.observe(token).phase == allowed[bad]
     else:
         with pytest.raises(ConsoleError):
             d.observe(token)
+
+
+@windows
+def test_core_can_edit_while_worker_waits(fake_driver, tmp_path):
+    from alas_headless.core_instance import CoreInstance
+
+    driver = fake_driver
+    node = LocalAgent(
+        Journal(tmp_path / "state", "pc"), Policy(min_session=120),
+        [(Profile("A", "alas", "one", enabled=True), driver)],
+    )
+    with node.open():
+        node.tick()
+        child = driver._process
+        try:
+            deadline = time.monotonic() + 7
+            while node.records["A"].phase != "idle" and time.monotonic() < deadline:
+                time.sleep(0.1)
+                node.tick()
+            assert node.records["A"].phase == "idle"
+            profile = CoreInstance(node, "A")
+            view = profile.snapshot()
+            assert view.can_edit and not view.can_start
+            profile.save(view, [{"path": "Hard.Scheduler.Enable", "value": False}])
+            assert not read(driver.bundle.config_path)["Hard"]["Scheduler"]["Enable"]
+            assert profile.snapshot().session == view.session and child.poll() is None
+        finally:
+            node.pause("A")
+            child.wait(timeout=15)

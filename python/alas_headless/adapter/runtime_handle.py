@@ -233,6 +233,7 @@ class AdbRuntimeHandleFactory:
     process_lease: Optional[AlasPackageProcessLease] = None
     trace: Optional[RuntimeTraceRecorder] = None
     bridge_factory: Optional[Callable[..., AdbObserverBridge]] = None
+    startup_poll: Optional[Callable[[AdbObserverBridge], None]] = field(default=None, repr=False)
     _bridge: AdbObserverBridge = field(init=False, repr=False)
     _preverified_restart_pid: Optional[int] = field(
         default=None,
@@ -287,6 +288,10 @@ class AdbRuntimeHandleFactory:
             package_gate=package_gate,
         )
 
+    def poll_startup(self) -> None:
+        if self.startup_poll is not None:
+            self.startup_poll(self._bridge)
+
     def _wait_for_restarted_observer(self) -> None:
         """Wait for a fresh snapshot after ``am start`` returns.
 
@@ -304,6 +309,7 @@ class AdbRuntimeHandleFactory:
             time.monotonic() + self._OBSERVER_STARTUP_PID_POLL_SECONDS
         )
         while True:
+            self.poll_startup()
             response: Optional[Mapping[str, Any]] = None
             try:
                 response = self._bridge.request("GET /v1/state\n")

@@ -176,7 +176,7 @@ def test_en_profile_only_for_explicit_managed_bundle(managed, mode, verify):
     assert '--budget' not in args
 
 
-def test_managed_plan_preserves_optional_native_opsi_limits(managed):
+def test_managed_plan_separates_qualification_limits(managed):
     manifest = managed / 'manifest.json'
     data = json.loads(manifest.read_text('utf-8'))
     limits = {'meowfficer_cycles': 1, 'hazard_battle_starts': 2, 'min_farming_ap': 90,
@@ -192,7 +192,11 @@ def test_managed_plan_preserves_optional_native_opsi_limits(managed):
     assert result.returncode == 0, result.stderr
     plan = json.loads(result.stdout.lstrip('\ufeff'))
     args = plan['arguments']
-    assert plan['opsi_limits'] == json.loads(args[args.index('--opsi-limits') + 1]) == limits
+    assert plan['opsi_limits'] is None and '--opsi-limits' not in args
+    assert '--native-task-settings' in args and '--budget' not in args
+    bounded = managed_command(managed, '-MaxTasks', '1', '-Plan')
+    bounded_args = json.loads(bounded.stdout.lstrip('\ufeff'))['arguments']
+    assert json.loads(bounded_args[bounded_args.index('--opsi-limits') + 1]) == limits
     assert plan['opsi']['reserved'] == ['opsi_shop']
 
 
@@ -214,6 +218,7 @@ def test_managed_plan_is_read_only_and_explicit_deadline_wins(managed):
 @pytest.mark.parametrize('shell', sorted({p for p in (POWERSHELL, shutil.which('powershell.exe')) if p}))
 def test_managed_status_and_stop_use_only_current_receipt(managed, shell):
     status = managed_command(managed, '-Status', shell=shell)
+    assert status.returncode == 0, status.stderr
     initial = json.loads(status.stdout.lstrip('\ufeff'))
     assert not initial['running'] and initial['session_state'] == 'idle', status.stderr
     receipt, stop = managed / 'run.json', managed / 'request.stop'
@@ -302,3 +307,19 @@ function wsl.exe {
     ], capture_output=True, text=True, timeout=20,
         env={**os.environ, 'ALAS_TEST_NAMED': named, 'ALAS_TEST_RUNNING': running})
     assert result.returncode == 0 and result.stdout.strip() == expected, result.stderr
+
+
+def test_cn_continuous_uses_native_task_settings_but_not_one_shot(managed):
+    manifest = managed / "manifest.json"
+    data = json.loads(manifest.read_text("utf-8"))
+    data.update(scheduler_cn_login_server="test", scheduler_opsi_limits={
+        "meowfficer_cycles": 1, "hazard_battle_starts": 2, "min_farming_ap": 90,
+        "beacon_battles": 2, "daily_purchases": [],
+    })
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    for flags, expected in [(("-Continuous",), 1), (("-MaxTasks", "1"), 0)]:
+        result = managed_command(managed, *flags, "-Plan")
+        assert result.returncode == 0, result.stderr
+        plan = json.loads(result.stdout.lstrip("\ufeff"))
+        assert not plan["executes_game"]
+        assert plan["arguments"].count("--native-task-settings") == expected

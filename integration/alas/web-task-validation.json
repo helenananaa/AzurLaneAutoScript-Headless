@@ -1,0 +1,991 @@
+{
+  "schema": "alas-headless.web-task-validation/v1",
+  "source": "d6b0e87e0ae7783231e72d7b3a283f951fc37928",
+  "patch": "72317de14428d4ed0e7aaa5f99c8d4a59cf7131708ccc717a3a6fb36cfdbac79",
+  "members": 35,
+  "args": "2315dd00f1e92082f5d676569e73ca5d2ef6dee61b69bb72bb81b917d42cea4e",
+  "servers": {
+    "cn": {
+      "scheduled": 58,
+      "visible": 895,
+      "editable": 848,
+      "checks": 2191,
+      "panels": {
+        "Alas": {
+          "title": "Alas设置",
+          "entry": null,
+          "visible": 6,
+          "editable": 6,
+          "checks": 10
+        },
+        "General": {
+          "title": "通用设置",
+          "entry": null,
+          "visible": 10,
+          "editable": 10,
+          "checks": 19
+        },
+        "Restart": {
+          "title": "重启设置",
+          "entry": "LoginHandler.app_restart",
+          "visible": 2,
+          "editable": 1,
+          "checks": 1
+        },
+        "Main": {
+          "title": "主线图",
+          "entry": "CampaignRun.run",
+          "visible": 48,
+          "editable": 46,
+          "checks": 120
+        },
+        "Main2": {
+          "title": "主线图-2",
+          "entry": "CampaignRun.run",
+          "visible": 48,
+          "editable": 46,
+          "checks": 120
+        },
+        "Main3": {
+          "title": "主线图-3",
+          "entry": "CampaignRun.run",
+          "visible": 48,
+          "editable": 46,
+          "checks": 120
+        },
+        "GemsFarming": {
+          "title": "刷紧急委托",
+          "entry": "GemsFarming.run",
+          "visible": 26,
+          "editable": 24,
+          "checks": 72
+        },
+        "EventGeneral": {
+          "title": "活动通用设置",
+          "entry": null,
+          "visible": 5,
+          "editable": 5,
+          "checks": 8
+        },
+        "Event": {
+          "title": "活动图",
+          "entry": "CampaignRun.run",
+          "visible": 47,
+          "editable": 44,
+          "checks": 116
+        },
+        "Event2": {
+          "title": "活动图-2",
+          "entry": "CampaignRun.run",
+          "visible": 47,
+          "editable": 44,
+          "checks": 116
+        },
+        "Raid": {
+          "title": "共斗活动",
+          "entry": "RaidRun.run",
+          "visible": 13,
+          "editable": 11,
+          "checks": 24
+        },
+        "Hospital": {
+          "title": "深谷来信",
+          "entry": "Hospital.run",
+          "visible": 7,
+          "editable": 6,
+          "checks": 10
+        },
+        "Coalition": {
+          "title": "真理学院的转校生",
+          "entry": "Coalition.run",
+          "visible": 13,
+          "editable": 11,
+          "checks": 24
+        },
+        "EventShop": {
+          "title": "活动商店",
+          "entry": "EventShop.run",
+          "visible": 6,
+          "editable": 6,
+          "checks": 11
+        },
+        "WarArchives": {
+          "title": "作战档案",
+          "entry": "CampaignWarArchives.run",
+          "visible": 47,
+          "editable": 45,
+          "checks": 167
+        },
+        "EventA": {
+          "title": "活动每日A图",
+          "entry": "CampaignABCD.run",
+          "visible": 42,
+          "editable": 39,
+          "checks": 104
+        },
+        "EventB": {
+          "title": "活动每日B图",
+          "entry": "CampaignABCD.run",
+          "visible": 42,
+          "editable": 39,
+          "checks": 104
+        },
+        "EventC": {
+          "title": "活动每日C图",
+          "entry": "CampaignABCD.run",
+          "visible": 42,
+          "editable": 39,
+          "checks": 104
+        },
+        "EventD": {
+          "title": "活动每日D图",
+          "entry": "CampaignABCD.run",
+          "visible": 42,
+          "editable": 39,
+          "checks": 104
+        },
+        "EventSp": {
+          "title": "活动每日SP图",
+          "entry": "CampaignSP.run",
+          "visible": 39,
+          "editable": 36,
+          "checks": 100
+        },
+        "RaidDaily": {
+          "title": "共斗活动每日",
+          "entry": "RaidDaily.run",
+          "visible": 11,
+          "editable": 9,
+          "checks": 18
+        },
+        "CoalitionSp": {
+          "title": "真理学院的转校生每日SP",
+          "entry": "CoalitionSP.run",
+          "visible": 12,
+          "editable": 10,
+          "checks": 20
+        },
+        "Commission": {
+          "title": "委托",
+          "entry": "RewardCommission.run",
+          "visible": 5,
+          "editable": 4,
+          "checks": 10
+        },
+        "Tactical": {
+          "title": "战术学院",
+          "entry": "RewardTacticalClass.run",
+          "visible": 12,
+          "editable": 12,
+          "checks": 20
+        },
+        "Research": {
+          "title": "科研",
+          "entry": "RewardResearch.run",
+          "visible": 8,
+          "editable": 7,
+          "checks": 42
+        },
+        "Dorm": {
+          "title": "后宅",
+          "entry": "RewardDorm.run",
+          "visible": 8,
+          "editable": 8,
+          "checks": 13
+        },
+        "Meowfficer": {
+          "title": "指挥喵",
+          "entry": "RewardMeowfficer.run",
+          "visible": 11,
+          "editable": 11,
+          "checks": 17
+        },
+        "Guild": {
+          "title": "大舰队",
+          "entry": "RewardGuild.run",
+          "visible": 11,
+          "editable": 11,
+          "checks": 18
+        },
+        "Reward": {
+          "title": "收获",
+          "entry": "Reward.run",
+          "visible": 7,
+          "editable": 6,
+          "checks": 11
+        },
+        "Awaken": {
+          "title": "认知觉醒",
+          "entry": "Awaken.run",
+          "visible": 4,
+          "editable": 4,
+          "checks": 7
+        },
+        "Daily": {
+          "title": "每日任务",
+          "entry": "Daily.run",
+          "visible": 16,
+          "editable": 16,
+          "checks": 67
+        },
+        "Hard": {
+          "title": "困难图",
+          "entry": "CampaignHard.run",
+          "visible": 4,
+          "editable": 4,
+          "checks": 6
+        },
+        "Exercise": {
+          "title": "演习",
+          "entry": "Exercise.run",
+          "visible": 9,
+          "editable": 9,
+          "checks": 20
+        },
+        "ShopFrequent": {
+          "title": "通用商店",
+          "entry": "RewardShop.run_frequent",
+          "visible": 7,
+          "editable": 7,
+          "checks": 12
+        },
+        "ShopOnce": {
+          "title": "其他商店",
+          "entry": "RewardShop.run_once",
+          "visible": 27,
+          "editable": 27,
+          "checks": 91
+        },
+        "Shipyard": {
+          "title": "开发船坞",
+          "entry": "RewardShipyard.run",
+          "visible": 10,
+          "editable": 10,
+          "checks": 31
+        },
+        "Gacha": {
+          "title": "每日抽卡",
+          "entry": "RewardGacha.run",
+          "visible": 6,
+          "editable": 6,
+          "checks": 22
+        },
+        "Freebies": {
+          "title": "白嫖奖励",
+          "entry": "Freebies.run",
+          "visible": 11,
+          "editable": 11,
+          "checks": 26
+        },
+        "Minigame": {
+          "title": "小游戏",
+          "entry": "Minigame.run",
+          "visible": 2,
+          "editable": 2,
+          "checks": 3
+        },
+        "PrivateQuarters": {
+          "title": "宿舍计划",
+          "entry": "PrivateQuarters.run",
+          "visible": 6,
+          "editable": 6,
+          "checks": 17
+        },
+        "OpsiGeneral": {
+          "title": "通用设置",
+          "entry": null,
+          "visible": 6,
+          "editable": 6,
+          "checks": 13
+        },
+        "OpsiAshBeacon": {
+          "title": "META作战",
+          "entry": "OpsiAshBeacon.run",
+          "visible": 7,
+          "editable": 7,
+          "checks": 13
+        },
+        "OpsiAshAssist": {
+          "title": "META支援",
+          "entry": "AshBeaconAssist.run",
+          "visible": 3,
+          "editable": 3,
+          "checks": 4
+        },
+        "OpsiExplore": {
+          "title": "每月开荒",
+          "entry": "OSCampaignRun.opsi_explore",
+          "visible": 7,
+          "editable": 7,
+          "checks": 14
+        },
+        "OpsiShop": {
+          "title": "大世界商店",
+          "entry": "OSCampaignRun.opsi_shop",
+          "visible": 4,
+          "editable": 4,
+          "checks": 9
+        },
+        "OpsiVoucher": {
+          "title": "兑换商店",
+          "entry": "OSCampaignRun.opsi_voucher",
+          "visible": 3,
+          "editable": 3,
+          "checks": 4
+        },
+        "OpsiDaily": {
+          "title": "大世界每日",
+          "entry": "OSCampaignRun.opsi_daily",
+          "visible": 6,
+          "editable": 6,
+          "checks": 13
+        },
+        "OpsiObscure": {
+          "title": "隐秘海域",
+          "entry": "OSCampaignRun.opsi_obscure",
+          "visible": 5,
+          "editable": 5,
+          "checks": 11
+        },
+        "OpsiAbyssal": {
+          "title": "深渊海域",
+          "entry": "OSCampaignRun.opsi_abyssal",
+          "visible": 4,
+          "editable": 4,
+          "checks": 6
+        },
+        "OpsiArchive": {
+          "title": "档案坐标",
+          "entry": "OSCampaignRun.opsi_archive",
+          "visible": 4,
+          "editable": 4,
+          "checks": 9
+        },
+        "OpsiStronghold": {
+          "title": "塞壬要塞",
+          "entry": "OSCampaignRun.opsi_stronghold",
+          "visible": 4,
+          "editable": 4,
+          "checks": 6
+        },
+        "OpsiMonthBoss": {
+          "title": "月度Boss",
+          "entry": "OSCampaignRun.opsi_month_boss",
+          "visible": 6,
+          "editable": 6,
+          "checks": 10
+        },
+        "OpsiMeowfficerFarming": {
+          "title": "短猫相接",
+          "entry": "OSCampaignRun.opsi_meowfficer_farming",
+          "visible": 7,
+          "editable": 7,
+          "checks": 16
+        },
+        "OpsiHazard1Leveling": {
+          "title": "侵蚀1练级",
+          "entry": "OSCampaignRun.opsi_hazard1_leveling",
+          "visible": 4,
+          "editable": 4,
+          "checks": 10
+        },
+        "OpsiCrossMonth": {
+          "title": "跨月每日",
+          "entry": "OSCampaignRun.opsi_cross_month",
+          "visible": 2,
+          "editable": 2,
+          "checks": 3
+        },
+        "IslandGeneral": {
+          "title": "岛屿通用设置",
+          "entry": null,
+          "visible": 1,
+          "editable": 0,
+          "checks": 0
+        },
+        "IslandProduction": {
+          "title": "岛屿生产",
+          "entry": "IslandProduction.run",
+          "visible": 8,
+          "editable": 8,
+          "checks": 11
+        },
+        "IslandOrder": {
+          "title": "岛屿订单",
+          "entry": "IslandOrder.run",
+          "visible": 3,
+          "editable": 3,
+          "checks": 4
+        },
+        "IslandTransport": {
+          "title": "货运委托",
+          "entry": "IslandTransport.run",
+          "visible": 2,
+          "editable": 2,
+          "checks": 3
+        },
+        "IslandFreebie": {
+          "title": "日常补给",
+          "entry": "IslandFreebie.run",
+          "visible": 3,
+          "editable": 3,
+          "checks": 5
+        },
+        "IslandCollect": {
+          "title": "资源采集",
+          "entry": "IslandCollect.run",
+          "visible": 2,
+          "editable": 2,
+          "checks": 3
+        },
+        "IslandSeasonTask": {
+          "title": "开发计划",
+          "entry": "IslandSeasonTask.run",
+          "visible": 3,
+          "editable": 3,
+          "checks": 4
+        },
+        "IslandBusiness": {
+          "title": "店铺经营",
+          "entry": "IslandBusiness.run",
+          "visible": 22,
+          "editable": 22,
+          "checks": 74
+        },
+        "Daemon": {
+          "title": "半自动点击",
+          "entry": null,
+          "visible": 1,
+          "editable": 1,
+          "checks": 2
+        },
+        "OpsiDaemon": {
+          "title": "大世界半自动",
+          "entry": null,
+          "visible": 2,
+          "editable": 2,
+          "checks": 4
+        },
+        "EventStory": {
+          "title": "活动剧情",
+          "entry": null,
+          "visible": 1,
+          "editable": 0,
+          "checks": 0
+        },
+        "IslandProductionPlanner": {
+          "title": "岛屿生产规划器",
+          "entry": null,
+          "visible": 6,
+          "editable": 6,
+          "checks": 13
+        },
+        "AzurLaneUncensored": {
+          "title": "反和谐",
+          "entry": null,
+          "visible": 1,
+          "editable": 0,
+          "checks": 0
+        },
+        "GameManager": {
+          "title": "游戏管理器(未完成)",
+          "entry": null,
+          "visible": 1,
+          "editable": 1,
+          "checks": 2
+        }
+      }
+    },
+    "en": {
+      "scheduled": 58,
+      "visible": 895,
+      "editable": 848,
+      "checks": 2191,
+      "panels": {
+        "Alas": {
+          "title": "Alas设置",
+          "entry": null,
+          "visible": 6,
+          "editable": 6,
+          "checks": 10
+        },
+        "General": {
+          "title": "通用设置",
+          "entry": null,
+          "visible": 10,
+          "editable": 10,
+          "checks": 19
+        },
+        "Restart": {
+          "title": "重启设置",
+          "entry": "LoginHandler.app_restart",
+          "visible": 2,
+          "editable": 1,
+          "checks": 1
+        },
+        "Main": {
+          "title": "主线图",
+          "entry": "CampaignRun.run",
+          "visible": 48,
+          "editable": 46,
+          "checks": 120
+        },
+        "Main2": {
+          "title": "主线图-2",
+          "entry": "CampaignRun.run",
+          "visible": 48,
+          "editable": 46,
+          "checks": 120
+        },
+        "Main3": {
+          "title": "主线图-3",
+          "entry": "CampaignRun.run",
+          "visible": 48,
+          "editable": 46,
+          "checks": 120
+        },
+        "GemsFarming": {
+          "title": "刷紧急委托",
+          "entry": "GemsFarming.run",
+          "visible": 26,
+          "editable": 24,
+          "checks": 72
+        },
+        "EventGeneral": {
+          "title": "活动通用设置",
+          "entry": null,
+          "visible": 5,
+          "editable": 5,
+          "checks": 8
+        },
+        "Event": {
+          "title": "活动图",
+          "entry": "CampaignRun.run",
+          "visible": 47,
+          "editable": 44,
+          "checks": 116
+        },
+        "Event2": {
+          "title": "活动图-2",
+          "entry": "CampaignRun.run",
+          "visible": 47,
+          "editable": 44,
+          "checks": 116
+        },
+        "Raid": {
+          "title": "共斗活动",
+          "entry": "RaidRun.run",
+          "visible": 13,
+          "editable": 11,
+          "checks": 24
+        },
+        "Hospital": {
+          "title": "深谷来信",
+          "entry": "Hospital.run",
+          "visible": 7,
+          "editable": 6,
+          "checks": 10
+        },
+        "Coalition": {
+          "title": "真理学院的转校生",
+          "entry": "Coalition.run",
+          "visible": 13,
+          "editable": 11,
+          "checks": 24
+        },
+        "EventShop": {
+          "title": "活动商店",
+          "entry": "EventShop.run",
+          "visible": 6,
+          "editable": 6,
+          "checks": 11
+        },
+        "WarArchives": {
+          "title": "作战档案",
+          "entry": "CampaignWarArchives.run",
+          "visible": 47,
+          "editable": 45,
+          "checks": 167
+        },
+        "EventA": {
+          "title": "活动每日A图",
+          "entry": "CampaignABCD.run",
+          "visible": 42,
+          "editable": 39,
+          "checks": 104
+        },
+        "EventB": {
+          "title": "活动每日B图",
+          "entry": "CampaignABCD.run",
+          "visible": 42,
+          "editable": 39,
+          "checks": 104
+        },
+        "EventC": {
+          "title": "活动每日C图",
+          "entry": "CampaignABCD.run",
+          "visible": 42,
+          "editable": 39,
+          "checks": 104
+        },
+        "EventD": {
+          "title": "活动每日D图",
+          "entry": "CampaignABCD.run",
+          "visible": 42,
+          "editable": 39,
+          "checks": 104
+        },
+        "EventSp": {
+          "title": "活动每日SP图",
+          "entry": "CampaignSP.run",
+          "visible": 39,
+          "editable": 36,
+          "checks": 100
+        },
+        "RaidDaily": {
+          "title": "共斗活动每日",
+          "entry": "RaidDaily.run",
+          "visible": 11,
+          "editable": 9,
+          "checks": 18
+        },
+        "CoalitionSp": {
+          "title": "真理学院的转校生每日SP",
+          "entry": "CoalitionSP.run",
+          "visible": 12,
+          "editable": 10,
+          "checks": 20
+        },
+        "Commission": {
+          "title": "委托",
+          "entry": "RewardCommission.run",
+          "visible": 5,
+          "editable": 4,
+          "checks": 10
+        },
+        "Tactical": {
+          "title": "战术学院",
+          "entry": "RewardTacticalClass.run",
+          "visible": 12,
+          "editable": 12,
+          "checks": 20
+        },
+        "Research": {
+          "title": "科研",
+          "entry": "RewardResearch.run",
+          "visible": 8,
+          "editable": 7,
+          "checks": 42
+        },
+        "Dorm": {
+          "title": "后宅",
+          "entry": "RewardDorm.run",
+          "visible": 8,
+          "editable": 8,
+          "checks": 13
+        },
+        "Meowfficer": {
+          "title": "指挥喵",
+          "entry": "RewardMeowfficer.run",
+          "visible": 11,
+          "editable": 11,
+          "checks": 17
+        },
+        "Guild": {
+          "title": "大舰队",
+          "entry": "RewardGuild.run",
+          "visible": 11,
+          "editable": 11,
+          "checks": 18
+        },
+        "Reward": {
+          "title": "收获",
+          "entry": "Reward.run",
+          "visible": 7,
+          "editable": 6,
+          "checks": 11
+        },
+        "Awaken": {
+          "title": "认知觉醒",
+          "entry": "Awaken.run",
+          "visible": 4,
+          "editable": 4,
+          "checks": 7
+        },
+        "Daily": {
+          "title": "每日任务",
+          "entry": "Daily.run",
+          "visible": 16,
+          "editable": 16,
+          "checks": 67
+        },
+        "Hard": {
+          "title": "困难图",
+          "entry": "CampaignHard.run",
+          "visible": 4,
+          "editable": 4,
+          "checks": 6
+        },
+        "Exercise": {
+          "title": "演习",
+          "entry": "Exercise.run",
+          "visible": 9,
+          "editable": 9,
+          "checks": 20
+        },
+        "ShopFrequent": {
+          "title": "通用商店",
+          "entry": "RewardShop.run_frequent",
+          "visible": 7,
+          "editable": 7,
+          "checks": 12
+        },
+        "ShopOnce": {
+          "title": "其他商店",
+          "entry": "RewardShop.run_once",
+          "visible": 27,
+          "editable": 27,
+          "checks": 91
+        },
+        "Shipyard": {
+          "title": "开发船坞",
+          "entry": "RewardShipyard.run",
+          "visible": 10,
+          "editable": 10,
+          "checks": 31
+        },
+        "Gacha": {
+          "title": "每日抽卡",
+          "entry": "RewardGacha.run",
+          "visible": 6,
+          "editable": 6,
+          "checks": 22
+        },
+        "Freebies": {
+          "title": "白嫖奖励",
+          "entry": "Freebies.run",
+          "visible": 11,
+          "editable": 11,
+          "checks": 26
+        },
+        "Minigame": {
+          "title": "小游戏",
+          "entry": "Minigame.run",
+          "visible": 2,
+          "editable": 2,
+          "checks": 3
+        },
+        "PrivateQuarters": {
+          "title": "宿舍计划",
+          "entry": "PrivateQuarters.run",
+          "visible": 6,
+          "editable": 6,
+          "checks": 17
+        },
+        "OpsiGeneral": {
+          "title": "通用设置",
+          "entry": null,
+          "visible": 6,
+          "editable": 6,
+          "checks": 13
+        },
+        "OpsiAshBeacon": {
+          "title": "META作战",
+          "entry": "OpsiAshBeacon.run",
+          "visible": 7,
+          "editable": 7,
+          "checks": 13
+        },
+        "OpsiAshAssist": {
+          "title": "META支援",
+          "entry": "AshBeaconAssist.run",
+          "visible": 3,
+          "editable": 3,
+          "checks": 4
+        },
+        "OpsiExplore": {
+          "title": "每月开荒",
+          "entry": "OSCampaignRun.opsi_explore",
+          "visible": 7,
+          "editable": 7,
+          "checks": 14
+        },
+        "OpsiShop": {
+          "title": "大世界商店",
+          "entry": "OSCampaignRun.opsi_shop",
+          "visible": 4,
+          "editable": 4,
+          "checks": 9
+        },
+        "OpsiVoucher": {
+          "title": "兑换商店",
+          "entry": "OSCampaignRun.opsi_voucher",
+          "visible": 3,
+          "editable": 3,
+          "checks": 4
+        },
+        "OpsiDaily": {
+          "title": "大世界每日",
+          "entry": "OSCampaignRun.opsi_daily",
+          "visible": 6,
+          "editable": 6,
+          "checks": 13
+        },
+        "OpsiObscure": {
+          "title": "隐秘海域",
+          "entry": "OSCampaignRun.opsi_obscure",
+          "visible": 5,
+          "editable": 5,
+          "checks": 11
+        },
+        "OpsiAbyssal": {
+          "title": "深渊海域",
+          "entry": "OSCampaignRun.opsi_abyssal",
+          "visible": 4,
+          "editable": 4,
+          "checks": 6
+        },
+        "OpsiArchive": {
+          "title": "档案坐标",
+          "entry": "OSCampaignRun.opsi_archive",
+          "visible": 4,
+          "editable": 4,
+          "checks": 9
+        },
+        "OpsiStronghold": {
+          "title": "塞壬要塞",
+          "entry": "OSCampaignRun.opsi_stronghold",
+          "visible": 4,
+          "editable": 4,
+          "checks": 6
+        },
+        "OpsiMonthBoss": {
+          "title": "月度Boss",
+          "entry": "OSCampaignRun.opsi_month_boss",
+          "visible": 6,
+          "editable": 6,
+          "checks": 10
+        },
+        "OpsiMeowfficerFarming": {
+          "title": "短猫相接",
+          "entry": "OSCampaignRun.opsi_meowfficer_farming",
+          "visible": 7,
+          "editable": 7,
+          "checks": 16
+        },
+        "OpsiHazard1Leveling": {
+          "title": "侵蚀1练级",
+          "entry": "OSCampaignRun.opsi_hazard1_leveling",
+          "visible": 4,
+          "editable": 4,
+          "checks": 10
+        },
+        "OpsiCrossMonth": {
+          "title": "跨月每日",
+          "entry": "OSCampaignRun.opsi_cross_month",
+          "visible": 2,
+          "editable": 2,
+          "checks": 3
+        },
+        "IslandGeneral": {
+          "title": "岛屿通用设置",
+          "entry": null,
+          "visible": 1,
+          "editable": 0,
+          "checks": 0
+        },
+        "IslandProduction": {
+          "title": "岛屿生产",
+          "entry": "IslandProduction.run",
+          "visible": 8,
+          "editable": 8,
+          "checks": 11
+        },
+        "IslandOrder": {
+          "title": "岛屿订单",
+          "entry": "IslandOrder.run",
+          "visible": 3,
+          "editable": 3,
+          "checks": 4
+        },
+        "IslandTransport": {
+          "title": "货运委托",
+          "entry": "IslandTransport.run",
+          "visible": 2,
+          "editable": 2,
+          "checks": 3
+        },
+        "IslandFreebie": {
+          "title": "日常补给",
+          "entry": "IslandFreebie.run",
+          "visible": 3,
+          "editable": 3,
+          "checks": 5
+        },
+        "IslandCollect": {
+          "title": "资源采集",
+          "entry": "IslandCollect.run",
+          "visible": 2,
+          "editable": 2,
+          "checks": 3
+        },
+        "IslandSeasonTask": {
+          "title": "开发计划",
+          "entry": "IslandSeasonTask.run",
+          "visible": 3,
+          "editable": 3,
+          "checks": 4
+        },
+        "IslandBusiness": {
+          "title": "店铺经营",
+          "entry": "IslandBusiness.run",
+          "visible": 22,
+          "editable": 22,
+          "checks": 74
+        },
+        "Daemon": {
+          "title": "半自动点击",
+          "entry": null,
+          "visible": 1,
+          "editable": 1,
+          "checks": 2
+        },
+        "OpsiDaemon": {
+          "title": "大世界半自动",
+          "entry": null,
+          "visible": 2,
+          "editable": 2,
+          "checks": 4
+        },
+        "EventStory": {
+          "title": "活动剧情",
+          "entry": null,
+          "visible": 1,
+          "editable": 0,
+          "checks": 0
+        },
+        "IslandProductionPlanner": {
+          "title": "岛屿生产规划器",
+          "entry": null,
+          "visible": 6,
+          "editable": 6,
+          "checks": 13
+        },
+        "AzurLaneUncensored": {
+          "title": "反和谐",
+          "entry": null,
+          "visible": 1,
+          "editable": 0,
+          "checks": 0
+        },
+        "GameManager": {
+          "title": "游戏管理器(未完成)",
+          "entry": null,
+          "visible": 1,
+          "editable": 1,
+          "checks": 2
+        }
+      }
+    }
+  }
+}

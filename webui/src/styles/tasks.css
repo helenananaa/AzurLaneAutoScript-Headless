@@ -1,0 +1,92 @@
+/* ALAS task index, in the AP instance grid. */
+.task-center {display:flex;flex:1;min-height:0;flex-direction:column;gap:10px;container-type:inline-size}
+.task-summary,.task-summary span,.task-icon,.task-switch,.task-tools,.task-filters,.task-filters button,.plan-search,.task-lock,.task-open,.task-name,.task-phase {display:flex;align-items:center}
+.task-icon {justify-content:center;flex:none;border-radius:var(--theme-radius-control,8px)}
+.task-summary {color:var(--muted);gap:6px 16px;font-size:12px;flex-wrap:wrap}
+.task-summary strong {color:var(--text)}
+.task-summary span {gap:5px}
+.task-summary .auto-save {margin-left:auto}
+.plan-alert {border-radius:var(--radius)}
+.task-deck { display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden }
+.task-tools {padding:14px 20px; gap:12px; flex-wrap:wrap}
+.task-filters { margin-right:auto; gap:5px; flex-wrap:wrap }
+.task-filters button { gap:7px; border:0; background:none; font-size:13px; border-radius:8px; color:var(--muted); padding:8px 11px; white-space:nowrap }
+.task-filters button:hover {background:var(--surface-muted)}
+.task-filters span {font-size:12px; font-variant-numeric:tabular-nums; opacity:.88}
+.task-filters button[aria-pressed=true] {background:var(--accent-soft); color:var(--accent); font-weight:600}
+.plan-search {border:1px solid var(--border); border-radius:9px; padding:8px 10px; color:var(--text); font:inherit; background:var(--surface); min-width:0}
+.plan-search,.task-tools [data-slot="select-trigger"] {font-size:13px; height:35px}
+.task-tools [data-slot="select-trigger"] {width:auto;max-width:155px}
+.plan-search {color:var(--muted); gap:7px; width:175px}
+.plan-search:focus-within {border-color:var(--accent);outline:2px solid var(--accent-soft)}
+.plan-search input {flex:1; min-width:0; background:none; font:inherit; border:none; color:var(--text); outline:none}
+.task-scroll { overflow:auto; min-height:0; flex:1; border-top:1px solid var(--border) }
+.task-line {display:grid; grid-template-columns:minmax(185px,1.6fr) minmax(85px,.9fr) minmax(82px,.8fr) minmax(135px,1.1fr) 66px 56px; gap:10px; align-items:center; padding:11px 22px; border-bottom:1px solid var(--border); font-size:13px}
+.task-line:not(.task-head):hover {background:color-mix(in srgb,var(--accent-soft) 35%,var(--surface))}
+.task-head {position:sticky; top:0; z-index:1; color:var(--muted); font-size:12px; font-weight:550; background:var(--surface-muted); padding-block:9px}
+.task-head span:nth-child(n+5) {text-align:center}
+.task-name { gap:12px; color:var(--text); min-width:0 }
+.task-name > span:last-child {min-width:0}
+.task-name strong,.task-name small {display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.task-name strong {font-size:14px; font-weight:550}
+.task-name:hover,.task-open {color:var(--accent)}
+.task-name small {font-size:11px; color:var(--muted); line-height:1.45}
+.task-icon {background:var(--accent-soft); color:var(--accent); width:34px; height:34px}
+.group-Opsi {background:var(--tint); color:var(--blue)}
+.group-Reward,.group-Event {color:var(--purple);background:color-mix(in srgb,var(--purple) 10%,var(--surface))}
+.group-DailyMission,.group-EventDaily {color:var(--amber);background:var(--alert)}
+.task-phase {gap:7px; font-size:12px; white-space:nowrap}
+.task-phase:before {content:"";border-radius:50%;width:6px;height:6px;background:currentColor}
+.task-phase.disabled,.task-line time,.task-lock,.task-category {color:var(--muted)}
+.task-phase.disabled:before {opacity:.48}
+.task-phase.pending {color:var(--amber)}
+.task-phase.running {color:var(--green)}
+.task-phase.waiting {color:var(--blue)}
+.task-line time {font-size:13px; font-variant-numeric:tabular-nums; white-space:pre}
+.task-open,.task-line .task-switch,.task-lock {justify-content:center;gap:4px}
+.task-open {font-weight:550}
+.task-lock {font-size:12px}
+.task-deck footer {padding:10px 22px; font-size:12px; color:var(--muted); border-top:1px solid var(--border);display:flex; justify-content:space-between}
+textarea.native-value {resize:none;min-height:68px;max-height:45vh;overflow:auto;line-height:1.6;font:inherit}
+.field-row:has(textarea) {grid-template-columns: minmax(0, .85fr) minmax(0,1.15fr)}
+@container (max-width:815px) {
+  .task-line {grid-template-columns:minmax(160px,1.5fr) minmax(72px,.8fr) minmax(123px,1fr) 62px 48px; padding-inline:14px}
+  .task-category,.task-head span:nth-child(2) {display:none}
+  .task-tools {gap:8px;padding:10px 12px}
+  .task-filters button {padding:7px 8px}
+}
+@container (max-width:655px) {
+  .task-line {grid-template-columns:minmax(130px,1fr) 70px 52px 45px;gap:6px}
+  .task-line time,.task-head span:nth-child(4),.task-deck footer span {display:none}
+  .task-tools {gap:9px}
+  .task-filters {width:100%;justify-content:space-between;gap:0}
+  .plan-search {flex:1;width:100px}
+  .task-name {gap:7px}
+}
+@container (max-width:500px) {
+  .task-line {padding:10px;grid-template-columns:minmax(95px,1fr) 55px 46px 42px}
+  .task-icon {display:none}
+  .task-filters button {font-size:12px;padding:6px 4px;gap:3px}
+  .task-filters span {font-size:11px}
+  .task-deck footer {padding:6px 11px}
+  .task-open {gap:0;font-size:12px}
+  .task-phase {gap:4px;font-size:11px}
+}
+
+.task-switch button {cursor:pointer}
+.task-config-settings .config-toolbar {flex-wrap:wrap;gap:10px}
+.config-toolbar .input-icon {position:relative;min-width:130px;flex:1}
+.config-toolbar .input-icon input {height:36px}
+.task-config-settings .task-help-panel {margin-bottom:12px}
+.task-config-settings .task-help {line-height:1.6}
+[data-slot="select-trigger"] {min-width:0;max-width:100%}
+[data-slot="select-value"] {min-width:0;overflow:hidden;text-overflow:ellipsis}
+[data-slot="select-content"] {max-width:var(--radix-select-content-available-width)}
+[data-slot="select-item"] {overflow-wrap:anywhere}
+.task-config-settings .field-control {min-width:0}
+@media(max-width:950px){
+  .task-center {min-height:520px; height:calc(100dvh - 270px);flex:none}
+  .task-config-modern {display:flex;flex-direction:column;gap:12px}
+  .task-config-rail-slot {order:-2}
+  .task-config-directory {order:-1}
+}

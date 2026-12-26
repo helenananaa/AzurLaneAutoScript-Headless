@@ -1,16 +1,20 @@
 import { Dialog } from './Dialog'
+import { useDesktop } from '../pages/InstanceSetup'
 import type { Controls } from './useSchedulerControls'
-import { BudgetList } from '../pages/Records'
-import type { Mode, Value } from '../api/types'
+import { BudgetList } from '../pages/Budgets'
+import type { Mode } from '../api/types'
 
-const display = (v: Value) => (typeof v === 'boolean' ? (v ? '开启' : '关闭') : v)
 export function ConfirmOperation({ controls, mode }: { controls: Controls; mode: Mode }) {
   const { busy, intent, stale, confirm, setIntent } = controls
+  const desktop = useDesktop()?.data
+  const connection = desktop?.connection
+  const machine = desktop?.machines.find(item=>item.id===connection?.device)
+  const game = connection?.package==='com.YoStarEN.AzurLane' ? '美服 EN' : '国服官服'
   if (!intent) return null
-  const { action, target, changes } = intent
-  const label = target.queue
-    ? { start: '加入队列', stop: '暂停托管', save: '保存配置' }[action]
-    : { start: '启动日用', stop: '请求停止', save: '保存配置' }[action]
+  const { action, target } = intent
+  const label = target.hosted
+    ? { start: '恢复托管', stop: '暂停托管' }[action]
+    : { start: '启动日用', stop: '请求停止' }[action]
   const close = () => setIntent(undefined)
   return (
     <Dialog
@@ -33,17 +37,19 @@ export function ConfirmOperation({ controls, mode }: { controls: Controls; mode:
       }
     >
       {stale && <p className="warning">当前会话或配置已变化，关闭后请重新核对。</p>}
-      <p>
-        {target.backend} / {target.config} · 日用截止 {target.stop_local || '未设置'}
-      </p>
+      {connection?.serial ? <p className="operation-device">
+        <strong>{desktop?.remoteName || '本机'} · {machine?.name || connection.serial}</strong>
+        <span>{[game,connection.loginServer,connection.serial!==machine?.name && connection.serial].filter(Boolean).join(' · ')}</span>
+      </p> : <p>{target.backend} / {target.config}</p>}
       {mode === 'demo' && <p className="notice">演示操作只影响内存中的模拟实例。</p>}
-      {target.queue && action === 'start' && (
-        <p>加入 {target.queue.node} 的队列。槽位可用时启动，休眠后会按原生计划自动唤醒。</p>
+      {target.hosted && action === 'start' && (
+        <p>将恢复请求交给 AutoScriptCore，实际启动时间由宿主决定。</p>
       )}
-      {target.queue && action === 'stop' && <p>暂停后退出队列，取消本次自动唤醒。</p>}
+      {target.hosted && action === 'stop' && <p>由 AutoScriptCore 暂停托管，等待当前任务安全退出。</p>}
       {action === 'start' && (
         <>
-          <p>启动会重启游戏。请确认账号、区服、任务和资源额度正确，设备空闲且没有其他验证进程。</p>
+          <p>启动时会重启游戏。请核对所选设备和游戏账号。</p>
+          {target.native_settings && <p className="notice">已启用的任务会按 ALAS 设置自动购买，商品、数量和货币以任务配置为准。</p>}
           <h3>启用的任务</h3>
           <p>
             {target.tasks
@@ -51,25 +57,10 @@ export function ConfirmOperation({ controls, mode }: { controls: Controls; mode:
               .map((t) => t.title + (t.name === 'Hard' ? ' ' + target.stage : ''))
               .join('、')}
           </p>
-          <BudgetList data={target} />
+          {!target.native_settings && <BudgetList data={target} />}
         </>
       )}
       {action === 'stop' && <p>当前任务可能继续运行。ALAS 会在任务边界或等待循环中退出，请留意清理回执。</p>}
-      {action === 'save' && (
-        <>
-          <p>将更改写入此实例的持久配置，下次启动生效。</p>
-          <dl>
-            {changes?.map((c) => (
-              <div key={c.path}>
-                <dt>{c.path}</dt>
-                <dd>
-                  {display(intent.before?.[c.path] ?? '—')} → {display(c.value)}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </>
-      )}
     </Dialog>
   )
 }

@@ -14,7 +14,9 @@ param(
     [string]$ProjectInstance = 'projectlocal',
 
     [ValidateRange(1, 65535)]
-    [int]$ProjectAdbPort = 5556
+    [int]$ProjectAdbPort = 5556,
+
+    [string]$ProjectDataPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -108,6 +110,16 @@ if ($Profile -eq 'Project') {
         "ALAS_REDROID_LOCAL_OCI_TAR=$projectOci",
         "ALAS_REDROID_LOCAL_OCI_TAR_SHA256=$projectOciSha256"
     )
+    $instanceData = "$linuxHome/.local/share/alas-redroid/$ProjectInstance-data"
+    if ($ProjectDataPath) {
+        if ($ProjectDataPath -notmatch '^/(?:[A-Za-z0-9_+.-]+/)+[A-Za-z0-9_.-]+$' -or
+            $ProjectDataPath -match '/\.\.?/' -or
+            -not $ProjectDataPath.EndsWith("/$ProjectInstance-data", [StringComparison]::Ordinal)) {
+            throw 'Unrecognized Project data directory'
+        }
+        $instanceData = $ProjectDataPath
+        $profileEnvironment += "ALAS_REDROID_LOCAL_DATA=$instanceData"
+    }
     $adbPort = $ProjectAdbPort
 } elseif ($Profile -eq 'Api31') {
     $profileEnvironment = @(
@@ -203,7 +215,7 @@ switch ($Action) {
             host_class = 'windows-wsl2-x86_64-redroid'
             container_id = "alas-redroid-wsl-$ProjectInstance"
             image_manifest_digest = $projectManifestDigest
-            userdata_path = "$linuxHome/.local/share/alas-redroid/$ProjectInstance-data"
+            userdata_path = $instanceData
             project_instance = $ProjectInstance
             manager_script = $PSCommandPath
             project_artifact_directory = $projectArtifactDirectoryResolved

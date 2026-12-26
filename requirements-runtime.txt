@@ -1,0 +1,32 @@
+# Native worker, separate from the WebUI. Tested with Python 3.11 on Windows.
+numpy==2.2.1
+opencv-python-headless==5.0.0.93
+Pillow==12.3.0
+scipy==1.15.3
+rich==14.1.0
+PyYAML==6.0.1
+cached-property==1.5.2
+imageio==2.33.1
+inflection==0.5.1
+setuptools==75.1.0
+filelock==3.32.7
+adbutils==0.11.0
+uiautomator2==2.16.17
+uiautomator2cache==0.3.0.1
+pywebio==1.6.2
+psutil==7.1.0
+onepush==1.4.0
+pydantic==1.10.27
+pywin32==312; sys_platform == 'win32'
+pyelftools==0.33
+pyzmq==27.3.0
+zerorpc==0.6.3
+pycryptodome>=3.18
+lz4==4.4.5
+jellyfish==0.11.2
+prettytable==3.19.0
+pypresence==4.6.2
+retrying==1.4.2
+tqdm==4.62.3
+websockets==10.4
+av==18.1.1

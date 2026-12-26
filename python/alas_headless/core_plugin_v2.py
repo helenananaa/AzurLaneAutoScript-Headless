@@ -1,4 +1,4 @@
-"""Data-only AutoScript Host v2 adapter for the native ALAS console and queue."""
+"""Data-only AutoScript Host v2 adapter for the native ALAS console and lifecycle."""
 
 from __future__ import annotations
 
@@ -25,15 +25,15 @@ from autoscript_host.sdk_v2 import (
     validate_changes,
 )
 
-from .console.agent import MODES, QueuedInstance
 from .console.files import OPSI_LIMITS, ConsoleError
 from .console.logs import PRIVATE
 from .console.service import READ_ERRORS
+from .core_instance import CoreInstance
 from .core_plugin import create_hub, demo, factory, observe, read_settings
 
 LIMITS = {**OPSI_LIMITS, "daily_purchases": "独立购买任务数"}
 OPERATIONS = {
-    "resume": ("start", "确认设备空闲并核对账号、区服、日用额度和截止时间后恢复排队？"),
+    "resume": ("start", "确认设备空闲并核对账号、区服、消费设置后恢复排队？"),
     "pause": ("stop", "暂停托管并等待正在运行的原生任务安全交接？"),
 }
 # The native log tail filters credentials and Windows paths. Also reject shell
@@ -80,42 +80,44 @@ def _resources(view):
     ]
     budgets = dict(item.split("=") for item in view["budgets"])
     sorties = budgets.get("ALAS_SEMANTIC_CAMPAIGN_SORTIE_BUDGET")
-    return [
-        *counts,
-        _fact("sorties", "每任务出击上限", int(sorties) if sorties is not None else None, "次"),
-        _fact(
-            "remaining",
-            "最近任务结束时剩余出击额度",
-            report["sorties_left"],
-            "次",
-            hint="最近任务未报告剩余额度",
-            stale=report["stale"],
-        ),
-        _fact("cutoff", "日用截止（本地）", view["stop_local"]),
-        _fact("stage", "困难关卡", view["stage"]),
-        _fact("oil", "石油", None, hint="调度收据没有可核对的石油余额"),
-        _fact("coins", "物资", None, hint="调度收据没有可核对的物资余额"),
-    ]
+    if sorties is not None:
+        counts.append(_fact("sorties", "每任务出击上限", int(sorties), "次"))
+    if not view.get("native_settings") or report["sorties_left"] is not None:
+        counts.append(
+            _fact(
+                "remaining",
+                "上次收据的剩余出击额度",
+                report["sorties_left"],
+                "次",
+                hint="最近任务未报告剩余额度",
+                stale=report["stale"],
+            )
+        )
+    values = (view.get("game") or {}).get("values", {})
+    resources = []
+    for key, label in (("oil", "石油"), ("coins", "物资"), ("gems", "钻石"), ("cubes", "魔方")):
+        item = values.get(key, {})
+        if item.get("current") or "value" not in item:
+            resources.append(_fact(key, label, item.get("value"), hint=f"未读取到{label}余额"))
+        else:
+            resources.append(Resource(key, label, item["value"], "", status="stale", hint="上次观测值"))
+    return [*counts, _fact("stage", "困难关卡", view["stage"]), *resources]
 
 
 def _budgets(view, resources):
     if not view["backend"]:
         return Page("budgets", "运行额度", [], status="unavailable", hint="无法核对运行包")
-    report = view["report"]
-    facts = Facts(
-        "plan",
-        "日用计划",
-        [
-            *(r for r in resources if r.id in {"sorties", "remaining", "cutoff", "stage"}),
-            _fact(
-                "deadline",
-                "收据截止（本地）",
-                report["stop_at"],
-                hint="收据未提供截止时间",
-                stale=report["stale"],
-            ),
-        ],
-    )
+    native = view.get("native_settings")
+    plan_keys = {"stage"} if native else {"sorties", "remaining", "stage"}
+    facts = Facts("plan", "日用计划", [r for r in resources if r.id in plan_keys])
+    if native:
+        return Page(
+            "budgets",
+            "运行计划",
+            [facts],
+            "Gauge",
+            hint="出击、资源使用、购买和停止条件由各任务的 ALAS 配置决定。",
+        )
     rows = []
     for entry in view["budgets"][:2000]:
         name, amount = entry.split("=")
@@ -181,10 +183,9 @@ def _records(report, resources):
     return Page("records", "执行记录", [stats, records], "History", resources[0].status, resources[0].hint)
 
 
-def _instance(view, device, mode, policy):
-    queue = view.get("queue")
+def _instance(view, device, mode):
     report = view["report"]
-    state = queue["native_state"] if queue else report["state"]
+    state = report["state"]
     fields = [
         Resource("device", "设备", device),
         Resource("mode", "接入方式", mode),
@@ -192,22 +193,9 @@ def _instance(view, device, mode, policy):
         _fact("current", "当前任务", report["current_task"], hint="未报告正在执行的任务"),
         _fact("last", "最近原生命令", report["last_command"], hint="暂无记录", stale=report["stale"]),
     ]
-    if queue and policy:
-        fields.extend(
-            [
-                Resource("policy", "调度模式", MODES[queue["mode"]]),
-                Resource("phase", "托管状态", queue["phase"]),
-                Resource("priority", "优先级", queue["priority"]),
-                Resource("slots", "节点槽位占用", f"{queue['used']}/{queue['slots']}"),
-                Resource("closing", "节点正在退出", queue["closing"]),
-                Resource("idle-release", "空闲让位阈值", policy.idle_release, "秒"),
-                Resource("prewarm", "提前唤醒", policy.prewarm, "秒"),
-                Resource("session", "轮换时间片上限", policy.max_session, "秒"),
-            ]
-        )
     cells = [
         Cell("edit", "配置保存", "可保存" if view["can_edit"] and mode != "观测" else "只读"),
-        Cell("daily", "日用配置", "仅允许已审核的字段和任务"),
+        Cell("daily", "任务配置", "使用已安装的 ALAS 菜单和参数"),
         Cell("dispatch", "任务执行", "由 ALAS 原生调度决定顺序和重试"),
     ]
     components = [Facts("status", "实例与托管", fields), Grid("limits", "运行限制", cells, 3)]
@@ -266,7 +254,7 @@ def _configuration(channel, observe):
 def _console(channel, device, *, demo, observe):
     instance = channel.instance
     mode = "观测" if observe else "演示" if demo else "托管"
-    managed = not (observe or demo) and isinstance(instance, QueuedInstance) and instance.control_enabled
+    managed = not (observe or demo) and isinstance(instance, CoreInstance) and instance.control_enabled
     label = "碧蓝航线 · 日用" if demo else instance.label
     if PRIVATE_TEXT.search(label) or PRIVATE.search(label):
         label = f"碧蓝航线 · 实例 {channel.id + 1}"
@@ -309,11 +297,10 @@ def _console(channel, device, *, demo, observe):
     def workspace():
         view = channel.state(-1)
         resources = _resources(view)
-        policy = None if observe else instance.node.policy
         pages = [
             _budgets(view, resources),
             _records(view["report"], resources),
-            _instance(view, device, mode, policy),
+            _instance(view, device, mode),
         ]
         return Workspace(resources, pages, actions(view))
 
