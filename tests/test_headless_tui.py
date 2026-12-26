@@ -75,7 +75,12 @@ def test_controls_cancel_confirm_and_detach():
             await wait_ready(app, pilot)
             await pilot.press("x")
             assert isinstance(app.screen, Confirm)
-            assert app.focused.id == "cancel"
+            # Textual may publish the modal before it assigns AUTO_FOCUS.
+            for _ in range(50):
+                if app.focused is not None:
+                    break
+                await pilot.pause(0.05)
+            assert app.focused is app.screen.query_one("#cancel", Button)
             await pilot.press("enter")
             assert app.instances[0].running
             await pilot.press("x", "y")
