@@ -123,7 +123,7 @@ export function DevicePage({store,refreshing,setup}:{store:SetupStore;refreshing
           <span className="machine-icon">{m.kind==='redroid'?<Box/>:m.kind==='mumu'?<Smartphone/>:<Laptop/>}</span>
           <div className="machine-info">
             <h2>{m.name}<span className={'machine-state '+(on&&!scanning?'ok':'')}>{state}</span></h2>
-            <p>{platformName(m.kind,data.assets.linux)}{m.index!=null?' '+m.index:''}{m.androidVersion?' · Android '+m.androidVersion:''} · {m.serial}{m.project && m.distro!=='Linux' && ' · '+m.distro}</p>
+            <p>{m.sshPort?'SSH 隧道 · 远程 ADB '+m.sshPort:platformName(m.kind,data.assets.linux)}{m.index!=null?' '+m.index:''}{m.androidVersion?' · Android '+m.androidVersion:''} · {m.serial}{m.project && m.distro!=='Linux' && ' · '+m.distro}</p>
           </div>
           <div className="device-actions">
             {on && !m.login && primary!=='installGame' && !restore && tool('installGame')}
@@ -144,6 +144,7 @@ export function DevicePage({store,refreshing,setup}:{store:SetupStore;refreshing
               value:key,label:<>{clientLabels[key]}<small>{clientStatus(m,key)}</small></>
             }))}/>
           <div className="machine-facts">
+          {m.sshStatus&&<span>{m.sshStatus}</span>}
           {m.installed!==false && <span className={m.driverRefused?'client-warning':''}>
             {m.recover && !m.null?'需要恢复图形设置':m.null?'已设置 ANGLE NULL':system||mumu12?'普通渲染':m.driverRefused?'外部驱动不兼容':!m.supported?'无渲染需转译镜像':m.routingKnown?'普通渲染':'图形设置待检测'}
           </span>}

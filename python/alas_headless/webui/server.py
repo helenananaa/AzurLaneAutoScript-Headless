@@ -109,10 +109,15 @@ def create_app(hub: ConsoleHub, port: int, *, dist: Path | None = DIST, workspac
 
     @asynccontextmanager
     async def lifespan(_app):
+        hosts = getattr(_app.state, "hosts", None)
+        if hosts:
+            hosts.restore()
         worker = asyncio.create_task(maintain_logs()) if workspace else None
         try:
             yield
         finally:
+            if hosts:
+                hosts.close()
             if worker:
                 worker.cancel()
                 with suppress(asyncio.CancelledError):

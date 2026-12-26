@@ -169,7 +169,7 @@ export function InstanceTabs({ instances, standalone, pending, hideCreate }: { i
         )
       })}
       {standalone && !hideCreate && <button type="button" className="instance-tab-create" aria-label="新建配置"
-        disabled={!store || pending || store.busy || store.data.running} title="新建配置"
+        disabled={!store || pending || (!store.offline && (store.busy || store.data.running))} title="新建配置"
         onClick={()=>{store?.clear();setCreating(true)}}><Plus size={15}/></button>}
       {problem&&<Dialog title="未能切换配置" close={()=>setProblem('')}><p role="alert">{problem}</p></Dialog>}
       {creating && store && <CreateProfile store={store} close={()=>setCreating(false)}/>}

@@ -122,6 +122,8 @@ def test_detect_existing_redroid_is_passive_and_skips_unrelated_ports(monkeypatc
     monkeypatch.setattr(host, "linux", inventory)
     assert linux.docker_endpoints() == ["127.0.0.1:5756"]
     assert len(seen) == 1 and "ps" in seen[0]
+    assert linux.docker_endpoints("Ubuntu-22.04") == ["127.0.0.1:5756"]
+    assert seen[-1][0] == "Ubuntu-22.04"
 
 
 def test_native_linux_capabilities_not_advertised_when_unavailable(monkeypatch, tmp_path):

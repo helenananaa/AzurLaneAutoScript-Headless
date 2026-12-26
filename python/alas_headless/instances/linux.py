@@ -177,9 +177,9 @@ def public_locations(home):
     return rows
 
 
-def docker_endpoints():
+def docker_endpoints(distro="Linux"):
     """Discover existing published Redroid endpoints without contacting or starting a guest."""
-    raw = host.linux("Linux", *host.DOCKER, "ps", "--filter", "publish=5555", "--format",
+    raw = host.linux(distro, *host.DOCKER, "ps", "--filter", "publish=5555", "--format",
                      "{{.Names}} {{.Image}} {{.Ports}}")
     ports = set()
     for row in raw.splitlines():

@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from ..config_sync import profile_lock
 from ..console.files import ConsoleError, check, read_json
 from ..instances import host, profiles, sources
-from . import deploy, offline, transport
+from . import adb_tunnel, deploy, offline, transport
 from .profile_exchange import Assignment, assign
 
 SCHEMA = "alas-headless.remote-hosts/v1"
@@ -33,7 +33,8 @@ class Target(BaseModel):
 
 class Operation(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    action: Literal["routeProfile", "fingerprint", "key", "connect", "deploy", "update", "transfer", "start", "forget", "disconnect", "detect"]
+    action: Literal["routeProfile", "fingerprint", "key", "connect", "tunnel", "detachTunnel", "deploy", "update", "transfer", "start", "forget", "disconnect", "detect"]
+    adbPort: int | None = Field(default=None, ge=1024, le=65535)
     id: str = Field(default="", pattern="^[a-f0-9]{16}$")
     target: Target | None = None
     assignment: Assignment | None = None
@@ -67,6 +68,8 @@ class Registry:
         self.lock = threading.RLock()
         self.job = None
         self.links = {}
+        self.tunnels = {}
+        self.tunnel_errors = {}
         self.status = {}
         self.entries = {}
         self.version = None
@@ -164,7 +167,15 @@ class Registry:
                                  connected=link is not None,
                                  ready=bool(link and link.ready)))
             assets = self.workspace.assets
-            return {"hosts": rows, "distros": self.distros, "job": self.job, "windows": os.name == "nt",
+            tunnels = []
+            for key, item in self.workspace.library.items.items():
+                if "tunnel" in item:
+                    tunnel = self.tunnels.get(key)
+                    tunnels.append(dict(**item["tunnel"]["host"], id=key, adbPort=item["tunnel"]["port"],
+                                        serial=item["runtime"]["serial"], connected=bool(tunnel and tunnel.link),
+                                        maintaining=bool(tunnel),
+                                        status=tunnel.status if tunnel else self.tunnel_errors.get(key, "未连接")))
+            return {"hosts": rows, "tunnels": tunnels, "distros": self.distros, "job": self.job, "windows": os.name == "nt",
                     "media": {key: bool(assets.get(key)) for key in ("observer", "image", "enImage")}}
 
     def require(self, key, ready=True, *, writing=False):
@@ -198,8 +209,135 @@ class Registry:
         with self.lock:
             self.job = {**self.job, "busy": False, "success": True, **result}
 
+    def _keyfile(self, spec, cmd):
+        if spec["auth"] != "key":
+            return None
+        check(self.key_file and cmd.keyId == self.key_id, "请重新选择本机 SSH 私钥。")
+        file = self.key_file
+        self.key_id, self.key_file = "", None
+        return file
+
+    def restore(self):
+        """Only the agent/default-key mode can resume without a fresh secret."""
+        for key, item in self.workspace.library.items.items():
+            entry = item.get("tunnel")
+            if not entry or entry.get("paused"):
+                continue
+            try:
+                spec = Target.model_validate(entry["host"]).model_dump()
+                if spec["auth"] != "agent":
+                    self.tunnel_errors[key] = "请在管理主机中重新提供 SSH 凭据"
+                    continue
+                self._resume(key, item, spec, entry["port"], background=True)
+            except (OSError, ValueError, KeyError, TypeError):
+                self.tunnel_errors[key] = "无法恢复隧道，请核对设备和本机端口"
+
+    def release(self, key):
+        tunnel = self.tunnels.pop(key, None)
+        self.tunnel_errors.pop(key, None)
+        if tunnel:
+            tunnel.close()
+
+    def close(self):
+        for key in list(self.tunnels):
+            self.release(key)
+        for link in self.links.values():
+            link.close()
+        self.links.clear()
+
+    def check_tunnel(self, item):
+        tunnel = self.tunnels.get(item["id"])
+        check(tunnel and tunnel.serial == item["runtime"]["serial"] and tunnel.link,
+              "SSH 隧道未连接，请在实例管理中检查连接状态。")
+
+    def _resume(self, key, item, spec, port, *, password=None, file=None, background=False, sock=None):
+        check(spec["kind"] == "ssh" and spec["user"] and re.fullmatch(r"SHA256:[a-zA-Z0-9+/]{43}", spec["fingerprint"]),
+              "请填写 SSH 用户名并核对主机指纹。")
+        host.endpoint(f"127.0.0.1:{port}")
+        runtime = item["runtime"]
+        check(runtime["backend"] == "external-adb" and runtime["serial"].startswith("127.0.0.1:"),
+              "SSH 实例的本机地址无效。")
+        self.release(key)
+        sock = sock or adb_tunnel.listener(int(runtime["serial"].split(":")[1]))
+        tunnel = adb_tunnel.AdbTunnel(spec, port, sock, runtime["adb"], password, file)
+        try:
+            tunnel.start(background=background)
+        except Exception:
+            tunnel.close()
+            raise
+        self.tunnels[key] = tunnel
+
+    def _tunnel(self, cmd):
+        from ..instances.commands import AddDevice
+
+        ws = self.workspace
+        # Connect outside the workspace lock. Revalidate before publishing a
+        # device so slow SSH handshakes cannot block task views or overwrite edits.
+        with ws.lock:
+            check(not (ws.job and ws.job["busy"]) and not ws.handing_off() and not ws.updating,
+                  "请等待设备操作完成。")
+            revision = ws.revision
+            key = cmd.id
+            if key:
+                item = ws.library.get(key)
+                check("tunnel" in item and not item.get("login"), "请先结束临时登录或重新选择 SSH 实例。")
+                if ws.active:
+                    view = ws.hub.at(0).instance.snapshot()
+                    if view.bundle and view.bundle.serial == item["runtime"]["serial"]:
+                        ws._idle()
+                if cmd.action == "detachTunnel":
+                    item["tunnel"]["paused"] = True
+                    ws.library.save(item)
+                    self.release(key)
+                    ws.revision = secrets.token_urlsafe(18)
+                    return {"message": "已断开隧道，保留实例和模板。"}
+                spec = Target.model_validate(item["tunnel"]["host"]).model_dump()
+                port = item["tunnel"]["port"]
+            else:
+                check(cmd.action == "tunnel" and cmd.target and cmd.adbPort, "请填写远程实例的 ADB 端口。")
+                spec = cmd.target.model_dump()
+                port = cmd.adbPort
+                check(not any(row["tunnel"]["port"] == port and
+                              all(row["tunnel"]["host"][k] == spec[k] for k in ("address", "port"))
+                              for row in ws.library.items.values() if "tunnel" in row),
+                      "此 SSH 实例已添加，请在管理主机中重新连接。")
+            file = self._keyfile(spec, cmd)
+            sock = None
+            if not key:
+                selected = ws._discover()
+                check(selected.adb, "请先在软件设置中准备本机 ADB。")
+                reserved = ws._reserved() | {host.ADB_PORT}
+                reserved.update(int(d["serial"].split(":")[1]) for d in host.devices(selected.adb)
+                                if d["serial"].startswith("127.0.0.1:"))
+                sock = adb_tunnel.listener(reserved=reserved)
+                try:
+                    serial = f"127.0.0.1:{sock.getsockname()[1]}"
+                    request = AddDevice(action="machine", kind="adb", name=spec["name"], serial=serial, revision=revision)
+                    item = ws.library.build(request, selected, reserved, self.progress)
+                    key = item["id"]
+                except Exception:
+                    sock.close()
+                    raise
+        self.progress("正在验证 SSH 并建立本机 ADB 隧道")
+        try:
+            self._resume(key, item, spec, port, password=cmd.password.get_secret_value() if cmd.password else None,
+                         file=file, sock=sock)
+            with ws.lock:
+                check(ws.revision == revision and not ws.handing_off(), "设备配置已变化，请重试。")
+                item["tunnel"] = {"host": spec, "port": port}
+                ws.library.save(item)
+                ws.revision = secrets.token_urlsafe(18)
+        except Exception:
+            if sock:
+                sock.close()
+            self.release(key)
+            raise
+        return {"target": key, "message": "SSH 隧道已建立。请在本机模板中选择该实例。"}
+
     def _perform(self, cmd):
         action = cmd.action
+        if action in ("tunnel", "detachTunnel"):
+            return self._tunnel(cmd)
         if action == "routeProfile":
             return assign(self, cmd.id, cmd.assignment)
         if action == "detect":
@@ -230,11 +368,7 @@ class Registry:
             if spec["kind"] == "ssh":
                 check(spec["user"] and re.fullmatch(r"SHA256:[a-zA-Z0-9+/]{43}", spec["fingerprint"]),
                       "请填写 SSH 用户名并核对主机指纹。")
-            file = None
-            if spec["auth"] == "key":
-                check(self.key_file and cmd.keyId == self.key_id, "请重新选择本机 SSH 私钥。")
-                file = self.key_file
-                self.key_id, self.key_file = "", None
+            file = self._keyfile(spec, cmd)
             self.progress("正在验证连接并检测运行环境")
             link = transport.Link(spec, cmd.password.get_secret_value() if cmd.password else None, file)
             try:

@@ -110,6 +110,7 @@ def public(item, online=None):
         }
     # The flat fields are a compatibility snapshot for already open v1 tabs.
     return {"id": item["id"], "kind": item["kind"], "name": item["name"],
+            **({"sshPort": item["tunnel"]["port"]} if item.get("tunnel") else {}),
             "serial": runtime["serial"], "client": client, "clients": clients, **clients[client],
             "androidVersion": item.get("androidVersion", ""),
             "project": runtime.get("project_instance", ""), "distro": item.get("distro") or runtime.get("distro", ""),

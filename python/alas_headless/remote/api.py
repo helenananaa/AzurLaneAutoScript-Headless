@@ -33,6 +33,7 @@ def relay(link, path, session=None, data=None, *, bulk=False):
 
 def register(app, workspace, key):
     hosts = Registry(workspace)
+    workspace.remote_hosts = hosts
     app.state.hosts = hosts
     listeners: dict[asyncio.Event, str] = {}
 

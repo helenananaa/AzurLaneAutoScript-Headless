@@ -100,7 +100,7 @@ function Form({store,conn,pending}:{store:SetupStore;conn:Connection;pending:boo
         actions={<a className="text-button" href={hardwareUrl}>实例管理<ChevronRight size={14}/></a>}/>
       {store.directory.hosts.length>1&&<div className="field-row">
         <div className="field-label"><label className="field-name" htmlFor="profile-host">运行主机</label>
-          <p>在所选主机上保存并运行这份配置。</p></div>
+          <p>{target?'在所选主机上独立调度。':'本机保存配置和日志，支持本地、WSL 和 SSH 实例。'}</p></div>
         <div className="field-control"><Select id="profile-host" aria-label="运行主机" value={target}
           disabled={busy||pending||working||source.running} onChange={e=>void chooseHost(e.target.value)}>
           {store.directory.hosts.map(host=><option key={host.id} value={host.id} disabled={!host.ready}>
@@ -111,7 +111,7 @@ function Form({store,conn,pending}:{store:SetupStore;conn:Connection;pending:boo
       {failure&&<p role="alert" className="setup-note bad">{failure}</p>}
       <div className="field-row">
         <div className="field-label"><label className="field-name" htmlFor="device-target">模拟器地址</label>
-          <p>{machine ? machine.serial : "同一模拟器可以用于多份配置。"}</p></div>
+          <p>{machine?.sshPort?'本机调度 · SSH 转发至远端 ADB '+machine.sshPort:machine ? machine.serial : "同一模拟器可以用于多份配置。"}</p></div>
         <div className="field-control">
           <Select id="device-target" aria-label="模拟器地址" disabled={locked} value={device}
             onChange={e=>{

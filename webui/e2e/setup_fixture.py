@@ -109,6 +109,11 @@ def fixture(home, stack):
         patch.object(emulators, "avd_spec", return_value={"avd": "fixture", "port": 5558, "sdk": "fake"}),
         patch("alas_headless.instances.packages.download", return_value=home / "scrcpy.exe"),
         patch.object(host, "devices", return_value=[{"serial": "127.0.0.1:5555", "state": "device"}]),
+        patch.object(host, "distros", return_value=["Ubuntu-22.04"]),
+        patch("alas_headless.remote.transport.inspect_key", return_value="SHA256:" + "A" * 43),
+        patch("alas_headless.remote.transport.Link",
+              side_effect=lambda *args: SimpleNamespace(close=lambda: None)),
+        patch("alas_headless.remote.adb_tunnel.AdbTunnel._maintain", return_value=None),
         patch.object(host, "inspect_host", return_value={"port": 5568, "distro": "Ubuntu-22.04", "error": "",
                      "distros": ["Ubuntu-22.04"], "projects": [{"name": "demo", "port": 5556, "state": "exited"}]}),
         patch("alas_headless.instances.workspace._notification"),
@@ -161,4 +166,4 @@ def attach_peer(app, local, stack):
     key = "a" * 16
     spec = {"name": "测试 Linux", "kind": "wsl", "address": "Ubuntu", "service": 28574}
     registry.entries[key] = spec
-    registry.links[key] = SimpleNamespace(spec=spec, client=None, secret="", ready=True, request=request)
+    registry.links[key] = SimpleNamespace(spec=spec, client=None, secret="", ready=True, request=request, close=lambda: None)

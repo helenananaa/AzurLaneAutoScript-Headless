@@ -97,6 +97,7 @@ class Workspace:
             if key and (not self.active or not fallback):
                 self.active = key
         self.library = Library(self.home)
+        self.remote_hosts = None
         self.seed_directory = seed.directory if seed else None
         for name, directory in self.entries.values():
             try:
@@ -129,9 +130,15 @@ class Workspace:
         item = self.library.get(key) if key else self.library.by_address(bundle.serial)
         if not item:
             return
+        self._check_tunnel(item)
         check(not item.get("login"), "请在实例管理中结束临时登录，再启动调度。")
         check(not item.get("pending"), "请在实例管理中先完成模拟器启动。")
         check(bundle.serial == item["runtime"]["serial"], "当前设备地址已变化，请刷新实例管理再启动。")
+
+    def _check_tunnel(self, item):
+        if item and item.get("tunnel"):
+            check(self.remote_hosts, "SSH 实例需要本机 Web 控制台。")
+            self.remote_hosts.check_tunnel(item)
 
     def _refresh_addresses(self):
         # MuMu can allocate a new loopback port on start. Its index alone can
@@ -173,6 +180,7 @@ class Workspace:
                 continue
             try:
                 with endpoint_lock(serial):
+                    self._check_tunnel(item)
                     operations.check_target(item)
                     status = operations.inventory(device.backend_for(item["runtime"]))
             except (device.RuntimeBackendError, *READ_ERRORS, subprocess.SubprocessError):
@@ -300,6 +308,12 @@ class Workspace:
                     "job": self.job, "imported": {"id": self.import_id, "name": self.import_name},
                     "profiles": [{"id": k, "name": name} for k, (name, _) in self.entries.items()],
                     "connection": None, "running": False}
+            if self.remote_hosts:
+                for machine in data["machines"]:
+                    if machine.get("sshPort"):
+                        tunnel = self.remote_hosts.tunnels.get(machine["id"])
+                        machine["online"] = bool(tunnel and tunnel.online)
+                        machine["sshStatus"] = tunnel.status if tunnel else "请在管理主机中连接 SSH"
             if self.active:
                 view = view or self.hub.at(0).instance.snapshot()
                 data["running"] = bool(view.report.state in ("starting", "running", "stopping"))
@@ -484,6 +498,7 @@ class Workspace:
 
     def _device(self, action):
         bundle, _ = Bundle.load(self.entries[self.active][1])
+        self._check_tunnel(self.library.by_address(bundle.serial))
         with control.native_owner(bundle):
             self._idle()
             check(Bundle.load(bundle.directory)[0] == bundle, "实例配置已变化，请重试。")
@@ -639,6 +654,7 @@ class Workspace:
             spec = spec.model_copy(update={"client": "cn"})
         if spec.source:
             origin = self.library.get(spec.source, spec.client)
+            self._check_tunnel(origin)
             check(spec.kind in ("avd", "kvm", "redroid") and spec.game,
                   "从已有游戏安装需要新建模拟器。")
             check(origin.get("installed") is not False, "来源设备没有安装所选客户端。")
@@ -725,6 +741,7 @@ class Workspace:
         if operation in ("resources", "importGame"):
             check(source and source != key, "请选择另一个来源实例。")
             origin = self.library.get(source, client)
+            self._check_tunnel(origin)
             check(not origin.get("login"), "请先关闭来源设备的临时登录窗口。")
         if operation == "forget":
             check(not item.get("systemAngle"), "请先恢复此设备各客户端的正常渲染。")
@@ -733,7 +750,10 @@ class Workspace:
                 check(read_json(path / "manifest.json", "配置")[0].get("device_id") != key,
                       "该设备仍被配置选用，请在 ALAS 设置中先解除连接。")
             self.library.save(item, remove=True)
+            if self.remote_hosts and item.get("tunnel"):
+                self.remote_hosts.release(key)
             return "已从列表移除。磁盘和游戏数据未删除。"
+        self._check_tunnel(item)
         selected = self._discover()
         if operation in ("installGame", "importGame", "prepare", "enable") and not selected.python:
             install.prepare_worker(self.home / "runtime/python", self._progress)

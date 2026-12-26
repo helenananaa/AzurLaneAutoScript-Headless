@@ -196,6 +196,12 @@ def capabilities(sources, distro="", reserved=()):
         info = host.inspect_host(distro, reserved)
         check(not info["error"], info["error"])
         result.update(projects=info["projects"], port=info["port"])
+        # Offer already published WSL ports without taking over the container.
+        from .linux import docker_endpoints
+        try:
+            result["published"] = docker_endpoints(distro)
+        except (ConsoleError, OSError):
+            pass
         check(sources.artifact or sources.choices.get("enImage"), "请先选择已构建的 Redroid 镜像。")
         result["available"].append("redroid")
     except (ConsoleError, OSError) as exc:

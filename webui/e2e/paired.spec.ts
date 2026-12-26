@@ -1,5 +1,21 @@
 import { test, expect } from '@playwright/test'
 
+test('new templates default to the desktop even while viewing the independent peer',async({page})=>{
+  await page.goto('/?host='+'a'.repeat(16)+'#/i/0/tasks')
+  const tabs=page.getByRole('navigation',{name:'切换配置'})
+  await expect(tabs.getByRole('button',{name:'AAA',exact:true})).toBeVisible()
+  await tabs.getByRole('button',{name:'新建配置'}).click()
+  const dialog=page.getByRole('dialog')
+  await expect(dialog.getByRole('combobox',{name:'调度位置'})).toContainText('本机调度')
+  await dialog.getByLabel('配置名称').fill('桌面默认')
+  await dialog.getByRole('button',{name:'创建',exact:true}).click()
+  await expect(page).toHaveURL(/\/#\/i\/0\/task\/Alas$/)
+  await expect(page.locator('.profile-tab.current')).toContainText('桌面默认')
+  await tabs.getByRole('button',{name:'删除配置 桌面默认'}).click()
+  await page.getByRole('dialog').getByRole('button',{name:'确认删除',exact:true}).click()
+  await expect(page.locator('.profile-tab.current')).toContainText('AAA')
+})
+
 test('browsing another device host preserves the profile, binding moves only selected ALAS tasks', async ({page})=>{
   test.setTimeout(60000)
   page.setDefaultTimeout(6000)
