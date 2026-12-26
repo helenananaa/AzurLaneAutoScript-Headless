@@ -1,7 +1,7 @@
 import os, sys, json, dataclasses, time
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
-UP = Path('H:/program/AzurLaneAutoScript-alas-topdown-live')
+UP = Path('D:/projects/AzurLaneAutoScript-alas-topdown-live')
 OUT = Path(__file__).with_suffix('.json')
 sys.path[:0] = [str(ROOT/'python'), str(UP)]
 os.chdir(UP)

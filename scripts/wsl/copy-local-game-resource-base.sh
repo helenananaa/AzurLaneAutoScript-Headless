@@ -12,7 +12,7 @@ jobs=${3:-8}
 container=alas-redroid-wsl-projectlocal
 docker_config=/home/helenanana/.config/alas-redroid/docker
 
-[[ $source_root == /mnt/h/program/AzurLaneAutoScript-Headless-localdata/game-cn-9.7.10-files/files ]] || {
+[[ $source_root == /mnt/d/projects/AzurLaneAutoScript-Headless-localdata/game-cn-9.7.10-files/files ]] || {
     echo "unexpected retained resource source: $source_root" >&2
     exit 1
 }

@@ -281,7 +281,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("start","serve","status","ready","stop","reconnect"))
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--domain", type=Path, default=Path('/mnt/e/Runtime/ALAS/android-build-domain.kvm.local.json'))
+    parser.add_argument("--domain", type=Path, default=Path('/mnt/d/Runtime/ALAS/android-build-domain.kvm.local.json'))
     parser.add_argument("--profile", type=Path, default=ROOT/'integration/runtime/kvm-image-build-profile.example.json')
     parser.add_argument("--android-only", action="store_true")
     parser.add_argument("--service-only", action="store_true",

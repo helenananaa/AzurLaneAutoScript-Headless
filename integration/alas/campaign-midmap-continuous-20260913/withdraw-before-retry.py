@@ -1,6 +1,6 @@
 from pathlib import Path
 import os,sys,json,shutil,dataclasses
-root=Path.cwd(); up=Path('H:/program/AzurLaneAutoScript-alas-topdown-live')
+root=Path.cwd(); up=Path('D:/projects/AzurLaneAutoScript-alas-topdown-live')
 out=root/'integration/alas/campaign-midmap-continuous-20260913/withdraw-before-retry.json'
 name='semantic_midmap_cleanup_20260913'; cfg=up/'config'/f'{name}.json'
 shutil.copyfile(up/'config/semantic_e2e.json',cfg)

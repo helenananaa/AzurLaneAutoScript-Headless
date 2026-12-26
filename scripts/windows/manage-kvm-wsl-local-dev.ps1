@@ -5,7 +5,7 @@ param(
     [string]$Distro = 'ALAS-Android-Build',
     [string]$User = 'alas-kvm-build',
     [string]$Config,
-    [string]$Domain = 'E:\Runtime\ALAS\android-build-domain.kvm.local.json',
+    [string]$Domain = 'D:\Runtime\ALAS\android-build-domain.kvm.local.json',
     [string]$Profile,
     [switch]$AndroidOnly
 )
@@ -14,7 +14,7 @@ $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if (-not $Config) { $Config = Join-Path $repoRoot 'integration\runtime\local-kvm-20260907\runtime-config.json' }
 if (-not $Profile) { $Profile = Join-Path $repoRoot 'integration\runtime\kvm-image-build-profile.example.json' }
 if ($Action -eq 'Start') {
-    & 'E:\Runtime\ALAS\Mount-ALASBuildDisks.ps1' | Out-Host
+    & 'D:\Runtime\ALAS\Mount-ALASBuildDisks.ps1' | Out-Host
 }
 $windowsPaths = @((Join-Path $repoRoot 'scripts\python\manage_kvm_local_dev.py'), $Config, $Domain, $Profile) |
     ForEach-Object { (Resolve-Path -LiteralPath $_).Path.Replace('\', '/') }
