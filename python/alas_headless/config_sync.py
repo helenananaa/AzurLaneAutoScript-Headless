@@ -55,7 +55,7 @@ def _version(path):
 
 
 @contextmanager
-def sync_native_config(config_class, name: str, path: Path):
+def sync_native_config(config_class, name: str, path: Path, *, suspended=None):
     """Cover every ALAS config instance, including campaign copies and reloads."""
     load = config_class.load
     save = config_class.save
@@ -97,7 +97,29 @@ def sync_native_config(config_class, name: str, path: Path):
             return True
         return should_reload(config)
 
-    originals = {key: vars(config_class).get(key) for key in ("load", "save", "should_reload")}
+    methods = ["load", "save", "should_reload"]
+    if suspended is not None:
+        get_next_task = config_class.get_next_task
+        methods.append("get_next_task")
+
+        def filtered_queue(config):
+            if config.config_name != name or not suspended:
+                return get_next_task(config)
+            # The original queue builder already excludes unavailable commands.
+            # Keep this run's suspensions separate from its per-pass skip set.
+            previous = getattr(config, "_semantic_unavailable_tasks", set())
+            config._semantic_unavailable_tasks = previous | suspended
+            try:
+                result = get_next_task(config)
+                if any(t.command in suspended for t in config.pending_task + config.waiting_task):
+                    raise RuntimeError("此 ALAS 版本无法排除已隔离的任务，已停止调度")
+                return result
+            finally:
+                config._semantic_unavailable_tasks = previous
+
+    originals = {key: vars(config_class).get(key) for key in methods}
+    if suspended is not None:
+        config_class.get_next_task = filtered_queue
     config_class.load, config_class.save, config_class.should_reload = read, write, changed
     try:
         yield

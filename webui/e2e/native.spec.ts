@@ -60,6 +60,21 @@ test('all installed ALAS task panels render with matching labels and controls', 
   expect(errors).toEqual([])
 })
 
+test('task failure isolation is opt-in, saved per profile and reversible', async ({page}) => {
+  await page.goto('/#/i/0/tasks')
+  const isolation=page.getByRole('switch',{name:'报错自动停用单个任务'})
+  await expect(isolation).not.toBeChecked()
+  await isolation.click()
+  await expect(page.getByText('已自动保存')).toBeVisible()
+  await expect(page.getByText(/30 分钟内第 3 个不同任务/)).toBeVisible()
+  await page.reload()
+  await expect(isolation).toBeChecked()
+  await isolation.click()
+  await expect(page.getByText('已自动保存')).toBeVisible()
+  await page.reload()
+  await expect(isolation).not.toBeChecked()
+})
+
 test('native large import, persistence and restore without identity or notification values', async ({page}) => {
   await page.goto('/#/i/0/tasks')
   const doc = await metadata(page)

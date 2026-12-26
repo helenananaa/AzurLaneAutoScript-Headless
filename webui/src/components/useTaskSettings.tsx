@@ -13,7 +13,8 @@ type Commit = { revision: string; sent: Draft }
 function canRebase(doc: Settings, next: Settings, edits: Draft, commit?: Commit) {
   if (!doc.live_run || doc.live_run !== next.live_run || !next.writable) return false
   const fields = (settings: Settings) => new Map([...settings.panels.flatMap(panel =>
-    panel.groups.flatMap(group => group.items)), ...(settings.priority ? [settings.priority] : [])]
+    panel.groups.flatMap(group => group.items)), ...(settings.priority ? [settings.priority] : []),
+    ...(settings.failureIsolation ? [settings.failureIsolation] : [])]
     .map(field => [field.path, field] as const))
   const before = fields(doc)
   const after = fields(next)

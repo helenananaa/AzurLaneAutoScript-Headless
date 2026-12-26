@@ -23,7 +23,7 @@ const labels = { running: '执行中', pending: '已到期', waiting: '已排期
 const filters = ['全部', '已启用', '已到期', '未启用'] as const
 
 function schedule(task: Task, today: string) {
-  if (!task.enabled || task.state === 'running') return '—'
+  if (!task.enabled || task.state === 'running' || task.state === 'disabled') return '—'
   const [date, time] = task.nextRun.split(' ')
   if (date === '2020-01-01') return '首次执行'
   return (date === today ? '今天' : date) + '  ' + time?.slice(0, 5)
@@ -51,16 +51,28 @@ export function TaskCenter({data, controls}: {data: Overview; controls: Controls
     (t.title + ' ' + t.name).toLowerCase().includes(query.trim().toLowerCase()))
   const available = settings.writable && !controls.busy
   const stop = controls.isRunning
+  const isolation=doc?.failureIsolation
+  const handle=doc?.panels.find(p=>p.name==='Alas')?.groups.flatMap(g=>g.items)
+    .find(field=>field.path==='Alas.Error.HandleError')
+  const handling=handle && (edits[handle.path] ?? handle.value)
 
   return <section className="task-center">
     <header className="task-summary">
       <strong>{statusLabel[data.report.state]}</strong>
       <span>已启用 {enabled} 项任务</span>
       {data.native_settings && <span>按任务配置自动购买</span>}
+      {isolation && <span title={isolation.help}>
+        <Switch aria-label={isolation.title} checked={!!(edits[isolation.path] ?? isolation.value)}
+          disabled={!available || !isolation.editable} onCheckedChange={value=>change(isolation,value)}/>
+        {isolation.title}
+      </span>}
       {!settings.problem && <SaveStatus settings={settings} />}
       <TaskTools data={data} controls={controls}/>
     </header>
     {settings.problem && <SaveStatus settings={settings} />}
+    {isolation && !!(edits[isolation.path] ?? isolation.value) && <div className="warning plan-alert">
+      {handling===false?'请在 ALAS 设置中开启错误处理，任务隔离才会生效。':isolation.help}
+    </div>}
     {(data.warning || !data.config || !data.can_edit) &&
       <div className="warning plan-alert">{data.warning || (!data.config ? data.report.detail :
         stop ? '当前进程未提供配置同步，暂时只读。' : '只读模式，可查看任务和排期。')}
@@ -94,7 +106,10 @@ export function TaskCenter({data, controls}: {data: Overview; controls: Controls
               <span><strong>{t.title}</strong><small>{t.name}</small></span>
             </Link>
             <span className="task-category">{t.category}</span>
-            <span className={'task-phase ' + t.state}>{labels[t.state]}</span>
+            <span className={'task-phase ' + t.state}>
+              {data.report.isolated_tasks?.includes(t.name) && (stop || !t.enabled)
+                ? (t.enabled?'本轮暂停':'报错关闭') : labels[t.state]}
+            </span>
             <time>{schedule(t, data.read_at.slice(0,10))}
               {t.state === 'waiting' && canRun(t) && <button className="icon-button row-now" title="立刻运行"
                 aria-label={'立刻运行' + t.title} onClick={() => run([t.name])}><Play size={13}/></button>}

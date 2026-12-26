@@ -13,6 +13,7 @@ from pathlib import Path
 
 from ..headless_settings import LABELS, hidden
 import alas_headless.task_priority as task_priority
+import alas_headless.task_isolation as task_isolation
 from .task_fields import campaign_default, decode, field_value, options
 from .files import Bundle, ConsoleError, check, read_json, token
 
@@ -236,17 +237,32 @@ class Document:
                 "value": "\n> ".join(task_priority.effective(self.data, self.schema.priority)),
                 "defaultValue": "\n> ".join(default), "help": "由 ALAS 在多个任务同时到期时采用", "evidence": ""}
 
+    def isolation_field(self):
+        if "HandleError" not in self.schema.args.get("Alas", {}).get("Error", {}):
+            return None
+        return {"path": task_isolation.SETTING, "arg": "IsolateFailedTask", "title": "报错自动停用单个任务",
+                "type": "checkbox", "editable": self.writable, "native": False, "options": [],
+                "value": task_isolation.enabled(self.data), "defaultValue": False, "evidence": "",
+                "help": "需开启 ALAS 错误处理。连续失败 3 次后自动关闭该任务，固定任务仅暂停到本轮结束。"
+                        "30 分钟内第 3 个不同任务达到阈值时停止全部调度。"}
+
     def apply(self, changes: list[dict]):
         """Validate the complete patch before changing any value in the fresh in-memory copy."""
         check(self.writable and changes, "配置只读或变更为空")
         updates = {}
         priority = None
+        isolation = None
         cache = {}
         for change in changes:
             path = change["path"]
             check(isinstance(path, str) and path.count(".") == 2 and tuple(path.split(".")) not in updates,
                   "存在重复或未开放的配置项")
             task = path.split(".")[0]
+            if path == task_isolation.SETTING:
+                check(isolation is None and self.isolation_field() and type(change["value"]) is bool,
+                      "任务隔离开关无效或重复提交")
+                isolation = change["value"]
+                continue
             if path == task_priority.PRIORITY_PATH:
                 check(priority is None, "任务优先级重复提交")
                 priority = task_priority.validated(change["value"], self.data, self.schema.priority)
@@ -263,6 +279,8 @@ class Document:
                 record = name[:-5] + "Record"
                 if record in self.schema.args[panel][section]:
                     updates[(panel, section, record)] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        if isolation is not None:
+            task_isolation.set_enabled(self.data, isolation)
         if priority is not None:
             task_priority.write_priority(self.data, priority)
         for (task, group, arg), value in updates.items():

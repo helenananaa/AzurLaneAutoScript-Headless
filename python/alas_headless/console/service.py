@@ -123,6 +123,11 @@ class ManagedInstance:
             else:
                 report = Report("starting", "启动请求已发出 · 等待新收据")
         tasks = schema.schedule(data, report.current_task, datetime.now())
+        if report.state in ("running", "stopping") and report.isolated_tasks:
+            for task in tasks:
+                if task["name"] in report.isolated_tasks:
+                    # A locked task stays enabled in the profile for the next run.
+                    task["state"] = "disabled"
         enabled = self.control_enabled and control.eligible(bundle)
         released = report.state in IDLE or (report.state == "failed" and report.cleanup is True)
         can_stop = bool(

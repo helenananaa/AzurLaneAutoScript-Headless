@@ -1001,9 +1001,14 @@ def run_scheduler(owner):
         from alas import AzurLaneAutoScript
         from alas import inflection
         from module.config.config import AzurLaneConfig
+        isolation = None
         if args.native_task_settings:
             from alas_headless.config_sync import sync_native_config
-            owner.enter_context(sync_native_config(AzurLaneConfig, name, temporary))
+            from alas_headless.task_isolation import FailureIsolation
+            from module.logger import logger
+            isolation = FailureIsolation(runtime_path, temporary, logger)
+            owner.enter_context(sync_native_config(AzurLaneConfig, name, temporary,
+                                                   suspended=isolation.suspended))
         if en_profile and not args.native_task_settings:
             from alas_headless.adapter.en_restart import restart_only_config
             owner.enter_context(restart_only_config(AzurLaneConfig, en_profile.daily_tasks))
@@ -1381,6 +1386,11 @@ def run_scheduler(owner):
                     from alas_headless.adapter.en_capacity import storage_round_trip
                     with en_profile.daily_command('StorageProbe', 'storage_probe'):
                         current['en_storage'] = storage_round_trip(app, en_profile)
+                if isolation is not None and not cold_start and command == inflection.underscore(scheduled):
+                    outcome = isolation.finish(app, session, current)
+                    if current.get('failure_isolation', {}).get('action') == 'stop_all':
+                        result['cooperative_stop_request'].update(reason='task-failures', requested_at=time.time())
+                    return outcome
                 return current['return']
             except BaseException as exc:
                 if isinstance(exc, SystemExit) and exc.code == 0 and current.get("startup_interrupted"):

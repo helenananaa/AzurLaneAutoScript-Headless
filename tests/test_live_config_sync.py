@@ -29,14 +29,18 @@ from datetime import datetime
 import json, os
 from module.config.config import AzurLaneConfig
 from alas_headless.config_sync import profile_lock, sync_native_config
+from alas_headless.task_isolation import enabled, set_enabled
 path = Path('config/test.json').resolve()
 original = AzurLaneConfig.save
-with sync_native_config(AzurLaneConfig, 'test', path):
+original_queue = AzurLaneConfig.get_next_task
+suspended = set()
+with sync_native_config(AzurLaneConfig, 'test', path, suspended=suspended):
     app = AzurLaneConfig('test')
     app.start_watching()
     old = path.stat()
     with profile_lock(path):
         data = json.loads(path.read_text(encoding='utf-8'))
+        set_enabled(data, True)
         data['Hard']['Scheduler']['Enable'] = False
         data['Hard']['Hard']['HardStage'] = '12-3'
         temp = path.with_suffix('.tmp')
@@ -53,7 +57,21 @@ with sync_native_config(AzurLaneConfig, 'test', path):
     reloaded = AzurLaneConfig('test', task='Hard')
     assert reloaded.Hard_HardStage == '12-3'
     assert not reloaded.Scheduler_Enable
+    assert enabled(updated) and enabled(reloaded.data)
+    reloaded._semantic_unavailable_tasks = {'Research'}
+    def queued():
+        reloaded.get_next_task()
+        return {t.command for t in reloaded.pending_task + reloaded.waiting_task}
+    before = queued()
+    assert 'Reward' in before and 'Research' not in before
+    suspended.add('Reward')
+    assert queued() == before - {'Reward'}
+    assert reloaded._semantic_unavailable_tasks == {'Research'}
+    reloaded._semantic_unavailable_tasks.clear()
+    assert 'Reward' not in queued() and 'Research' in queued()
+    assert reloaded.data['Reward']['Scheduler']['Enable'] is True
 assert AzurLaneConfig.save is original
+assert AzurLaneConfig.get_next_task is original_queue
 """
     result = subprocess.run([sys.executable, "-B", "-c", code], cwd=tmp_path, env=env,
                             capture_output=True, encoding="utf-8", timeout=30)

@@ -116,6 +116,7 @@ class Report:
     sorties_left: int | None = None
     statistics: tuple[dict, ...] = ()
     startup_interrupted: str = ""
+    isolated_tasks: tuple[str, ...] = ()
 
 
 @lru_cache(maxsize=16)
@@ -139,6 +140,7 @@ def _summary(session: Session, version: tuple) -> Report:
     starts = []
     totals = {}
     interrupted = ""
+    isolated = []
     for i, task in enumerate(tasks):
         check(isinstance(task, dict) and type(task.get("terminal")) is bool, "任务收据不完整")
         command = token(task.get("command"), "原生命令")
@@ -151,6 +153,14 @@ def _summary(session: Session, version: tuple) -> Report:
             returned = task.get("return") is True
             failed += int(not returned)
             status = "已返回" if returned else "未成功"
+            isolation = task.get("failure_isolation") or {}
+            check(isinstance(isolation, dict), "任务隔离记录无效")
+            action = isolation.get("action")
+            if action in ("disabled", "suspended"):
+                isolated.append(token(task.get("selected_task"), "隔离任务"))
+                status = "报错自动关闭" if action == "disabled" else "报错自动暂停（本轮）"
+            elif action == "stop_all":
+                status = "报错保护，停止全部调度"
             stats = totals.setdefault(command, {"command": command, "returned": 0, "failed": 0, "duration": 0, "timed": 0})
             stats["returned" if returned else "failed"] += 1
             seconds = task.get("elapsed_seconds")
@@ -195,7 +205,8 @@ def _summary(session: Session, version: tuple) -> Report:
             elif stopped:
                 detail = "游戏启动期间已按请求停止"
         else:
-            detail = "上次运行异常，请检查收据"
+            detail = ("任务故障保护已停止全部调度，请检查日志" if reason == "task-failures"
+                      else "上次运行异常，请检查收据")
         if cleanup is not True:
             detail += " · 清理未确认"
         elif state == "stopped":
@@ -224,12 +235,13 @@ def _summary(session: Session, version: tuple) -> Report:
         cleanup,
         passed,
         stop_at,
-        {"stop-file": "手动", "deadline": "定时"}.get(reason, ""),
+        {"stop-file": "手动", "deadline": "定时", "task-failures": "任务故障保护"}.get(reason, ""),
         tuple(history),
         starts=tuple(starts),
         sorties_left=remaining,
         statistics=tuple(totals.values()),
         startup_interrupted=interrupted,
+        isolated_tasks=tuple(isolated),
     )
 
 

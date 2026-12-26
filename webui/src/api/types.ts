@@ -31,6 +31,7 @@ export type GameState = {
 }
 export type TaskStat = { command: string; returned: number; failed: number; timed: number; duration: number }
 export type Report = {
+  isolated_tasks?: string[]
   statistics?: TaskStat[]
   state: Status
   detail: string
@@ -89,5 +90,5 @@ export type Field = {
 }
 export type Group = { group_name: string; group_title: string; items: Field[] }
 export type Panel = { name: string; title: string; groups: Group[] }
-export type Settings = { priority?: Field | null; revision: string; live_run?: string; writable: boolean; panels: Panel[] }
+export type Settings = { priority?: Field | null; failureIsolation?: Field | null; revision: string; live_run?: string; writable: boolean; panels: Panel[] }
 export type Bootstrap = { profileView?:number; revision?:string; profiles?:{id:string;name:string}[]; standalone?: boolean; active?: string; session: string; mode: Mode; labels: string[]; version: number }

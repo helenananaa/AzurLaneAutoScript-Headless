@@ -25,7 +25,8 @@ export function useTaskActions(data: Overview, controls: Controls) {
   const lookup = (name: string, arg: string) => fields.get(name)?.find(f => f.path === name + '.Scheduler.' + arg)
   const writable = settings.writable && !controls.busy
   function canRun(task: Task) {
-    return writable && task.enabled && task.state !== 'running' && !!lookup(task.name, 'NextRun')?.editable
+    return writable && task.enabled && task.state !== 'running' &&
+      task.state !== 'disabled' && !!lookup(task.name, 'NextRun')?.editable
   }
   function run(names: string[]) {
     const changes: [Field, Value][] = []

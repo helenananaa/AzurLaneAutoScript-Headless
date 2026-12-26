@@ -226,7 +226,8 @@ class Channel:
     @staticmethod
     def _fields(document, describe_fields):
         return {
-            **({"priority": document.priority_field()} if not describe_fields else {}),
+            **({"priority": document.priority_field(), "failureIsolation": document.isolation_field()}
+               if not describe_fields else {}),
             "panels": [
                 {
                     "name": name,
