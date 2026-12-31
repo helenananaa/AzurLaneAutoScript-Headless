@@ -178,7 +178,7 @@ def test_restore_agent_only_and_port_collision_fails_closed(standalone, monkeypa
         serial = registry.tunnels[key].serial
         port = int(serial.rsplit(":", 1)[1])
         registry.close()
-        time.sleep(.6)
+        # Detaching must release the port without waiting for the accept timeout.
         with adb_tunnel.listener(port):
             registry.restore()
             assert not registry.tunnels

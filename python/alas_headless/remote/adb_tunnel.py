@@ -87,7 +87,7 @@ class AdbTunnel:
             except OSError:
                 return
             with self.lock:
-                if not self.link or not self.slots.acquire(False):
+                if self.stop.is_set() or not self.link or not self.slots.acquire(False):
                     client.close()
                     continue
                 self.streams.add(client)
@@ -185,6 +185,13 @@ class AdbTunnel:
 
     def close(self):
         self.stop.set()
-        self._drop()
+        # On Linux a pending accept can keep the listener alive after close.
+        # Stop accepting before tearing down the (potentially slow) SSH link.
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            # Windows can reject shutdown on a listening socket.
+            pass
         self.sock.close()
+        self._drop()
         self.password = self.keyfile = None
