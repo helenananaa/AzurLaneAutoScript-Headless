@@ -13,7 +13,84 @@ from .contracts import (
     OperationSirenStorageState,
     Point,
 )
+from .errors import SemanticReadUnavailable
 from .errors import SemanticGateClosed, SemanticTargetMissing
+
+
+_INVENTORY = "OverlayCamera/Overlay/UIMain/WorldInventoryUI(Clone)/"
+_GRID = _INVENTORY + "adapt/item_scrollview/Viewport/item_grid/"
+_EN_MAP_LABEL = "Map Coordinat.."
+
+
+def inventory_page_key(reader, state, ui):
+    """Identity of the unselected OpSi inventory, never an item-use grant."""
+    if reader is None or ui is None:
+        return None
+    pid = reader.fingerprint.expected_pid
+    if (not pid or state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+            or ui.snapshot.get("text_truncated") is not False or ui.snapshot.get("toggle_truncated") is not False
+            or state.buttons_snapshot.get("truncated") is not False
+            or any(part.get("pid") != pid or part.get("package") != reader.fingerprint.package
+                   for part in (state.snapshot, state.buttons_snapshot, ui.snapshot))
+            or any(part.get("error_count") != 0 for part in (state.buttons_snapshot, ui.snapshot))
+            or reader._blocking_rules(state, "os/storage/back")):
+        return None
+    back = reader._matches(state, "os/storage/back")
+    if len(back) != 1:
+        return None
+    target = back[0]
+    header = _INVENTORY + "adapt/blur_panel/adapt/top/"
+    if (target.path != header + "back_btn" or not target.active_in_hierarchy or not target.active_and_enabled
+            or not target.interactable or target.raycast_top is False or not target.bounds or not target.point
+            or not target.bounds.contains(target.point)
+            or not 0 <= target.point.x < reader.fingerprint.width
+            or not 0 <= target.point.y < reader.fingerprint.height):
+        return None
+    cells = []
+    for b in state.buttons:
+        if not b.active_in_hierarchy:
+            continue
+        if b.path.startswith("LevelCamera/Canvas/LevelOrigin/top/") and not b.actionable:
+            continue
+        if b is target or b.path in (header + "option", _INVENTORY + "adapt/topItems/bottom_back/reset_exchange/capcity"):
+            continue
+        if not re.fullmatch(re.escape(_GRID) + r"[1-9][0-9]*", b.path):
+            return None
+        cells.append((b.path, b.raw.get("instance_id")))
+    ids = [target.raw.get("instance_id")] + [v for _, v in cells]
+    if (not cells or any(type(i) is not int or not i for i in ids) or len(set(ids)) != len(ids)
+            or len({p for p, _ in cells}) != len(cells)):
+        return None
+    group = _INVENTORY + "adapt/topItems/bottom_back/types/"
+    selected = [v for v in ui.toggles if v.active_in_hierarchy and v.path.startswith(group) and v.checked]
+    if (len(selected) != 1 or selected[0].path != group + "properties"
+            or not selected[0].active_and_enabled or not selected[0].bounds):
+        return None
+    for part in (ui.images, ui.texts, ui.toggles):
+        if any(v.active_in_hierarchy and v.path.startswith("OverlayCamera/Overlay/")
+               and not v.path.startswith(_INVENTORY) and v.path != "OverlayCamera/Overlay/UIOverlay/FpsPanel"
+               for v in part):
+            return None
+    return pid, state.scene_handle, ids[0], tuple(sorted(cells))
+
+
+def _en_map_coordinate(state, ui, item_id):
+    """The shortened English title alone cannot identify an activated coordinate."""
+    if (state.generation != ui.generation or ui.image_truncated or ui.skipped_count
+            or ui.snapshot.get("text_truncated") is not False or not 100000 < item_id < 101000):
+        return False
+    root = _GRID + str(item_id) + "/bg/"
+
+    def one(values, suffix):
+        entries = [v for v in values if v.path == root + suffix and v.active_in_hierarchy]
+        return (entries[0] if len(entries) == 1 and entries[0].active_and_enabled
+                and entries[0].bounds and not entries[0].truncated else None)
+
+    name = one(ui.texts, "name")
+    icon = one(ui.images, "icon_bg/icon")
+    count = one(ui.texts, "icon_bg/count")
+    return bool(name and icon and count and name.text.strip() == _EN_MAP_LABEL
+                and re.fullmatch(r"Wluopanjihuo[2-6]", icon.sprite or "") and count.text.strip() == "1")
 
 
 class OpsiStorageOracle:
@@ -163,7 +240,7 @@ class OpsiStorageOracle:
         if (not state.generation <= ui.generation <= state.generation + 2
                 or ui.skipped_count):
             raise SemanticGateClosed("operation siren inventory is incomplete")
-        root = "OverlayCamera/Overlay/UIMain/WorldInventoryUI(Clone)/adapt/item_scrollview/Viewport/item_grid/"
+        root = _GRID
         ids = [int(match.group(1)) for button in state.buttons
                if (match := re.fullmatch(re.escape(root) + r"([0-9]+)", button.path))]
         if not ids or len(ids) != len(set(ids)):
@@ -176,6 +253,7 @@ class OpsiStorageOracle:
             "Wyangben1", "Wyangben2", "Wyangben3", "Wyangben4",
             "Wyangben5", "Wyangben6",
         }
+        arbiter_materials = {103: 'Wsairencailiao3', 104: 'Wsairencailiao1', 105: 'Wsairencailiao2'}
         for item_id in ids:
             path = root + str(item_id) + "/bg/icon_bg/icon"
             icons = [image for image in ui.images if image.path == path
@@ -183,6 +261,14 @@ class OpsiStorageOracle:
                      and not image.truncated]
             if len(icons) != 1:
                 raise SemanticGateClosed("operation siren inventory icon is missing or ambiguous")
+            if self.fingerprint.package == "com.YoStarEN.AzurLane" and 100000 < item_id < 101000:
+                if not _en_map_coordinate(state, ui, item_id):
+                    raise SemanticReadUnavailable("EN Map Coordinate identity is not proven")
+                continue
+            if item_id in arbiter_materials:
+                if icons[0].sprite != arbiter_materials[item_id]:
+                    raise SemanticGateClosed('arbiter material identity changed')
+                continue
             if icons[0].sprite not in nonlogger_sprites:
                 # Activated coordinates belong to coordinate checkout,
                 # not the original logger activation flow. Require the same
@@ -197,7 +283,7 @@ class OpsiStorageOracle:
                     # Reuse storage_state's typed category identity. Visual
                     # variants do not turn an activated coordinate into a logger.
                     continue
-                raise SemanticGateClosed("operation siren logger inventory requires typed use support")
+                raise SemanticReadUnavailable("operation siren logger inventory requires typed use support")
         return True
 
     def operation_siren_storage_visible(self) -> bool:
@@ -315,6 +401,11 @@ class OpsiStorageOracle:
                     raise SemanticGateClosed(
                         "operation siren tuning sample identity changed"
                     )
+            elif (self.fingerprint.package == "com.YoStarEN.AzurLane"
+                  and (100000 < item_id < 101000 or display_name == _EN_MAP_LABEL)):
+                if not _en_map_coordinate(button_state, ui_state, item_id):
+                    raise SemanticReadUnavailable("EN Map Coordinate identity is not proven")
+                item_type = "OBSCURE"
             elif display_name.startswith("海域坐标:"):
                 item_type = "OBSCURE"
             elif display_name.startswith("塞壬坐标:"):
@@ -374,6 +465,11 @@ class OpsiStorageOracle:
                 "actionable operation siren coordinate is absent: " + item_type
             )
         selected = candidates[0]
+        if selected.display_name == _EN_MAP_LABEL:
+            # This proof is sufficient to distinguish a map coordinate
+            # from an unopened logger or an Abyssal coordinate. The detail
+            # and checkout mappings still require a verified destination.
+            raise SemanticReadUnavailable("美服海域坐标详情和目的地尚未核实，未打开或使用坐标")
         state = self.read_state()
         path_suffix = (
             "/WorldInventoryUI(Clone)/adapt/item_scrollview/Viewport/"

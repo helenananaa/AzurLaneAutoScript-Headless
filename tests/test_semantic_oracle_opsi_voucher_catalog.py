@@ -39,6 +39,43 @@ def catalog_backend(*, card=True, icon='tebiezuozhan'):
     return backend
 
 
+@pytest.mark.parametrize('case', ['settled', 'never', 'duplicate', 'truncated'])
+def test_only_missing_voucher_icons_can_wait_for_another_publication(monkeypatch, case):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from alas_headless.adapter.semantic.session_opsi import SessionOpsiPorts
+
+    b = catalog_backend()
+    oracle = make_oracle(b)
+    icon = b.ui['images'][1]
+    if case == 'duplicate':
+        b.ui['images'].append(dict(icon))
+    elif case == 'truncated':
+        icon['flags'] |= 0x10
+    else:
+        b.ui['images'].pop(1)
+    b.ui['image_count'] = len(b.ui['images'])
+
+    def publish():
+        if case == 'settled':
+            b.ui['images'].append(icon)
+            b.ui['image_count'] += 1
+        for part in (b.snapshot, b.buttons, b.ui):
+            part['generation'] += 1
+
+    monkeypatch.setattr('alas_headless.adapter.semantic.session_opsi.time.sleep', lambda _: None)
+    session = SimpleNamespace(open=lambda: SimpleNamespace(oracle=oracle),
+                              refresh_frame=Mock(side_effect=publish))
+    if case == 'settled':
+        items = SessionOpsiPorts.operation_siren_voucher_items(session)
+        assert items[0].canonical_name == 'HECombatPlan'
+    else:
+        with pytest.raises(SemanticGateClosed):
+            SessionOpsiPorts.operation_siren_voucher_items(session)
+    assert session.refresh_frame.call_count == {'settled': 1, 'never': 4}.get(case, 0)
+    assert not b.taps and not b.swipes
+
+
 def test_voucher_catalog_accepts_structurally_complete_variable_count():
     backend = catalog_backend()
     items = make_oracle(backend).operation_siren_voucher_items()

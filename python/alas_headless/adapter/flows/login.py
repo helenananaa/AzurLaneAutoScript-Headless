@@ -156,6 +156,7 @@ class LoginActionIntent:
 class _LoginContext:
     passive_transition_until: float
     entry_receipt: Any | None = None
+    dismissal: tuple[str, int, float] | None = None
 
 
 class LoginFlow:
@@ -305,7 +306,16 @@ class LoginFlow:
             if not labels:
                 return False
             if (len(labels) != 1 or labels[0].truncated or not labels[0].active_in_hierarchy
-                    or not labels[0].active_and_enabled or labels[0].text.strip() != profile.server):
+                    or not labels[0].active_and_enabled):
+                raise SemanticGateClosed("EN login server mismatch")
+            displayed = labels[0].text.strip()
+            if not displayed:
+                return False
+            if not profile.server and profile.native_schedule:
+                # "Use current server" starts empty. Pin the first unambiguous
+                # SDK transition so the subsequent fresh input must match it.
+                profile.server = displayed
+            if displayed != profile.server:
                 raise SemanticGateClosed("EN login server mismatch")
         target = LOGIN_OBSERVATION_TARGETS.get(resource)
         if target is None:
@@ -323,8 +333,29 @@ class LoginFlow:
                     and not reader.enabled("overlay/bulletin/close")
                     and not reader.new_ship_reward_page_visible())
         if resource == "LOGIN_CHECK":
-            return self._entry_observer() and (_CN_SERVER.get() is None or _cn_server_ready(self._reader()))
-        return self._reader().enabled(target)
+            if not self._entry_observer():
+                return False
+            from ..en_restart import current_profile, SERVER_PATH, sdk_ready
+            if current_profile.get() is not None and context is not None and context.entry_receipt is None:
+                reader = self._reader()
+                ui = reader.read_ui_state()
+                if not any(t.path == SERVER_PATH for t in ui.texts):
+                    # Let LoginHandler take another frame on a partial SDK
+                    # mount. The input bridge still verifies its own frame.
+                    return sdk_ready(reader.read_state(), ui)
+            return _CN_SERVER.get() is None or _cn_server_ready(self._reader())
+        reader = self._reader()
+        if self._dismissal_pending(reader, target):
+            return False
+        return reader.enabled(target)
+
+    def _dismissal_pending(self, reader, target):
+        # ALAS has separate timers for LOGIN_ANNOUNCE and LOGIN_ANNOUNCE_2,
+        # but both refer to one Unity close button. It can keep a top hit
+        # while sliding offscreen. Let the next *different* page through.
+        prior = self._context.dismissal if self._context is not None else None
+        return (prior is not None and prior[0] == target and self._monotonic() <= prior[2]
+                and reader.input_dispatch_count == prior[1])
 
     def observe_unknown(self) -> bool:
         self._package_gate()
@@ -398,6 +429,10 @@ class LoginFlow:
             self._package_gate()
             semantic_id = self.goto_main_target()
             if semantic_id is None:
+                reader = self._reader()
+                if (context is not None and getattr(reader, 'new_ship_reward_page_visible', lambda: False)()
+                        and reader.exists('event-list/page/back')):
+                    return None
                 raise SemanticGateClosed("GOTO_MAIN has no reviewed page target")
         else:
             semantic_id = LOGIN_ACTION_TARGETS.get(resource)
@@ -405,11 +440,17 @@ class LoginFlow:
                 raise UnknownObservationError()
             self._package_gate()
         reader = self._reader()
+        if self._dismissal_pending(reader, semantic_id):
+            raise SemanticGateClosed("login dismissal is already leaving the page")
         if semantic_id == LOGIN_ENTRY_SEMANTIC_ID and not _cn_server_ready(reader):
             raise SemanticGateClosed("CN login server is not ready")
         self._last_action_intent = LoginActionIntent(resource, semantic_id)
         receipt = reader.click(semantic_id)
         if context is not None and semantic_id in LOGIN_RECORDED_TRANSITION_TARGETS:
+            if semantic_id in ('overlay/bulletin/close', 'login/return-info/back'):
+                count = getattr(reader, 'input_dispatch_count', None)
+                if type(count) is int:
+                    context.dismissal = semantic_id, count, self._monotonic() + 12.0
             if semantic_id == LOGIN_ENTRY_SEMANTIC_ID:
                 context.entry_receipt = receipt
             context.passive_transition_until = (

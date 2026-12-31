@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
 import time
 from typing import Dict, Mapping, Optional, Tuple
@@ -14,7 +15,33 @@ from .contracts import (
     Point,
     TextState,
 )
-from .errors import SemanticGateClosed, SemanticTargetNotActionable
+from .errors import SemanticReadUnavailable
+from .errors import SemanticGateClosed, SemanticInputBlocked, SemanticTargetNotActionable
+
+
+@dataclass(frozen=True)
+class MetaHomeReceipt(ActionReceipt):
+    """Only a fully identified landing panel can own a passive departure wait."""
+
+    landing_owner: tuple = ()
+
+
+def landing_owner(state):
+    """Identify all commanding objects of the META entrance, independently of list order."""
+    root = "UICamera/Canvas/UIMain/WorldBossUI(Clone)/"
+    entrance = root + "pages/WorldBossEntranceUI(Clone)/"
+    expected = (root + "option",) + tuple(entrance + name for name in (
+        "blur_panel/adapt/top/back", "current", "past", "current_progress", "past_progress"))
+    active = [b for b in state.buttons if b.active_in_hierarchy]
+    if (state.buttons_snapshot.get("truncated") is not False or state.buttons_snapshot.get("error_count") != 0
+            or len(active) != len(expected) or set(b.path for b in active) != set(expected)):
+        return ()
+    ids = {b.path: b.raw.get("instance_id") for b in active}
+    if (not all(type(i) is int and i for i in ids.values()) or len(set(ids.values())) != len(ids)
+            or not all(b.active_and_enabled and b.interactable and b.point and b.bounds and b.bounds.contains(b.point)
+                       for b in active)):
+        return ()
+    return state.snapshot["pid"], state.scene_handle, tuple(ids[path] for path in expected)
 
 
 class MetaSyncThresholdUnavailable(SemanticTargetNotActionable):
@@ -27,6 +54,54 @@ class MetaSyncThresholdUnavailable(SemanticTargetNotActionable):
 
 class MetaOracle:
     """Meta operations sharing the oracle frame and input boundary."""
+
+    def inherited_en_meta_award(self, state, ui):
+        """Read the finished META reward, never treat a mounted battle HUD as a win."""
+        from .en_inventory import EN
+
+        battle = 'UICamera/Canvas/UIMain/CombatUIStandard(Clone)/'
+        result = 'UICamera/Canvas/UIOrigin/NewBattleResultEmptyUI(Clone)'
+        award = 'OverlayCamera/Overlay/UIMain/AwardInfoUI(Clone)'
+        cell = award + '/items/items_scroll/content/item_tpl(Clone)/bg'
+
+        def one(values, path):
+            hits = [x for x in values if x.active_in_hierarchy and x.path == path]
+            if (len(hits) != 1 or not hits[0].active_and_enabled or not hits[0].bounds
+                    or getattr(hits[0], 'truncated', False)):
+                raise SemanticGateClosed('EN META result is incomplete or ambiguous')
+            return hits[0]
+
+        if (self.fingerprint.package != EN or state.snapshot.get('package') != EN
+                or not self.fingerprint.expected_pid or state.snapshot.get('pid') != self.fingerprint.expected_pid
+                or state.generation != ui.generation or ui.image_truncated or ui.skipped_count
+                or ui.snapshot.get('text_truncated') is not False or ui.snapshot.get('toggle_truncated') is not False):
+            raise SemanticGateClosed('EN META result needs a complete frame')
+        close = one(state.buttons, award + '/items/close')
+        owner = one(state.buttons, award)
+        item = one(state.buttons, cell)
+        overlay = one(ui.images, result)
+        action = one(ui.images, close.path)
+        icon = one(ui.images, cell + '/icon_bg/icon')
+        title = one(ui.texts, cell + '/name_mask/name').text.strip()
+        count = one(ui.texts, cell + '/icon_bg/count').text.strip()
+        allowed = {award, cell, close.path, battle + 'chatBtnContainer/chatBtn',
+                   *(battle + f'Weapon_button_container/Skill_{i}/ActCtl' for i in range(1, 4))}
+        ids = tuple(b.raw.get('instance_id') for b in (close, owner, item))
+        if (any(v.path not in allowed or (v is not close and v.actionable)
+                for v in state.buttons if v.active_in_hierarchy)
+                or not all(type(v) is int and v for v in ids) or len(set(ids)) != 3
+                or not close.actionable or self._unique(state, 'reward/award-info/close') is not close
+                or self._blocking_rules(state, 'reward/award-info/close')
+                or overlay.sprite != 'bg_mask' or action.sprite != 'touch_to_continue'
+                or not action.raycast_target or action.raycast_top is False or action.bounds != close.bounds
+                or one(ui.texts, battle + 'Timer/Text').text.strip() != '00:00'
+                or not re.fullmatch(r'Synchronization Point [–-] [^<>\r\n]+ META', title)
+                or not re.fullmatch(r'219[0-9]{2}', icon.sprite)
+                or not re.fullmatch(r'[1-9][0-9]*', count)
+                or sum(i.active_in_hierarchy and i.path.startswith(award + '/items/items_scroll/content/')
+                       and i.path.endswith('/icon_bg/icon') for i in ui.images) != 1):
+            raise SemanticGateClosed('EN META battle completion is not proven')
+        return state.scene_handle, ids, title, count, icon.sprite, close.bounds
 
     def _meta_skill_full_prompt_state(self):
         state = self.read_state()
@@ -161,6 +236,9 @@ class MetaOracle:
         if any(b.path.startswith(root) and b.active_in_hierarchy
                and b.active_and_enabled for b in state.buttons):
             return True
+        return self._meta_catalogue_visible(state) or self.meta_character_sync_page_visible()
+
+    def _meta_catalogue_visible(self, state):
         catalogue = ('UICamera/Canvas/UIMain/MetaCharacterUI(Clone)/HidePanel/'
                      'ScrollPanel/ListPanel/Container/BannerTpl(Clone)')
         if any(b.path == catalogue and b.active_in_hierarchy
@@ -173,7 +251,19 @@ class MetaOracle:
             if (backs and backs[0].actionable
                     and not self._blocking_rules(state, 'meta/character/back')):
                 return True
-        return self.meta_character_sync_page_visible()
+        return False
+
+    def meta_catalogue_navigation_visible(self) -> bool:
+        """Identify the uncovered catalogue, including the frame before its menu mounts."""
+        state = self.read_state()
+        if not self._meta_catalogue_visible(state) or self._blocking_rules(state, 'ui/absence-probe'):
+            return False
+        panel = 'UICamera/Canvas/UIMain/MetaCharacterUI(Clone)/HidePanel/'
+        banner = panel + 'ScrollPanel/ListPanel/Container/BannerTpl(Clone)'
+        top = 'OverlayCamera/Overlay/UIMain/blur_panel/adapt/top/'
+        return all(b.path == banner or b.path.startswith(panel + 'MenuPanel/')
+                   or b.path in {top + key for key in ('back', 'help', 'index', 'option')}
+                   for b in state.buttons if b.active_in_hierarchy and b.active_and_enabled)
 
     def meta_character_sync_page_visible(self) -> bool:
         root = 'OverlayCamera/Overlay/UIMain/MetaCharacterSynUI(Clone)/'
@@ -183,6 +273,35 @@ class MetaOracle:
         if len(controls) > 1:
             raise SemanticGateClosed('META synchronization reward control is ambiguous')
         return bool(controls)
+
+    def completed_meta_sync_key(self):
+        """Recognize an unattended CN milestone page with nothing left to collect."""
+        state, ui = self.read_state(), self.read_ui_state()
+        pid = self.fingerprint.expected_pid
+        if (self.fingerprint.package != 'com.bilibili.azurlane' or not pid
+                or state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('text_truncated') is not False or ui.snapshot.get('toggle_truncated') is not False
+                or any(part.get('pid') != pid or part.get('package') != self.fingerprint.package
+                       for part in (state.snapshot, state.buttons_snapshot, ui.snapshot))
+                or self._blocking_rules(state, 'meta/character/back') or self.award_info_page_visible()):
+            return None
+        root = 'OverlayCamera/Overlay/UIMain/MetaCharacterSynUI(Clone)/'
+        header = 'OverlayCamera/Overlay/UIMain/blur_panel/adapt/top/'
+        back = self._matches(state, 'meta/character/back')
+        buttons = [b for b in state.buttons if b.active_in_hierarchy]
+        more = [b for b in buttons if b.path == root + 'TaskPanel/BtnGetMore']
+        if (len(back) != 1 or back[0].path != header + 'back' or not back[0].actionable
+                or len(more) != 1 or not more[0].active_and_enabled
+                or any(b is not back[0] and (b.actionable or not (b.path.startswith(root)
+                           or b.path in (header + 'option', header + 'help'))) for b in buttons)):
+            return None
+        instances = back[0].raw.get('instance_id'), more[0].raw.get('instance_id')
+        if any(type(i) is not int or not i for i in instances) or instances[0] == instances[1]:
+            return None
+        points, eligible, claimed = self._meta_character_sync_rewards_in_state(state, ui)
+        if eligible != claimed:
+            return None
+        return pid, state.scene_handle, instances, points, claimed
 
     def meta_character_sync_rewards(self) -> Tuple[int, int, int]:
         """Read complete milestone totals without relying on repeated-row order."""
@@ -449,7 +568,7 @@ class MetaOracle:
                 or any(not ((rule.blocker_id == 'meta-dossier-auto-prompt' and allow_auto_prompt)
                             or (rule.blocker_id == 'meta-dossier-auto-result' and allow_auto_result))
                        for rule in self._blocking_rules(state, 'meta/dossier/list'))):
-            raise SemanticGateClosed('META dossier detail is absent or obscured')
+            raise SemanticReadUnavailable('META dossier detail is absent or obscured')
         def exact(path):
             texts = [t for t in ui.texts if t.path == root+path
                      and t.active_in_hierarchy and t.active_and_enabled and not t.truncated]
@@ -618,9 +737,18 @@ class MetaOracle:
             raise SemanticGateClosed('META dossier auto prompt identity is unsupported')
         minutes = re.fullmatch(r'([1-9][0-9]*)MIN', text('msg_panel/time/Text'))
         values = [text('msg_panel/'+s+'/Text') for s in ('oil', 'battle_cnt', 'highest_damage')]
-        if minutes is None or any(re.fullmatch(r'[0-9]+', v) is None for v in values):
+        # CN caps only the estimated battle count. Oil and duration must
+        # still be exact. Preserve the displayed bound in the receipt.
+        capped = values[1] == '>100' and self.fingerprint.package == 'com.bilibili.azurlane'
+        if capped and (text('msg_panel/battle_cnt/label') != '作战次数'
+                       or text('msg_panel/oil/label') != '累计油耗'
+                       or text('msg_panel/time/label') != '所需时间'):
+            raise SemanticGateClosed('META dossier auto prompt labels changed')
+        if (minutes is None or not re.fullmatch(r'[0-9]+', values[0])
+                or not re.fullmatch(r'[0-9]+', values[2])
+                or not (capped or re.fullmatch(r'[0-9]+', values[1]))):
             raise SemanticGateClosed('META dossier auto prompt costs are malformed')
-        if int(values[1]) <= 0 or int(values[2]) <= 0:
+        if (not capped and int(values[1]) <= 0) or int(values[2]) <= 0:
             raise SemanticGateClosed('META dossier auto prompt has no proven challenge')
         images = [i for i in ui.images if i.path == target.path
                   and i.active_in_hierarchy and i.active_and_enabled and not i.truncated]
@@ -631,7 +759,7 @@ class MetaOracle:
                 or self._blocking_rules(state, 'meta/dossier/auto/confirm')):
             raise SemanticGateClosed('META dossier auto confirmation is not actionable')
         return {'minutes': int(minutes[1]), 'oil': int(values[0]),
-                'battle_count': int(values[1]), 'highest_damage': int(values[2])}
+                'battle_count': values[1] if capped else int(values[1]), 'highest_damage': int(values[2])}
 
     def click_meta_dossier_auto_confirm(self) -> ActionReceipt:
         costs = self._retry_transition_read(self.meta_dossier_auto_prompt)
@@ -640,6 +768,8 @@ class MetaOracle:
         detail = self.meta_dossier_detail_state(allow_auto_prompt=True)
         if detail.current_hp <= 0 or detail.auto_sprite != 'auto_01':
             raise SemanticGateClosed('META dossier auto confirmation has no available dossier')
+        if self.meta_dossier_auto_prompt() != costs:
+            raise SemanticGateClosed('META dossier auto costs changed before confirmation')
         self.last_meta_dossier_auto_costs = costs
         state = self.read_state()
         target = self._unique(state, 'meta/dossier/auto/confirm')
@@ -929,7 +1059,7 @@ class MetaOracle:
                 and target.bounds.contains(target.point)
                 and not self._blocking_rules(state, "meta/home")
             ):
-                raise SemanticGateClosed("META home control is not actionable")
+                raise SemanticReadUnavailable("META home control is not actionable")
             return state, target
 
         # Re-read the complete existing proof while the returned assist list
@@ -941,7 +1071,8 @@ class MetaOracle:
         self._tap(int(round(target.point.x)), int(round(target.point.y)))
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("foreground changed after META home input")
-        return ActionReceipt(
+        return MetaHomeReceipt(
+            landing_owner=landing_owner(state),
             semantic_id="meta/home",
             generation=state.generation,
             point=target.point,
@@ -1139,6 +1270,9 @@ class MetaOracle:
         return self._meta_empty_points('dossier', require_create=require_create)
 
     def meta_dossier_sync_points(self) -> int:
+        return self.meta_dossier_progress()[0]
+
+    def meta_dossier_progress(self) -> Tuple[int, int]:
         state = self.read_state()
         back = self._unique(state, 'meta/dossier/sync/back')
         ui = self.read_ui_state()
@@ -1155,10 +1289,11 @@ class MetaOracle:
                     and t.active_in_hierarchy and t.active_and_enabled and not t.truncated]
         if len(values) != 1 or not values[0].isdecimal() or len(selected) != 1:
             raise SemanticGateClosed('META dossier sync point identity is ambiguous')
-        match = re.fullmatch(r'同步值\(([0-9]+)/([1-9][0-9]*)\)', selected[0])
+        label = r'Sync Pt\s?' if self.fingerprint.package == 'com.YoStarEN.AzurLane' else '同步值'
+        match = re.fullmatch(label + r'\(([0-9]+)/([1-9][0-9]*)\)', selected[0])
         if match is None or int(match[1]) != int(values[0]) or int(match[1]) > int(match[2]):
             raise SemanticGateClosed('META dossier sync point identity is inconsistent')
-        return int(values[0])
+        return int(match[1]), int(match[2])
 
     def meta_dossier_sync_page_visible(self) -> bool:
         if not self.observation_target_present('meta/dossier/sync/back'):
@@ -1189,7 +1324,7 @@ class MetaOracle:
             raise SemanticGateClosed('META dossier reward eligibility marker is incomplete or incoherent')
         return markers[0].active_in_hierarchy
 
-    def click_meta_dossier_sync_rewards(self) -> ActionReceipt:
+    def click_meta_dossier_sync_rewards(self, *, observe_after=None) -> ActionReceipt:
         self.meta_dossier_sync_points()
         if not self.meta_dossier_sync_reward_available():
             raise SemanticGateClosed('META dossier synchronization has no claimable rewards')
@@ -1217,23 +1352,25 @@ class MetaOracle:
         deadline = time.monotonic() + 12.0
         while time.monotonic() < deadline:
             try:
-                if self.read_state().generation > state.generation:
-                    if self.award_info_page_visible():
+                after = observe_after() if observe_after is not None else self
+                if after.read_state().generation > state.generation:
+                    if after.award_info_page_visible():
                         return receipt
-                    if not self.meta_dossier_sync_reward_available():
+                    if after.meta_dossier_sync_page_visible() and not after.meta_dossier_sync_reward_available():
                         return receipt
             except SemanticGateClosed:
                 pass  # Read the server transition; never repeat its input.
             self._sleep(.2)
         raise SemanticGateClosed('META dossier synchronization claim did not reach its reward postcondition')
 
-    def click_meta_dossier_sync_open(self) -> ActionReceipt:
-        """Open the exact archive progress control; ALAS owns page arrival."""
+    def meta_dossier_sync_entry(self):
+        """Bind the archive progress button and both counters to one observation."""
         self.meta_dossier_empty_points()
         state = self.read_state()
         target = self._unique(state, 'meta/dossier/sync/open')
         ui = self.read_ui_state()
-        if not state.generation <= ui.generation <= state.generation + 2:
+        if (state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('text_truncated') is not False):
             raise SemanticGateClosed('META dossier sync entry snapshots are not coherent')
         images = [i for i in ui.images if i.path == target.path
                   and i.active_in_hierarchy and i.active_and_enabled and not i.truncated]
@@ -1248,13 +1385,24 @@ class MetaOracle:
                 or not target.bounds.contains(target.point)
                 or self._blocking_rules(state, 'meta/dossier/sync/open')):
             raise SemanticGateClosed('META dossier sync entry is not actionable')
+        current, total = map(int, values[0].split('/'))
+        if current > total:
+            raise SemanticGateClosed('META dossier entry progress exceeds total')
+        return state, target, (current, total)
+
+    def click_meta_dossier_sync_open(self) -> ActionReceipt:
+        return self.open_meta_dossier_progress()[0]
+
+    def open_meta_dossier_progress(self):
+        """Expose the source value alongside the actual entry receipt."""
+        state, target, progress = self.meta_dossier_sync_entry()
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed('foreground changed before META dossier sync entry')
         self._tap(round(target.point.x), round(target.point.y))
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed('foreground changed after META dossier sync entry')
         return ActionReceipt(semantic_id='meta/dossier/sync/open', generation=state.generation,
-                             path=target.path, point=target.point, bounds=target.bounds)
+                             path=target.path, point=target.point, bounds=target.bounds), progress
 
     def _meta_empty_points(self, category, *, require_create):
         list_id = ('meta/dossier/empty/list' if category == 'dossier' else 'meta/current/list')
@@ -1579,9 +1727,18 @@ class MetaOracle:
             and target.point is not None
             and target.bounds is not None
             and target.bounds.contains(target.point)
-            and not self._blocking_rules(state, "meta/assist/start")
+            and 0 <= target.point.x < self.fingerprint.width
+            and 0 <= target.point.y < self.fingerprint.height
         ):
             raise SemanticGateClosed("META assist start is not actionable")
+        blockers = tuple(b.blocker_id for b in self._blocking_rules(state, "meta/assist/start"))
+        if blockers:
+            if blockers == ('loading',) or (blockers == ('daily-precombat',)
+                                            and self._daily_precombat_visible(state)):
+                raise SemanticInputBlocked("meta/assist/start", state.generation, blockers, observed_state=state)
+            raise SemanticGateClosed("META assist start is not actionable")
+        if self._foreground_component() != self.fingerprint.component:
+            raise SemanticGateClosed("game activity changed before META assist entry")
         self._tap(int(round(target.point.x)), int(round(target.point.y)))
         return ActionReceipt(
             semantic_id="meta/assist/start",

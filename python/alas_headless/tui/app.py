@@ -314,7 +314,7 @@ class HeadlessTUI(App):
         if self.view and self.view.can_start:
             self._confirm(
                 "start",
-                "向 AutoScriptCore 请求恢复托管？" if self.view.control_context is not None else "启动日用并重启游戏？",
+                "向 AutoScriptCore 请求恢复托管？" if self.view.control_context is not None else "启动日用？",
                 "请确认目标账号、区服和设备空闲，且未运行其他验证。\n\n" + budgets(self.view),
             )
 

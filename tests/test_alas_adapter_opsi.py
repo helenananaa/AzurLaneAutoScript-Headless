@@ -98,6 +98,8 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
     def test_in_map_is_positive_on_exact_operation_siren_local_map(self):
         adapter, oracle, _ = self.make_adapter()
         oracle.operation_siren_local_map_visible_value = True
+        self.assertFalse(adapter.appear(NamedButton("IN_MAP")))
+        oracle.operation_siren_state = Mock(return_value=SimpleNamespace())
 
         self.assertTrue(adapter.appear(NamedButton("IN_MAP")))
 
@@ -107,6 +109,7 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
     def test_campaign_task_does_not_resume_operation_siren_map(self):
         adapter, oracle, _ = self.make_adapter()
         oracle.operation_siren_local_map_visible_value = True
+        oracle.operation_siren_state = Mock(return_value=SimpleNamespace())
 
         adapter.begin_campaign_pre_sortie("12-4")
         self.assertFalse(adapter.appear(NamedButton("IN_MAP")))
@@ -310,6 +313,39 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
         self.assertEqual(adapter.operation_siren_auto_search_state(), "on")
         self.assertTrue(adapter.operation_siren_auto_search_transition_active())
         self.assertEqual(gate_calls, [True, True])
+
+    def test_retained_search_uses_current_map_frame_and_carries_through_empty_loader(self):
+        adapter, live, _ = self.make_adapter()
+        live.operation_siren_auto_search_state = Mock(
+            side_effect=AssertionError("a later map must not override this frame"))
+        frame = SimpleNamespace(
+            operation_siren_auto_search_state=Mock(side_effect=SemanticGateClosed("covered")),
+            daily_battle_loading_visible=lambda: False,
+            combat_automation_info_visible=Mock(return_value=False),
+        )
+        adapter._frame_observation_oracle = lambda: frame
+        adapter._operation_siren_auto_search_completed_empty = True
+        with self.assertRaisesRegex(SemanticGateClosed, "covered"):
+            adapter.operation_siren_auto_search_state()
+        self.assertFalse(adapter._operation_siren_auto_search_active)
+        self.assertTrue(adapter.operation_siren_auto_search_completed_empty())
+
+        frame.operation_siren_auto_search_state = Mock(return_value="on")
+        self.assertEqual(adapter.operation_siren_auto_search_state(), "on")
+        self.assertTrue(adapter._operation_siren_auto_search_active)
+        self.assertFalse(adapter._operation_siren_startup_search_provisional)
+        self.assertFalse(adapter.operation_siren_auto_search_completed_empty())
+        self.assertFalse(adapter.operation_siren_auto_search_transition_active())
+        session = AlasSemanticSession.__new__(AlasSemanticSession)
+        session.open = lambda: adapter
+        self.assertFalse(session.appear(NamedButton("AUTOMATION_CONFIRM_CHECK")))
+        frame.combat_automation_info_visible.assert_called_once_with()
+        frame.operation_siren_auto_search_state.return_value = "off"
+        self.assertEqual(adapter.operation_siren_auto_search_state(), "off")
+        self.assertFalse(adapter._operation_siren_auto_search_active)
+        self.assertTrue(adapter.operation_siren_auto_search_completed_empty())
+        live.operation_siren_auto_search_state.assert_not_called()
+        self.assertEqual(live.click_calls, [])
 
     def test_operation_siren_auto_search_records_natural_empty_completion(self):
         adapter, oracle, _ = self.make_adapter()

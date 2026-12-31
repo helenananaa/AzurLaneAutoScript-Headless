@@ -20,7 +20,7 @@ from .contracts import (AlasSemanticActionDeferred, AlasSemanticUnmapped,
 from .dispatch_result import UNHANDLED
 from .dorm_food_purchase import food_receipt, purchase_food_once, note_food_purchase_result
 from .resources import DORM_VIRTUAL_RESOURCES
-from ...oracle.errors import SemanticTargetNotActionable
+from ...oracle.errors import SemanticInputBlocked, SemanticTargetNotActionable
 
 
 class DormAdapterPorts:
@@ -266,29 +266,35 @@ class DormAdapterPorts:
                 time.sleep(0.25)
         return self._stable_dorm_feed_state()
 
-    def _settled_en_food_panel(self, first, index):
-        """Wait for a stationary EN food card before the first input of a batch."""
+    def _settled_food_panel(self, first, index, *, after_feed=False):
+        """Wait for a stationary card before each input of a native batch."""
         def signature(panel):
             card = panel.items[index].button
             return (panel.capacity, tuple((i.item_id, i.count, i.value) for i in panel.items),
                     card.path, card.bounds, card.point)
 
         previous = self._require_frame_observation_oracle().read_state().generation
+        dispatched = self._live_oracle.input_dispatch_count
         expected = signature(first)
         # On a populated EN dorm the first statistics sync can still be
         # outstanding when all six cards are already visible. Re-read after
         # that initial window, then require two matching positions.
+        # After a proven debit the next card can already be visible while
+        # the consumption animation still owns input. Recheck the card and
+        # inventory across fresh frames before spending another unit.
+        settle = 2.0 if after_feed else 3.0
         for attempt in range(5):
-            time.sleep(3.0 if attempt == 0 else 0.35)
+            time.sleep(settle if attempt == 0 else 0.35)
             panel = self._fresh_dorm_feed_state()
             generation = self._require_frame_observation_oracle().read_state().generation
             current = signature(panel)
-            if generation <= previous or current[:2] != expected[:2] or not 0 <= first.food - panel.food <= 36:
-                raise SemanticGateClosed("EN dorm panel ownership or inventory changed before feeding")
+            if (generation <= previous or current[:2] != expected[:2] or not 0 <= first.food - panel.food <= 36
+                    or self._live_oracle.input_dispatch_count != dispatched):
+                raise SemanticGateClosed("dorm panel ownership or inventory changed before feeding")
             if attempt and current == expected:
                 return panel
             previous, expected = generation, current
-        raise SemanticGateClosed("EN dorm food card did not settle")
+        raise SemanticGateClosed("dorm food card did not settle")
 
     def dorm_feed_food(self, item_index: int, count: int) -> Tuple[ActionReceipt, ...]:
         """Apply ALAS' chosen food/count through exact per-item Buttons."""
@@ -309,6 +315,13 @@ class DormAdapterPorts:
         consumed = 0
         initial_count = initial_food = item_value = batch_started_at = None
         last_food = None
+        package = getattr(getattr(self.oracle, "fingerprint", None), "package", None)
+        # CN also publishes its first debit before the consume animation
+        # releases the same item. Only a newly acquired frame can prove it.
+        verify_frames = (package == "com.YoStarEN.AzurLane" or (
+            package == "com.bilibili.azurlane" and self._input_frame_refresher is not None
+            and self._frame_observation_oracle is not None))
+        observed_generation = None
 
         def proven_total(state):
             total = initial_count - state.items[item_index].count
@@ -340,7 +353,8 @@ class DormAdapterPorts:
             # uncertain input errors keep their original failure paths.
             return AlasSemanticDormFeedResultUnproven(
                 message, receipts[-1], count,
-                initial_count-state.items[item_index].count, state.food)
+                initial_count-state.items[item_index].count, state.food,
+                verified_count=consumed, observed_generation=observed_generation)
 
         while consumed < count:
             try:
@@ -356,9 +370,9 @@ class DormAdapterPorts:
                         self.oracle.read_state().generation,
                     ) from exc
                 raise
-            if (not receipts and getattr(getattr(self.oracle, "fingerprint", None), "package", None)
-                    == "com.YoStarEN.AzurLane"):
-                before = self._settled_en_food_panel(before, item_index)
+            if verify_frames:
+                before = self._settled_food_panel(before, item_index, after_feed=bool(receipts))
+                observed_generation = self._require_frame_observation_oracle().read_state().generation
             item = before.items[item_index]
             if initial_count is None:
                 initial_count, initial_food, item_value = item.count, before.food, item.value
@@ -390,14 +404,28 @@ class DormAdapterPorts:
                 lambda: reader.click_dorm_food(item.item_id),
             )
             clicked_at = time.monotonic()
+            self._record_direct_action('dorm', receipt)
             if batch_started_at is None:
                 batch_started_at = clicked_at
             receipts.append(receipt)
-            deadline = time.monotonic() + 5.0
+            # The loading mask can go away while both counts still show
+            # the last successful debit. Only wait for evidence of this tap.
+            # No extra input is authorised by the longer observation window.
+            deadline = clicked_at + (15.0 if verify_frames else 5.0)
+            dispatched = self._live_oracle.input_dispatch_count if verify_frames else None
+            if verify_frames:
+                observed_generation = max(receipt.generation, observed_generation)
             last_error: Optional[SemanticOracleError] = None
             while True:
                 try:
                     after = self._fresh_dorm_feed_state()
+                    if verify_frames:
+                        generation = self._require_frame_observation_oracle().read_state().generation
+                        if generation <= observed_generation:
+                            raise SemanticGateClosed('dorm feed result needs a newer frame')
+                        observed_generation = generation
+                        if self._live_oracle.input_dispatch_count != dispatched:
+                            raise SemanticGateClosed('dorm feed observation interrupted by another input')
                     # Up to six ships consume at most 18 food per 15-second
                     # tick.  A tick can straddle either snapshot boundary, so
                     # admit only the bounded concurrent decrease. A native
@@ -421,6 +449,45 @@ class DormAdapterPorts:
                     raise result_unproven('dorm feed mutation was not proven', after)
                 time.sleep(0.25)
         return tuple(receipts)
+
+    def _close_dorm_feed_panel(self):
+        """Never carry a positive close probe across a loading frame."""
+        target = 'dorm/feed/close'
+        framed = self._input_frame_refresher is not None and self._frame_observation_oracle is not None
+        owner = None
+        last = -1
+        for attempt in range(24):
+            reader = self._fresh_input_oracle()
+            if framed:
+                state = reader.read_state()
+                close = reader._unique(state, target)
+                identity = (state.snapshot['package'], state.snapshot['pid'], state.scene_handle,
+                            close.path, close.raw.get('instance_id'), close.bounds, reader.input_dispatch_count)
+                if (not close.active_in_hierarchy or not close.active_and_enabled or not close.interactable
+                        or not close.bounds or close.raw.get('instance_id') is None
+                        or state.generation < last or (owner is not None and owner != identity)):
+                    raise SemanticGateClosed('dorm feed close owner changed')
+                blockers = reader._blocking_rules(state, target)
+                if any(rule.blocker_id != 'loading' for rule in blockers):
+                    raise SemanticInputBlocked(target, state.generation, tuple(r.blocker_id for r in blockers))
+                if not blockers and not close.actionable:
+                    raise SemanticTargetNotActionable(target, state.generation)
+                # Loading changes the raycast point even on the same Button.
+                # Wait for a later unobstructed frame, then let that exact
+                # immutable reader check the target again at dispatch.
+                ready = owner is not None and state.generation > last and not blockers
+                owner, last = identity, state.generation
+            else:
+                ready = reader.enabled(target)
+            if ready:
+                receipt = reader.click(target)
+                self._dorm_context.feed_panel_observed = False
+                return self._record_mission_transition(receipt)
+            if attempt < 23:
+                time.sleep(0.25)
+        if framed:
+            raise AlasSemanticActionDeferred('投喂面板未恢复可操作状态，未点击关闭或重复投喂')
+        raise SemanticGateClosed("observed dorm feed panel close is not actionable")
 
     def _appear_dorm(self, name):
         if name in DORM_VIRTUAL_RESOURCES and self._dorm_context is not None:
@@ -521,27 +588,8 @@ class DormAdapterPorts:
                     and time.monotonic() <= context.passive_transition_until
                 ):
                     return context.feed_entry_receipt
-                close_panel = context.feed_panel_observed
-                if close_panel:
-                    # ALAS has already read this feed panel. Its close control
-                    # may still be mounting; do not reinterpret that interval
-                    # as a request to open the covered dorm feed button.
-                    for attempt in range(24):
-                        if self.oracle.enabled("dorm/feed/close"):
-                            break
-                        if attempt == 23:
-                            raise SemanticGateClosed(
-                                "observed dorm feed panel close is not actionable"
-                            )
-                        time.sleep(0.25)
-                else:
-                    close_panel = self.oracle.enabled("dorm/feed/close")
-                if close_panel:
-                    receipt = self._record_mission_transition(
-                        self.oracle.click("dorm/feed/close")
-                    )
-                    context.feed_panel_observed = False
-                    return receipt
+                if context.feed_panel_observed or self.oracle.enabled("dorm/feed/close"):
+                    return self._close_dorm_feed_panel()
                 receipt = self._record_mission_transition(
                     self.oracle.click("dorm/feed")
                 )
@@ -559,11 +607,7 @@ class DormAdapterPorts:
                     context.feed_entry_receipt = None
                     context.feed_panel_observed = False
                     return receipt
-                receipt = self._record_mission_transition(
-                    self.oracle.click("dorm/feed/close")
-                )
-                context.feed_panel_observed = False
-                return receipt
+                return self._close_dorm_feed_panel()
             if name == "POPUP_CANCEL":
                 return self.oracle.click("dorm/feed/shop/cancel")
             if name in ('DORM_BUY_FOOD_ENTER', 'FOOD_PLUS', 'FOOD_MINUS'):

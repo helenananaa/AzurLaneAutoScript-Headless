@@ -18,6 +18,7 @@ from .contracts import (
     ToggleState,
     UiState,
 )
+from .errors import SemanticReadUnavailable
 from .errors import SemanticGateClosed, SemanticTargetMissing, SemanticTargetNotActionable
 
 
@@ -28,7 +29,7 @@ class TargetsOracle:
         try:
             return self._targets[semantic_id]
         except KeyError as exc:
-            raise SemanticGateClosed(
+            raise SemanticReadUnavailable(
                 "semantic target is not mapped: {0}".format(semantic_id)
             ) from exc
 
@@ -378,6 +379,16 @@ class TargetsOracle:
         if len(matches) != 1:
             raise SemanticGateClosed("semantic image target is absent or ambiguous")
         image = matches[0]
+        if (semantic_id in ("commission/nav/daily", "commission/nav/urgent")
+                and image.raycast_top is not True and image.raycast_target
+                and image.active_in_hierarchy and image.active_and_enabled
+                and not image.truncated and image.bounds is not None
+                and ui_state.generation == button_state.generation and not ui_state.skipped_count
+                and not self._blocking_rules(button_state, semantic_id)
+                and self._unique(button_state, 'commission/page/back').actionable):
+            # The tab can mount a frame before it receives the top raycast.
+            # This is a pre-input refusal, never an uncertain tap outcome.
+            raise SemanticTargetNotActionable(semantic_id, ui_state.generation)
         if (
             image.truncated
             or not image.active_in_hierarchy
@@ -419,6 +430,23 @@ class TargetsOracle:
             bounds=image.bounds,
             path=image.path,
         )
+
+    def return_summary_ready(self, state: OracleState, ui: UiState) -> bool:
+        """A complete return summary can own the foreground without a Home page."""
+        root = "OverlayCamera/Overlay/UIMain/ManualsUI(Clone)/"
+        summary = root + "pages/RefluxSummaryUI(Clone)/"
+        back = "login/return-info/back"
+        if (ui is None or ui.generation != state.generation
+                or ui.snapshot.get("pid") != state.snapshot.get("pid")
+                or ui.image_truncated or ui.skipped_count
+                or ui.snapshot.get("text_truncated") is not False
+                or ui.snapshot.get("toggle_truncated") is not False
+                or any(b.path != root + "top/left/back" and not b.path.startswith(summary)
+                       for b in state.buttons if b.active_in_hierarchy)):
+            return False
+        controls = self._matches(state, back)
+        return (len(controls) == 1 and controls[0].actionable
+                and not self._blocking_rules(state, back))
 
     def _matches(self, state: OracleState, semantic_id: str) -> Tuple[ButtonState, ...]:
         target = self._mapping(semantic_id)
@@ -463,6 +491,17 @@ class TargetsOracle:
     def _blocking_rules(
         self, state: OracleState, semantic_id: str
     ) -> Tuple[BlockerRule, ...]:
+        if semantic_id == 'event-list/page/back' and any(
+                b.active_in_hierarchy and '/NewShipUI(Clone)/' in b.path for b in state.buttons):
+            # The monthly sign-in Back button can stay enabled under an
+            # acquisition, even before the dialogue has mounted.
+            return (BlockerRule('new-ship', '/NewShipUI(Clone)/'),)
+        if semantic_id == 'os/page/back' or semantic_id.startswith('os/map/'):
+            # LevelOrigin remains active below WorldPortUI. Its delegated
+            # buttons can retain a null raycast even though the shop owns input.
+            from .opsi_merchant import ITEM, shop_covers_map
+            if shop_covers_map(state):
+                return (BlockerRule('os-field-shop', ITEM),)
         # The map's information button stays mounted under WorldInformationUI.
         # An unreadable or still-mounting panel must not expose that button.
         if semantic_id == 'os/map/mission-list' and any(
@@ -632,6 +671,12 @@ class TargetsOracle:
         if parts is None:
             return False
         plain, cancel, confirm = parts
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            return bool(
+                re.fullmatch(r"Network connection failed\. Reconnect now\?\s*"
+                             r"\[(?:NetworkDown|HostNotFound|ConnectionReset)\]", plain)
+                and cancel == "Cancel" and confirm == "Confirm"
+            )
         return bool(
             re.fullmatch(
                 r"服务器连接失败，是否重新连接？\s*"
@@ -732,6 +777,8 @@ class TargetsOracle:
             return False
         if semantic_id == 'archive/activity-list/home':
             return self._activity_archive_home_proven(state)
+        if semantic_id == 'event/black-sun/home':
+            return self._black_sun_home_proven(state)
         if semantic_id == 'player/profile/back':
             return bool(self._player_profile_back_proven(state)
                         and not self._blocking_rules(state, semantic_id))
@@ -857,24 +904,13 @@ class TargetsOracle:
         if semantic_id == "shipyard/series/open":
             matches = self._matches(state, semantic_id)
             return bool(
-                self.shipyard_page_visible()
-                and len(matches) == 1
-                and matches[0].active_in_hierarchy
-                and matches[0].active_and_enabled
-                and matches[0].interactable
-                and matches[0].point is not None
-                and matches[0].bounds is not None
+                len(matches) == 1 and matches[0].actionable
+                and not self._shipyard_series_choices(state)
+                and self.shipyard_page_visible()
             )
         if semantic_id.startswith("shipyard/series/"):
             matches = self._matches(state, semantic_id)
-            return bool(
-                len(matches) == 1
-                and matches[0].active_in_hierarchy
-                and matches[0].active_and_enabled
-                and matches[0].interactable
-                and matches[0].point is not None
-                and matches[0].bounds is not None
-            )
+            return len(matches) == 1 and matches[0].actionable
         if semantic_id == "login/update/download":
             return self._login_update_action_prompt_matches(state)
         if semantic_id == "mail/manage/back":

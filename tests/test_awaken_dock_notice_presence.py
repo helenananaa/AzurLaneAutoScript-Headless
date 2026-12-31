@@ -20,7 +20,10 @@ def entered(drift=False):
 
 
 @pytest.mark.parametrize('drift', [False, True])
-@pytest.mark.parametrize('name', ['MONTHLY_PASS_NOTICE', 'BATTLE_PASS_NOTICE', 'BATTLE_PASS_NEW_SEASON'])
+@pytest.mark.parametrize('name', ['MONTHLY_PASS_NOTICE', 'BATTLE_PASS_NOTICE', 'BATTLE_PASS_NEW_SEASON',
+                                  'DORM_TROPHY_CONFIRM', 'MEOWFFICER_INFO', 'MEOWFFICER_BUY',
+                                  'MAP_PREPARATION', 'FLEET_PREPARATION', 'RAID_FLEET_PREPARATION',
+                                  'WITHDRAW', 'MAINTENANCE_ANNOUNCE'])
 def test_exact_awaken_dock_frame_yields_unrelated_notice_probe(name, drift):
     backend, oracle, adapter = entered(drift)
     assert adapter.appear(name) is False

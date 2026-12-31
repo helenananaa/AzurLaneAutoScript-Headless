@@ -16,7 +16,9 @@ from ...alas_combat_state_replay import (
     ALAS_COMBAT_RESOURCE_ACTION_TARGETS,
 )
 from ...semantic_oracle import ActionReceipt, SemanticGateClosed, SemanticTargetMissing
-from ...oracle.errors import SemanticInputTargetMissing
+from ...oracle.errors import (ObserverPidOverlap, SemanticInputBlocked, SemanticInputTargetMissing,
+                              SemanticMissionViewportCovered,
+                              SemanticTargetNotActionable)
 from ...oracle.surfaces import ObservationSurface
 from .adapter import AlasSemanticAdapter
 from .contracts import AlasSemanticUnmapped
@@ -41,6 +43,12 @@ from .resources import (
     TACTICAL_VIRTUAL_RESOURCES,
     UI_PAGE_CHECK_RESOURCES,
 )
+
+
+def _confirmed_opsi_auto_search(adapter):
+    """A verified switch or start, excluding a passive startup scan."""
+    return (getattr(adapter, '_operation_siren_auto_search_active', False)
+            and not getattr(adapter, '_operation_siren_startup_search_provisional', False))
 
 
 class SessionDispatchPorts:
@@ -78,6 +86,9 @@ class SessionDispatchPorts:
                 # boundary before the page sweep instead of polling live state
                 # separately for every candidate. Valid frames remain frozen.
                 self.refresh_frame()
+        if name == 'GET_MISSION' and button is getattr(self, '_expiry_button', None):
+            from ..item_expiry import probe_expiry
+            return probe_expiry(self, adapter)
         if name in ('MISSION_POPUP_GO', 'MISSION_POPUP_ACK') and adapter.mission_reward_active():
             return adapter._require_frame_observation_oracle().mission_received_notice() is not None
         if (getattr(self, '_storage_equipment_destroy_pending', None) is not None
@@ -133,6 +144,14 @@ class SessionDispatchPorts:
                 return adapter.appear(button)
         if name in ('GET_ITEMS_1', 'GET_ITEMS_2', 'GET_ITEMS_3'):
             oracle = adapter._frame_or_live_observation_oracle()
+            if name == 'GET_ITEMS_1' and getattr(adapter, '_retained_commission_exp_probe', None) is not None:
+                adapter._retained_commission_exp_probe = None
+            if (hasattr(oracle, 'retained_commission_exp') and adapter._commission_context is None
+                    and not adapter._login_flow.active
+                    and oracle.observation_target_present('reward/ship-exp/close')):
+                # A disconnect can leave a commission result to a different
+                # task's ui_additional(). Only the reviewed result may close.
+                return name == 'GET_ITEMS_1' and adapter._probe_retained_commission_exp(oracle)
             pending = getattr(self, '_combat_reward_close_pending', None)
             if pending is not None:
                 targets = ('reward/award-info/close', 'reward/award-info1/close')
@@ -245,11 +264,14 @@ class SessionDispatchPorts:
             return adapter.appear(button)
         observation_oracle = adapter._frame_or_live_observation_oracle()
         if name in ('AUTOMATION_CONFIRM_CHECK', 'AUTOMATION_CONFIRM') and (
-                adapter._meta_assist_active or adapter.meta_beacon_active()
+                _confirmed_opsi_auto_search(adapter)
+                or adapter._meta_assist_active or adapter.meta_beacon_active()
                 or adapter.daily_execution_active()
                 or adapter.operation_siren_combat_committed()
                 or adapter.campaign_combat_committed()
                 or getattr(observation_oracle, 'inherited_daily_automation_info_visible', lambda: False)()):
+            if adapter._meta_assist_active and observation_oracle.daily_precombat_visible():
+                return observation_oracle.meta_assist_automation_info_key() is not None
             return observation_oracle.combat_automation_info_visible()
         if name == 'IN_MAP' and adapter._campaign_context is not None:
             # A retained grid underneath precombat/information is not a map
@@ -331,8 +353,7 @@ class SessionDispatchPorts:
             not (getattr(adapter, '_meta_beacon_active', False)
                  or getattr(adapter, '_meta_assist_active', False))
             and (getattr(adapter, "operation_siren_combat_committed", lambda: False)()
-                 or (getattr(adapter, '_operation_siren_auto_search_active', False)
-                     and not getattr(adapter, '_operation_siren_startup_search_provisional', False)))
+                 or _confirmed_opsi_auto_search(adapter))
         )
         if (
             opsi_result_owner
@@ -494,6 +515,8 @@ class SessionDispatchPorts:
                     return False
                 raise
         try:
+            if name in ('MISSION_CHECKOUT', 'MISSION_FINISH'):
+                return self._read_mission_availability(button)
             return self.open().appear(button)
         except AlasSemanticUnmapped:
             # The battle can switch to its result hierarchy between the
@@ -585,11 +608,34 @@ class SessionDispatchPorts:
                 return False
             raise
 
+    def _read_mission_availability(self, button):
+        """Wait for a newly mounted list, without replaying its opening or a purchase."""
+        adapter = self.open()
+        oracle = adapter.oracle
+        dispatched = oracle.input_dispatch_count
+        for attempt in range(5):
+            try:
+                return adapter.appear(button)
+            except SemanticMissionViewportCovered as exc:
+                if attempt == 4 or oracle.input_dispatch_count != dispatched:
+                    raise
+                time.sleep(0.25)
+                self.refresh_frame()
+                if (self.open() is not adapter or adapter.oracle is not oracle
+                        or oracle.input_dispatch_count != dispatched):
+                    raise
+                state = adapter._require_frame_observation_oracle().read_state()
+                if (state.generation <= exc.generation or state.snapshot['pid'] != exc.pid
+                        or state.scene_handle != exc.scene):
+                    raise
+
     def match_template_color(self, button: Any) -> bool:
         if (getattr(self, '_old_retirement_batch', None) is not None
                 and self._old_retirement_alias(button) is not None
                 and self.old_retirement_confirmation_pending()):
             return self.appear(button)
+        if AlasSemanticAdapter._button_name(button) in ('MISSION_CHECKOUT', 'MISSION_FINISH'):
+            return self._read_mission_availability(button)
         return self.open().match_template_color(button)
 
     def image_color_count(
@@ -600,6 +646,13 @@ class SessionDispatchPorts:
         count: int,
     ) -> bool:
         return self.open().image_color_count(button, color, threshold, count)
+
+    @staticmethod
+    def _opsi_reward_over_switch(reader):
+        state = reader.read_state()
+        return ([rule.blocker_id for rule in reader._blocking_rules(state, 'os/map/auto-search/off')]
+                == ['operation-siren-auto-reward']
+                and reader.enabled('os/auto-search/reward/close'))
 
     def click(self, button: Any, *, require_present: bool = False) -> Optional[Union[ActionReceipt, PrivateQuartersPhysicsReceipt]]:
         if (getattr(self, '_old_retirement_batch', None) is not None
@@ -625,9 +678,23 @@ class SessionDispatchPorts:
                 button.item, before_input=submitted)
             return receipt.action
         if isinstance(button, StorageBoxCandidate):
-            receipt = self.inspect_storage_material_item(button.slot,
-                expected_label=button.display_label, expected_icon=button.icon_sprite)
-            self.open()._reset_storage_box(button)
+            adapter = self.open()
+            if getattr(adapter, '_storage_box_candidate', None) is not None:
+                raise SemanticGateClosed('storage box inspection already submitted')
+            from ...oracle.en_inventory import EN, native_schedule
+            if adapter.oracle.fingerprint.package == EN:
+                from ..en_capacity import refresh_inspection
+                adapter._package_gate()
+                if not native_schedule() or not adapter._action_ledger.in_native_task or not button.requested:
+                    raise AlasSemanticUnmapped('美服科技箱未核实原版剩余用量，未打开或使用科技箱')
+                reader = refresh_inspection(adapter, button)
+                receipt = reader.click_storage_material_item(button.slot, expected_label=button.display_label,
+                                                             expected_icon=button.icon_sprite)
+            else:
+                receipt = self.inspect_storage_material_item(button.slot,
+                    expected_label=button.display_label, expected_icon=button.icon_sprite)
+            adapter._reset_storage_box(button)
+            adapter._storage_box_inspection = receipt
             return receipt
         if AlasSemanticAdapter._operation_siren_camera_grid(button):
             self.refresh_frame()
@@ -639,6 +706,13 @@ class SessionDispatchPorts:
                 return self.open().click_campaign_submarine_grid(button)
             return self.open().click_campaign_combat_grid(button)
         name = AlasSemanticAdapter._button_name(button)
+        if name == 'POPUP_CONFIRM_ITEM_EXPIRED':
+            if button is not getattr(self, '_expiry_button', None):
+                raise SemanticGateClosed('道具到期提醒不属于当前原版探测')
+            from ..item_expiry import confirm_expiry
+            return confirm_expiry(self, self.open())
+        if name == 'GET_ITEMS_1' and getattr(self.open(), '_retained_commission_exp_probe', None) is not None:
+            return self.open()._close_retained_commission_exp()
         if name in ('MISSION_POPUP_GO', 'MISSION_POPUP_ACK') and self.open().mission_reward_active():
             if name != 'MISSION_POPUP_ACK':
                 raise AlasSemanticUnmapped('mission reward only supports acknowledgement')
@@ -749,7 +823,8 @@ class SessionDispatchPorts:
                 return self.open().click_network_reconnect(name == 'POPUP_CONFIRM')
         if name == 'AUTOMATION_CONFIRM':
             adapter = self.open()
-            active_owner = (adapter._meta_assist_active or adapter.meta_beacon_active()
+            search = _confirmed_opsi_auto_search(adapter)
+            active_owner = (search or adapter._meta_assist_active or adapter.meta_beacon_active()
                             or adapter.daily_execution_active()
                             or adapter.operation_siren_combat_committed()
                             or adapter.campaign_combat_committed())
@@ -759,10 +834,16 @@ class SessionDispatchPorts:
             if active_owner or inherited_daily:
                 self.refresh_frame()
                 adapter = self.open()
+                if search and not _confirmed_opsi_auto_search(adapter):
+                    raise SemanticGateClosed('OpSi search ended before automation information input')
                 if inherited_daily and not getattr(
                         adapter._require_frame_observation_oracle(),
                         'inherited_daily_automation_info_visible', lambda: False)():
                     raise SemanticGateClosed('inherited Daily information owner changed before input')
+                if adapter._meta_assist_active:
+                    reader = adapter._require_frame_observation_oracle()
+                    if reader.daily_precombat_visible() and reader.meta_assist_automation_info_key() is None:
+                        raise SemanticGateClosed('META preparation no longer owns the automation notice')
                 return adapter.oracle.click_combat_automation_info(
                     input_frame=adapter._require_frame_observation_oracle)
         if (name == 'GUILD_POPUP_CANCEL'
@@ -876,8 +957,7 @@ class SessionDispatchPorts:
             if (not (getattr(adapter, '_meta_beacon_active', False)
                      or getattr(adapter, '_meta_assist_active', False))
                     and (adapter.operation_siren_combat_committed()
-                         or (getattr(adapter, '_operation_siren_auto_search_active', False)
-                             and not getattr(adapter, '_operation_siren_startup_search_provisional', False)))):
+                         or _confirmed_opsi_auto_search(adapter))):
                 result_oracle = self._combat_result_action_oracle(adapter)
                 grade = result_oracle.operation_siren_battle_statistics_grade()
                 if grade is None or name != 'EXP_INFO_' + grade:
@@ -1011,7 +1091,7 @@ class SessionDispatchPorts:
                     # Shared AwardInfo dispatch can close a synchronization
                     # reward too. Hand the accepted receipt to the META port
                     # so a delayed native probe cannot submit another input.
-                    adapter._meta_reward_close_receipt = receipt
+                    adapter._remember_meta_reward_close(receipt)
                 self._arm_combat_result_transition(adapter)
                 return receipt
         if (
@@ -1036,7 +1116,11 @@ class SessionDispatchPorts:
                 if completed is not None:
                     return completed
             if name == "CLICK_SAFE_AREA" and navigation_oracle.enabled("reward/award-info/close"):
-                return navigation_oracle.click("reward/award-info/close")
+                receipt = navigation_oracle.click("reward/award-info/close")
+                adapter = self.open()
+                if adapter._meta_assist_active or adapter.meta_beacon_active():
+                    adapter._remember_meta_reward_close(receipt)
+                return receipt
             tactical_context = self.open()._commission_context
             if (name == 'GOTO_MAIN'
                     and tactical_context is not None
@@ -1210,6 +1294,11 @@ class SessionDispatchPorts:
         # screenshot-equivalent immediately before that read/input boundary.
         prepared_frame = navigation_frame or self.refresh_frame()
         adapter = self.open()
+        enabling_search = name == 'AUTO_SEARCH_OS_MAP_OPTION_OFF'
+        if enabling_search and self._opsi_reward_over_switch(adapter._require_frame_observation_oracle()):
+            # The battle can finish after the previous OFF observation.
+            # ALAS handles the foreground reward on its next screenshot.
+            return None
         if name in ('META_MAIN_DOSSIER_ENTRANCE', 'META_MAIN_BEACON_ENTRANCE'):
             reader = adapter._require_frame_observation_oracle()
             blockers = reader._blocking_rules(reader.read_state(), 'meta/home')
@@ -1270,8 +1359,33 @@ class SessionDispatchPorts:
                 # Recheck the same fresh frame used for generic dispatch; an
                 # absent target returns to its existing loop with no input.
                 raise SemanticTargetMissing("ALAS target disappeared before input")
+            entry_count = adapter.oracle.input_dispatch_count if name == 'LOGIN_CHECK' or enabling_search else None
             try:
                 receipt = adapter.click(button)
+            except SemanticInputBlocked as exc:
+                if (not enabling_search or exc.semantic_id != 'os/map/auto-search/off'
+                        or exc.blockers != ('operation-siren-auto-reward',)
+                        or adapter.oracle.input_dispatch_count != entry_count):
+                    raise
+                # If the overlay arrived even later, verify the exact reward
+                # before yielding. Do not close it, retry OFF or issue a receipt.
+                fresh = self.refresh_frame()
+                if (fresh.pid != prepared_frame.pid or fresh.generation < exc.generation
+                        or self.open() is not adapter or adapter.oracle.input_dispatch_count != entry_count
+                        or not self._opsi_reward_over_switch(adapter._require_frame_observation_oracle())):
+                    raise
+                return None
+            except ObserverPidOverlap as exc:
+                # LoginHandler already retries an unavailable entry on its
+                # next screenshot. Never wait inside the click, select one
+                # of the PIDs or let it reuse this frame after the refusal.
+                if (name != 'LOGIN_CHECK' or not adapter._login_flow.active
+                        or prepared_frame.pid != exc.attached_pid
+                        or adapter.oracle.input_dispatch_count != entry_count
+                        or self._frame_clock.current_frame_id != prepared_frame.frame_id):
+                    raise
+                self._frame_clock.invalidate(prepared_frame.frame_id)
+                raise SemanticTargetNotActionable('login/enter', prepared_frame.generation) from exc
             except SemanticTargetMissing as exc:
                 if (require_present or name != 'POPUP_CONFIRM'
                         or (adapter._mail_context is None

@@ -24,7 +24,7 @@ TRACKED = RESOURCES + ("researchTime", "commissionTime", "commissions", "researc
 STAGE = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{0,31}")
 ROOTS = ("OverlayCamera/Overlay/UIMain", "UICamera/Canvas/UIOrigin", "LevelCamera/Canvas/LevelOrigin")
 # Higher overlay surfaces win when Unity has not yet unloaded the underlying page.
-SURFACES = (
+_OVERLAYS = (
     ("loading", ("Loading(Clone)", "CombatLoadUI(Clone)", "CombatLoadUI")),
     ("login", ("LoginUI2(Clone)", "LoginUI(Clone)")),
     ("dialog", ("Msgbox(Clone)", "DialogPanel", "BattleFailTipUI(Clone)")),
@@ -33,6 +33,8 @@ SURFACES = (
     ("formation", ("LevelFleetSelectView(Clone)", "LevelFleetSelectView", "FleetSelectView(Clone)")),
     ("prepare", ("LevelInfoView(Clone)", "BattlePreCombatUI(Clone)", "ChapterPreCombatUI(Clone)", "PreCombatUI(Clone)")),
     ("dock", ("DockyardUI(Clone)", "DockYardUI(Clone)", "DockyardUI")),
+)
+_TASK_PAGES = (
     ("research", ("TechnologyUI(Clone)", "TechnologyUI")),
     ("commission", ("EventUI(Clone)", "CommissionInfoUI4Mellow(Clone)", "CommissionInfoUI(Clone)")),
     ("build", ("BuildShipUI(Clone)", "BuildShipDetailUI1(Clone)", "BuildShipPoolsPageUI(Clone)")),
@@ -42,20 +44,35 @@ SURFACES = (
     ("guild", ("GuildMainUI(Clone)", "GuildOfficeUI(Clone)", "GuildMainScene(Clone)", "GuildEventPage(Clone)",
                "GuildEmptyUI(Clone)", "GuildMissionInfoPage(Clone)")),
     ("academy", ("NavalAcademyUI", "NavalAcademyUI(Clone)")),
+    ("game_room", ("GameHallUI(Clone)",)),
     ("tactical", ("NavalTacticsUI(Clone)", "ClassRoomUI(Clone)", "NewNavalTacticsUI(Clone)")),
     ("daily", ("DailyLevelUI(Clone)",)),
-    ("event", ("ActivityMainUI(Clone)", "ActivityRemasterUI(Clone)")),
+    ("event", ("ActivityMainUI(Clone)", "ActivityRemasterUI(Clone)", "BlackSunCoreActivityUI(Clone)")),
     ("mail", ("MailUI(Clone)", "MailMgrMsgboxUI(Clone)")),
     ("meta", ("WorldBossUI(Clone)", "MetaCharacterUI(Clone)", "CurrentWorldBossDetailUI(Clone)")),
+)
+_OTHER_PAGES = (
     ("cat", ("CommanderCatUI(Clone)", "CommanderCatDockUI(Clone)", "CommanderReserveUI(Clone)")),
-    ("missions", ("TaskUI(Clone)", "NewTaskUI(Clone)")),
+    ("missions", ("TaskUI(Clone)", "NewTaskUI(Clone)", "TaskScene(Clone)")),
+    ("battle_pass", ("WorldCruiseUI(Clone)",)),
     ("exercise", ("MilitaryExerciseUI(Clone)", "MilitaryExerciseUI")),
     ("storage", ("StoreHouseUI(Clone)", "StoreHouseUI", "EquipmentUI(Clone)")),
-    ("opsi", ("WorldResPanel(Clone)", "WorldMapUI(Clone)", "WorldUI(Clone)", "WorldMapScene(Clone)")),
+    ("opsi", ("WorldResPanel(Clone)", "WorldMapUI(Clone)", "WorldUI(Clone)", "WorldMapScene(Clone)",
+              "WorldInventoryUI(Clone)")),
     ("map", ("LevelGrid", "LevelStageView(Clone)")),
     ("campaign", ("LevelMainScene(Clone)", "LevelMainScene", "LevelMainView(Clone)")),
     ("home", ("NewMainUI(Clone)", "NewMainMellowTheme(Clone)", "MainUI(Clone)")),
 )
+# A label for the dashboard must never admit a new startup surface or
+# bypass the selected server's own return-summary and META checks.
+STARTUP_SURFACES = _OVERLAYS + _TASK_PAGES + _OTHER_PAGES
+SURFACES = _OVERLAYS + (
+    ("return_summary", ("RefluxSummaryUI(Clone)",)),
+    ("shipyard", ("ShipBluePrintUI(Clone)",)),
+    ("meta_sync", ("MetaCharacterSynUI(Clone)",)),
+) + _TASK_PAGES + (
+    ("research_menu", ("SelectTechnologyUI(Clone)",)),
+) + _OTHER_PAGES
 PAGES = frozenset(page for page, _ in SURFACES)
 METERS = {
     "oil": "/oil/oil_value", "oilMax": "/oil/oil_max_value",

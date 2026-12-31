@@ -15,6 +15,27 @@ from tests.semantic_support.oracle_cases import SemanticOracleTestsSupport
 
 
 class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
+    def test_daily_mount_waits_for_rows_without_renumbering_covered_stages(self):
+        from alas_headless import AlasSemanticAdapter
+        root = ("UICamera/Canvas/UIMain/DailyLevelUI(Clone)/desc_panel/main_mask/"
+                "main/scrollview/content/stagetpl(Clone)/info")
+        def row(y, ready):
+            return make_button("info", root, 779., y, raycast_top=ready,
+                               bounds=dict(left=381., top=y, right=1187., bottom=y+147))
+        backend = FakeBackend([row(293., False), row(133., False)])
+        oracle = make_oracle(backend)
+        adapter = AlasSemanticAdapter(oracle, lambda: None)
+        adapter._daily_kind = "tactical_training"
+        assert not adapter.appear("DAILY_ENTER_CHECK")
+        backend.buttons = make_buttons([row(293., True), row(133., False)])
+        assert not oracle.daily_stage_available(1)
+        with self.assertRaises(SemanticGateClosed):
+            oracle.click_daily_stage(1)
+        backend.buttons = make_buttons([row(293., True), row(133., True)])
+        assert adapter.appear("DAILY_ENTER_CHECK")
+        assert not backend.taps
+        assert oracle.click_daily_stage(2).point == Point(779., 293.)
+
     def test_result_absence_ignores_unrelated_partial_dock_toggles(self):
         backend = FakeBackend([])
         backend.ui = make_ui([])

@@ -157,7 +157,13 @@ class MeowfficerAdapterPorts:
                 return after
 
             if not confirmed and self.oracle.enabled("meowfficer/buy/confirm"):
-                self.oracle.click("meowfficer/buy/confirm")
+                # Verify the original ALAS quote on the very frame that owns
+                # the action, even if the underlay and prompt changed together.
+                popup = self._fresh_input_oracle()
+                if not popup._meowfficer_purchase_prompt_proven(
+                        popup.read_state(), expected=(count, expected_cost)):
+                    raise SemanticGateClosed("meowfficer purchase confirmation quote changed")
+                self._record_direct_action("meowfficer", popup.click("meowfficer/buy/confirm"))
                 confirmed = True
                 time.sleep(0.2)
                 continue

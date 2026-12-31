@@ -252,6 +252,26 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
         )
         self.assertIsNone(adapter._mail_context.pending_confirmation)
 
+    def test_en_delete_confirmation_is_consumed_once_for_the_current_mail_request(self):
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock
+        oracle = FakeOracle()
+        oracle.fingerprint = NS(package='com.YoStarEN.AzurLane')
+        oracle.enabled_values['mail/manage/delete'] = True
+        oracle.mail_confirmation_kind = lambda *, inspect_only=False: 'collected-only' if inspect_only else None
+        adapter = AlasSemanticAdapter(oracle, lambda: None, allow_mail_mutations=True)
+        adapter.begin_mail()
+        self.assertFalse(adapter.appear(NamedButton('POPUP_CONFIRM')))
+        request = adapter.click(NamedButton('MAIL_BATCH_DELETE'))
+        self.assertTrue(adapter.appear(NamedButton('POPUP_CONFIRM')))
+        reply = NS(generation=request.generation + 1, semantic_id='mail/confirm/delete-collected')
+        oracle.click_collected_mail_confirm = Mock(return_value=reply)
+        oracle.read_state = lambda: NS(buttons=(), generation=reply.generation + 1)
+        self.assertIs(adapter.click(NamedButton('POPUP_CONFIRM_MAIL_CLAIM')), reply)
+        self.assertIsNone(adapter._mail_context.collected_delete_request)
+        self.assertFalse(adapter.appear(NamedButton('POPUP_CONFIRM')))
+        oracle.click_collected_mail_confirm.assert_called_once_with(request)
+
     def test_recovered_mail_confirmation_consumes_opt_in_at_confirm(self):
         oracle = FakeOracle()
         oracle.mail_confirmation_kind_value = "claim"

@@ -286,6 +286,7 @@ def test_shipyard_series_input_requires_top_hit(raycast):
         'OverlayCamera/Overlay/UIMain/version_panel/window/content/version_1',
         raycast_top=raycast)])
     oracle = make_oracle(b)
+    assert oracle.enabled('shipyard/series/1') is (raycast is True)
     if raycast is True:
         assert oracle.click('shipyard/series/1').semantic_id == 'shipyard/series/1'
         assert len(b.taps) == 1
@@ -304,6 +305,7 @@ def test_shipyard_series_waits_for_choice_and_verifies_selected_value(monkeypatc
     monkeypatch.setattr(ports.time, 'monotonic', lambda: next(clock))
     monkeypatch.setattr(ports.time, 'sleep', lambda _: None)
     oracle = FakeOracle()
+    oracle.shipyard_series_entry = lambda: (6, True)
     oracle.shipyard_series_choice_available = Mock(side_effect=[False, True])
     oracle.click_shipyard_series = lambda series: oracle.click('shipyard/series/' + str(series))
     oracle.shipyard_series_choices_visible = lambda: False
@@ -316,6 +318,146 @@ def test_shipyard_series_waits_for_choice_and_verifies_selected_value(monkeypatc
         with pytest.raises(SemanticGateClosed, match='transition timed out'):
             adapter.shipyard_select_series(1)
     assert oracle.click_calls == ['shipyard/series/open', 'shipyard/series/1']
+
+
+def series_frame(generation=10, *, version=6, ready=True, selector=False):
+    b = backend()
+    root = 'OverlayCamera/Overlay/UIMain/'
+    path = root + 'blur_panel/adapt/bottom_panel/ships/bg/version/version_btn'
+    button = make_button('version_btn', path, raycast_top=ready and not selector)
+    b.buttons['buttons'].append(button)
+    b.ui['images'].append(make_image(path, f'version_{version}', bounds=button['adb_bounds']))
+    if selector:
+        b.buttons['buttons'][1]['raycast_top'] = False
+        b.buttons['buttons'].append(make_button('version_4',
+            root + 'version_panel/window/content/version_4'))
+    b.buttons['button_count'] = len(b.buttons['buttons'])
+    b.ui['image_count'] = len(b.ui['images'])
+    for part in (b.snapshot, b.buttons, b.ui):
+        part['generation'] = generation
+    return b
+
+
+def test_shipyard_series_waits_for_a_fresh_top_hit_and_each_dispatched_transition(monkeypatch):
+    monkeypatch.setattr('alas_headless.adapter.semantic.research.time.sleep', lambda _: None)
+    frames = [series_frame(10, ready=False), series_frame(10), series_frame(11),
+              series_frame(11, selector=True), series_frame(12, selector=True),
+              series_frame(12, version=4), series_frame(13, version=4)]
+    readers = iter(make_oracle(b) for b in frames)
+    adapter = AlasSemanticAdapter(make_oracle(frames[0]), package_gate=lambda: None,
+        frame_observation_oracle=lambda: next(readers), input_frame_refresher=lambda: None)
+    receipt = adapter.shipyard_select_series(4)
+    assert receipt.semantic_id == 'shipyard/series/4' and receipt.generation == 12
+    assert [len(b.taps) for b in frames] == [0, 0, 1, 0, 1, 0, 0]
+    assert next(readers, None) is None
+
+
+@pytest.mark.parametrize('ready, selector, available', [
+    (True, False, True), (False, False, False), (True, True, False),
+])
+def test_series_entry_probe_respects_top_hit_and_panel(ready, selector, available):
+    b = series_frame(ready=ready, selector=selector)
+    if selector:
+        for button in b.buttons['buttons'][:3]:
+            button['raycast_top'] = True
+    assert make_oracle(b).enabled('shipyard/series/open') is available
+    assert not b.taps
+
+
+@pytest.mark.parametrize('case', ['covered', 'selector', 'wrong-frame', 'duplicate', 'blocker',
+    'missing-icon', 'wrong-bounds', 'foreign-selector', 'changed-input', 'changed-version', 'older'])
+def test_shipyard_series_never_guesses_an_entry(monkeypatch, case):
+    monkeypatch.setattr('alas_headless.adapter.semantic.research.time.sleep', lambda _: None)
+    first = series_frame(10, ready=False)
+    b = series_frame(9 if case == 'older' else 11, version=4 if case == 'changed-version' else 6,
+                     ready=case != 'covered', selector=case in ('selector', 'foreign-selector'))
+    if case == 'duplicate':
+        b.buttons['buttons'].append(copy.deepcopy(b.buttons['buttons'][-1]))
+    elif case == 'blocker':
+        b.buttons['buttons'].append(make_button('Loading(Clone)', 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)'))
+    elif case == 'wrong-frame':
+        b.ui['generation'] += 1
+    elif case == 'missing-icon':
+        b.ui['images'].pop()
+        b.ui['image_count'] -= 1
+    elif case == 'wrong-bounds':
+        b.ui['images'][-1]['adb_bounds'] = make_image()['adb_bounds']
+    elif case == 'foreign-selector':
+        b.buttons['buttons'][-1]['path'] = 'Other/' + b.buttons['buttons'][-1]['path']
+        assert not make_oracle(b).shipyard_series_choice_available(4)
+    b.buttons['button_count'] = len(b.buttons['buttons'])
+    live = make_oracle(first)
+    next_frame = make_oracle(b)
+    readers = iter([live])
+
+    def refresh():
+        if case == 'changed-input':
+            live._mark_input_dispatched()
+
+    adapter = AlasSemanticAdapter(live, package_gate=lambda: None,
+        frame_observation_oracle=lambda: next(readers, next_frame), input_frame_refresher=refresh)
+    with pytest.raises(SemanticGateClosed):
+        adapter.shipyard_select_series(4)
+    assert not first.taps and not b.taps
+
+
+@pytest.mark.parametrize("case", ["missing", "disabled", "duplicate", "truncated", "owner",
+                                  "actionable", "lost-icon", "identity", "never-ready", "other-page"])
+def test_shipyard_mount_waits_only_for_one_unready_selector(monkeypatch, case):
+    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+    from alas_headless.oracle.errors import SemanticReadUnavailable
+    monkeypatch.setattr('alas_headless.adapter.semantic.research.time.sleep', lambda _: None)
+    initial = series_frame(10, ready=case == 'actionable')
+    nxt = series_frame(11, ready=case != 'never-ready')
+    for b in (initial, nxt):
+        b.buttons['buttons'][-1]['instance_id'] = -42
+    if case == 'disabled':
+        initial.ui['images'][-1]['active_and_enabled'] = False
+    elif case == 'duplicate':
+        initial.ui['images'].append(copy.deepcopy(initial.ui['images'][-1]))
+    elif case == 'truncated':
+        initial.ui['images'][-1]['flags'] |= 0x10
+    elif case == 'other-page':
+        initial.ui['images'][-1]['path'] = 'other/' + initial.ui['images'][-1]['path']
+    elif case == 'lost-icon':
+        nxt.buttons['buttons'][-1]['raycast_top'] = False
+        nxt.ui['images'].pop()
+    else:
+        initial.ui['images'].pop()
+    if case == 'owner':
+        nxt.buttons['buttons'][-1]['instance_id'] = -43
+    if case == 'identity':
+        initial.buttons['buttons'][-1].pop('instance_id')
+    if case == 'never-ready':
+        nxt.ui['images'].pop()
+    for b in (initial, nxt):
+        b.ui['image_count'] = len(b.ui['images'])
+    old, new = make_oracle(initial), make_oracle(nxt)
+    remaining = iter([old])
+    a = AlasSemanticAdapter(old, lambda: None, input_frame_refresher=lambda: None,
+                            frame_observation_oracle=lambda: next(remaining, new))
+    if case in ('missing', 'disabled'):
+        assert a._open_shipyard_series().generation == 11
+        assert len(nxt.taps) == 1
+    else:
+        expected = AlasSemanticActionDeferred if case == 'never-ready' else SemanticGateClosed
+        if case in ('identity', 'actionable'):
+            expected = SemanticReadUnavailable
+        with pytest.raises(expected):
+            a._open_shipyard_series()
+        assert not nxt.taps
+    assert not initial.taps
+
+
+def test_shipyard_selector_never_retries_an_uncertain_tap():
+    b = series_frame()
+    def lost_response():
+        raise SemanticGateClosed('lost acknowledgement')
+    b.on_tap = lost_response
+    adapter = AlasSemanticAdapter(make_oracle(b), package_gate=lambda: None)
+    with pytest.raises(SemanticGateClosed, match='lost acknowledgement'):
+        adapter.shipyard_select_series(4)
+    assert len(b.taps) == 1
 
 
 @pytest.mark.parametrize('raycast', [True, False, None])

@@ -193,7 +193,9 @@ if ($managed) {
         } | ConvertTo-Json -Depth 5
         return
     }
-    $RestartBeforeLoop = $true
+    # Only bounded qualification runs require a fresh login. In daily use the
+    # runner probes the selected instance after acquiring its endpoint lock.
+    if (!$nativeTasks) { $RestartBeforeLoop = $true }
     if (!$PSBoundParameters.ContainsKey('StopAt') -and $manifest.scheduler_stop_local) {
         $clock = [datetime]::ParseExact($manifest.scheduler_stop_local, 'HH:mm', [cultureinfo]::InvariantCulture)
         $StopAt = [datetimeoffset]::new([datetime]::Today.Add($clock.TimeOfDay)).ToString('o')
@@ -224,6 +226,9 @@ if ($Continuous) {
 }
 if ($RestartBeforeLoop) {
     $runnerArguments += '--restart-before-loop'
+} elseif ($nativeTasks) {
+    # Existing console processes require a declared restart policy in -Plan.
+    $runnerArguments += @('--restart-before-loop', 'if-missing')
 }
 if ($managed) {
     $runnerArguments += @('--runtime-config', $runtimePath)

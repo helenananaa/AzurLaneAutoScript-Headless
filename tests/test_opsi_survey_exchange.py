@@ -224,6 +224,67 @@ def session_for(monkeypatch, command, *, purchases=0, coordinates=0):
     return session
 
 
+def test_en_survey_probe_only_accepts_empty_finish_rows(monkeypatch):
+    session = session_for(monkeypatch, "opsi_daily", purchases=1)
+    session.package = "com.YoStarEN.AzurLane"
+    session.frame = Mock()
+    session.frame.fingerprint.package = session.package
+    session.frame._operation_siren_mission_list_state.return_value = (None, None, None, (), ())
+    assert session.operation_siren_survey_available() is False
+    session.frame._operation_siren_mission_list_state.return_value = (None, None, None, (), (object(),))
+    with pytest.raises(AlasSemanticActionDeferred):
+        session.operation_siren_survey_available()
+    session.frame.click_operation_siren_survey_offer.assert_not_called()
+
+
+@pytest.mark.parametrize("case", [
+    "supply", "description", "title", "currency", "wrong_reward", "double", "mixed", "truncated",
+])
+def test_en_supply_exchange_is_neither_a_logger_survey_nor_a_free_claim(monkeypatch, case):
+    session = session_for(monkeypatch, "opsi_daily", purchases=1)
+    session.package = "com.YoStarEN.AzurLane"
+    b, o = survey_row()
+    o.fingerprint = replace(o.fingerprint, package=session.package)
+    for part in (b.snapshot, b.buttons, b.ui):
+        part["package"] = session.package
+    texts, images = b.ui["texts"], b.ui["images"]
+    for t, value in zip(texts, (
+        "Missions", "Supply Exchange II", "Exchange Operation Supply Coins for valuable supplies.",
+        "Collect", "10", "3",
+    )):
+        t["text"] = value
+    images[1]["sprite"] = "type_build"
+    images[-1]["sprite"] = "Wshengminghuifu3"
+    texts.append(make_text("Operation Info", TOP + "WorldInformationUI(Clone)/adapt/left_panel/title/Text"))
+    images.append(make_image(TOP + PANEL + "title/task_all/selected_line"))
+    if case == "description":
+        texts[2]["text"] = "Exchange Special Exchange Tickets."
+    if case == "title":
+        texts[1]["text"] = "Supply Exchange III"
+    if case == "currency":
+        texts[4]["text"] = "20"
+    if case == "wrong_reward":
+        images[3]["sprite"] = "Wsairenluopanputong"
+    if case == "double":
+        texts.append(texts[1].copy())
+    if case == "truncated":
+        texts[1]["flags"] |= 0x10
+    b.ui.update(text_count=len(texts), image_count=len(images))
+    session.frame = o
+    assert not o.operation_siren_mission_finish_available()
+    with pytest.raises(SemanticGateClosed, match="row is absent"):
+        o.click_operation_siren_mission_finish()
+    if case == "mixed":
+        b.ui["generation"] += 1
+    if case == "supply":
+        assert session.operation_siren_survey_available() is False
+        assert session.record["opsi_non_survey"]["submitted"] is False
+    else:
+        with pytest.raises(AlasSemanticActionDeferred):
+            session.operation_siren_survey_available()
+    assert not b.taps
+
+
 def test_survey_authority_ends_after_one_confirmation(monkeypatch):
     session = session_for(monkeypatch, "opsi_daily", purchases=1)
     _, session.frame = inventory()

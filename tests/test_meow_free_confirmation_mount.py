@@ -40,6 +40,7 @@ def test_accepted_free_submit_waits_for_mount_without_second_submit(monkeypatch)
     oracle.meowfficer_purchase_state = Mock(return_value=quote)
     closed = []
     oracle.enabled = lambda target: bool(closed) and target == 'meowfficer/buy/confirm'
+    oracle._meowfficer_purchase_prompt_proven = Mock(return_value=True)
     original = oracle.click
     def click(target):
         if target == 'meowfficer/buy/close':
@@ -49,6 +50,8 @@ def test_accepted_free_submit_waits_for_mount_without_second_submit(monkeypatch)
     oracle.click = click
     monkeypatch.setattr('alas_headless.adapter.semantic.meowfficer.time.sleep', lambda _: None)
     assert adapter.buy_meowfficer_boxes(count) is after
+    oracle._meowfficer_purchase_prompt_proven.assert_called_once_with(
+        oracle.read_state(), expected=(1, 0))
     assert closed == [True]
     assert oracle.click_calls == ['meowfficer/buy/enter', 'meowfficer/buy/submit', 'meowfficer/buy/confirm']
     assert adapter._action_ledger.remaining('shop.purchase') == 0

@@ -13,13 +13,27 @@ from ...semantic_oracle import (
     TacticalSkillState,
     TacticalSlotState,
 )
-from .contracts import AlasSemanticUnmapped, _CommissionFlowContext
+from .contracts import AlasSemanticActionDeferred, AlasSemanticUnmapped, _CommissionFlowContext
 from .dispatch_result import UNHANDLED
 from .resources import TACTICAL_VIRTUAL_RESOURCES
 from ...oracle.errors import SemanticInputBlocked, SemanticTargetNotActionable
 
 
 _DOCK_CONFIRM_TIMEOUT = 5.0
+
+
+def _running_students(slots):
+    return tuple(s for s in slots if getattr(s.status, 'value', s.status) == 'running')
+
+
+def _new_course_observed(before, slots, expected_student):
+    # The typed list enumerates populated cards. Filling an empty middle
+    # desk changes later ordinals even though those students haven't moved.
+    running = _running_students(slots)
+    after = {s.ship_id for s in running}
+    return (len(after) == len(running) == len(before) + 1 and before < after
+            and (expected_student is None or after - before == {expected_student})
+            and all(s.remaining_seconds is not None and s.remaining_seconds > 0 for s in running))
 
 
 class TacticalAdapterPorts:
@@ -94,7 +108,9 @@ class TacticalAdapterPorts:
         # frame lease, while the favourite toggle itself may be an input.
         # Acquire a current immutable frame for each precise Dock mutation.
         self._refresh_tactical_input_frame()
-        self.oracle.set_enhancement_dock_favourite(favourite)
+        changed = self.oracle.set_enhancement_dock_favourite(favourite)
+        if changed is not None:
+            self._record_direct_action("tactical", changed)
         # Favourite can invalidate the prior screenshot. Candidate text and
         # controls must come from one complete frame after that transition.
         candidates = self._fresh_input_oracle().tactical_candidate_ships()
@@ -108,7 +124,9 @@ class TacticalAdapterPorts:
         )
         if selected is None:
             return False
-        receipt = self._fresh_input_oracle().click_tactical_ship(selected.ship_id)
+        receipt = self._record_direct_action(
+            "tactical", self._fresh_input_oracle().click_tactical_ship(selected.ship_id)
+        )
         self.oracle.wait_for(
             "tactical/dock/confirm",
             timeout_seconds=_DOCK_CONFIRM_TIMEOUT,
@@ -121,6 +139,7 @@ class TacticalAdapterPorts:
             timeout_seconds=8.0,
             minimum_generation=confirm.generation,
         )
+        context.tactical_selected_student = selected.ship_id
         return True
 
     def tactical_select_first_trainable_skill(self) -> bool:
@@ -144,7 +163,9 @@ class TacticalAdapterPorts:
         self._require_action_grant("tactical.assign")
         # Skill text and controls share a complete frame; refresh the exact
         # row again for input after ALAS' potentially long preparation waits.
-        receipt = self._fresh_input_oracle().click_tactical_skill(skill.position)
+        receipt = self._record_direct_action(
+            "tactical", self._fresh_input_oracle().click_tactical_skill(skill.position)
+        )
         self.oracle.wait_for(
             "tactical/skill/confirm",
             timeout_seconds=5.0,
@@ -184,7 +205,7 @@ class TacticalAdapterPorts:
             )
         self._require_action_grant("tactical.assign")
         self._refresh_tactical_input_frame()
-        receipt = self.oracle.click_tactical_book(position)
+        receipt = self._record_direct_action("tactical", self.oracle.click_tactical_book(position))
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             try:
@@ -218,7 +239,7 @@ class TacticalAdapterPorts:
         prompt = reader.tactical_continue_prompt_text()
         if prompt is None or prompt in self._commission_context.cancelled_tactical_prompts:
             return False
-        reader.click("tactical/continue/cancel")
+        self._record_direct_action("tactical", reader.click("tactical/continue/cancel"))
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             try:
@@ -460,6 +481,7 @@ class TacticalAdapterPorts:
                     # was read; ALAS' next screenshot owns that transition.
                     return None
                 context.tactical_skill_confirm_receipt = None
+                context.tactical_selected_student = None
                 context.tactical_empty_slot_receipt = self._record_mission_transition(receipt)
                 return receipt
             if name == "BACK_ARROW":
@@ -491,38 +513,40 @@ class TacticalAdapterPorts:
                         "tactical course start requires one available selected book"
                     )
                 receipt = self._record_mission_transition(self.oracle.click("tactical/book/start"))
+                context.tactical_confirm_receipt = None
+                context.tactical_confirm_input_count = None
                 return receipt
             if name == "TACTICAL_CLASS_CANCEL":
                 return self.oracle.click("tactical/book/cancel")
             if name == "POPUP_CONFIRM":
                 prior = context.tactical_confirm_receipt
-                if (prior is not None
-                        and time.monotonic() - context.tactical_confirmed_at <= 12.0
-                        and not self._tactical_course_target_enabled("tactical/course/confirm")):
+                same_input = (prior is not None and context.tactical_confirm_input_count is not None
+                              and context.tactical_confirm_input_count == self._live_oracle.input_dispatch_count)
+                if prior is not None and (same_input or (
+                        time.monotonic() - context.tactical_confirmed_at <= 12.0
+                        and not self._tactical_course_target_enabled("tactical/course/confirm"))):
                     if context.tactical_confirm_before_slots is None:
-                        raise SemanticGateClosed('prior tactical course slot observation is unavailable')
+                        raise AlasSemanticActionDeferred('prior tactical course slot observation is unavailable')
                     # The modal can disappear before its new student card
                     # mounts. Wait read-only for the prior input's exact
                     # running-slot postcondition instead of clicking again.
                     deadline = min(context.tactical_confirmed_at + 12.0,
                                    time.monotonic() + 4.0)
                     while True:
-                        state = self.oracle.read_state()
-                        slots = self.oracle.tactical_slots()
-                        if (state.generation > prior.generation and any(
-                                (slot.slot, slot.ship_id) not in context.tactical_confirm_before_slots
-                                and getattr(slot.status, 'value', slot.status) == 'running'
-                                for slot in slots)):
-                            return prior
+                        reader = self._fresh_input_oracle()
+                        state = reader.read_state()
+                        if state.generation > prior.generation and not reader.enabled("tactical/course/confirm"):
+                            slots = reader.tactical_slots()
+                            if _new_course_observed(context.tactical_confirm_before_slots, slots,
+                                                    context.tactical_confirm_student):
+                                return prior
                         if time.monotonic() >= deadline:
-                            raise SemanticGateClosed('confirmed tactical course has no new running slot')
+                            raise AlasSemanticActionDeferred('未核实新增的上课学员，未重复确认')
                         time.sleep(.1)
                 self._require_action_grant("tactical.assign")
                 input_reader = self._fresh_input_oracle()
                 try:
-                    before_slots = {(slot.slot, slot.ship_id)
-                                    for slot in input_reader.tactical_slots()
-                                    if getattr(slot.status, 'value', slot.status) == 'running'}
+                    before_slots = {s.ship_id for s in _running_students(input_reader.tactical_slots())}
                 except SemanticGateClosed:
                     # An unavailable observation is not an empty classroom;
                     # it cannot later prove that an existing course is new.
@@ -530,12 +554,17 @@ class TacticalAdapterPorts:
                 en = getattr(getattr(input_reader, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane"
                 if en and before_slots is None:
                     raise SemanticGateClosed("EN course requires a complete classroom before confirmation")
+                if before_slots and context.tactical_selected_student in before_slots:
+                    raise SemanticGateClosed("selected tactical student is already in class")
                 receipt = self._dispatch_mutation(
                     "tactical.assign",
                     lambda: input_reader.click("tactical/course/confirm"),
                 )
                 context.tactical_confirm_before_slots = before_slots
+                context.tactical_confirm_student = context.tactical_selected_student
+                context.tactical_selected_student = None
                 context.tactical_confirm_receipt = receipt
+                context.tactical_confirm_input_count = self._live_oracle.input_dispatch_count
                 context.tactical_confirmed_at = time.monotonic()
                 if en:
                     # The modal disappears before the timer is published.
@@ -544,13 +573,11 @@ class TacticalAdapterPorts:
                         time.sleep(.2)
                         fresh = self._fresh_input_oracle()
                         try:
-                            after = {(s.slot, s.ship_id) for s in fresh.tactical_slots()
-                                     if getattr(s.status, "value", s.status) == "running"
-                                     and s.remaining_seconds > 0}
+                            slots = fresh.tactical_slots()
                         except SemanticGateClosed:
                             continue
                         if (fresh.read_state().generation > receipt.generation
-                                and before_slots < after and len(after) == len(before_slots) + 1):
+                                and _new_course_observed(before_slots, slots, context.tactical_confirm_student)):
                             break
                     else:
                         raise SemanticGateClosed("EN course not observed after confirmation, do not replay")

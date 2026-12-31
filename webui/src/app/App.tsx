@@ -32,7 +32,6 @@ import { TaskNavTree } from '../components/TaskNavTree'
 import { InstanceTabs } from '../components/InstanceTabs'
 import { useSchedulerControls } from '../components/useSchedulerControls'
 import { Dialog } from '../components/Dialog'
-import { ConfirmOperation } from '../components/ConfirmOperation'
 import { ModernOverview } from '../pages/Overview'
 import { TaskCenter } from '../pages/TaskCenter'
 import { FleetSwitch, hasFleetConfig } from '../pages/FleetSwitch'
@@ -167,6 +166,7 @@ function Shell({
   const changing = !!workspace && !!local && local.data.active !== workspace
   const desktop = local && {...local, data:{...local.data,
     active: workspace ?? local.data.active,
+    profileStates: packet.profileStates ?? local.data.profileStates,
     running:['starting','running','stopping'].includes(data.report.state)}, busy: local.busy || changing}
   const offline=!!initial?.offline
   const controls = useSchedulerControls(data, session, true, initial?.settings??undefined,
@@ -331,7 +331,6 @@ function Shell({
           )}
         </main>
       </div>
-      <ConfirmOperation mode={mode} controls={controls} />
       {result && (
         <div role="status" className={'toast' + (result.error ? ' problem' : '')}>
           {result.message}

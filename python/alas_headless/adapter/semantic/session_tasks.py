@@ -83,6 +83,13 @@ from .contracts import (
 from .resources import DEFAULT_ALAS_BUTTON_TARGETS
 
 
+def _report_exercise_input(adapter, receipt):
+    """Preserve each issued receipt even if the next transition times out."""
+    report = getattr(adapter, '_record_direct_action', None)
+    if report is not None and isinstance(receipt, ActionReceipt):
+        report('exercise', receipt)
+
+
 class SessionTasksPorts:
     """Session tasks on the shared immutable frame."""
 
@@ -158,10 +165,52 @@ class SessionTasksPorts:
         areas: Sequence[Any],
         alphabet: Optional[str] = None,
     ) -> Union[str, List[str]]:
-        return self.open().ocr_text(areas, alphabet=alphabet)
+        from ..task_lifecycle import current_semantic_task
+
+        adapter = self.open()
+        # Native Shipyard reads MAIN_OCR_COIN on each return to the white
+        # Main theme. The page arrives before its resource panel can mount.
+        if (current_semantic_task() == 'shipyard'
+                and adapter._ocr_bounds(areas) == (Bounds(716, 24, 780, 49),)):
+            return self._shipyard_home_coins(adapter, alphabet)
+        return adapter.ocr_text(areas, alphabet=alphabet)
+
+    def _shipyard_home_coins(self, adapter, alphabet):
+        from .contracts import AlasSemanticActionDeferred
+
+        adapter._package_gate()
+        count = adapter._live_oracle.input_dispatch_count
+        previous = None
+        for attempt in range(16):
+            if attempt:
+                time.sleep(.15)
+                self.refresh_frame()
+            reader = adapter._require_frame_observation_oracle()
+            state = reader.read_state()
+            if adapter._live_oracle.input_dispatch_count != count:
+                raise SemanticGateClosed('shipyard resource read was interrupted by another input')
+            if previous is not None and state.generation <= previous:
+                if state.generation < previous:
+                    raise SemanticGateClosed('shipyard home observation moved backwards')
+                continue
+            previous = state.generation
+            coins = reader.shipyard_home_coin_text()
+            if coins is not None:
+                if alphabet is not None and any(c not in alphabet for c in coins):
+                    raise SemanticGateClosed('typed text violates the ALAS OCR alphabet contract')
+                return coins
+        raise AlasSemanticActionDeferred('开发船坞返回母港后物资尚未加载，未提交操作')
 
     def general_shop_items(self) -> Tuple[GeneralShopItemState, ...]:
-        return self.open().oracle.general_shop_items()
+        oracle = self.open().oracle
+        cards = oracle.general_shop_items()
+        # The EN OpSi dialog has a different identity and cannot authorize
+        # ordinary Supply purchases. Do not report an unparsed list as sold out.
+        if (oracle.fingerprint.package == "com.YoStarEN.AzurLane" and cards
+                and all(item.canonical_name == "DefaultItem" for item in cards)):
+            from .contracts import AlasSemanticActionDeferred
+            raise AlasSemanticActionDeferred("美服补给商店的商品名称未能匹配 ALAS 筛选器，未兑换或付费刷新")
+        return cards
 
     def shop_purchase_allowed(self) -> bool:
         return self.open()._action_ledger.allowed("shop.purchase")
@@ -347,10 +396,12 @@ class SessionTasksPorts:
         expected_name: str,
         expected_cost: str,
         expected_price: int,
+        *,
+        guild_order=None,
     ) -> ActionReceipt:
         self.refresh_frame()
         return self.open().purchase_shop_item_once(
-            index, expected_name, expected_cost, expected_price
+            index, expected_name, expected_cost, expected_price, guild_order=guild_order
         )
 
     def shop_refresh_available(self) -> bool:
@@ -1249,7 +1300,16 @@ class SessionTasksPorts:
             # This observed T1 appearance only selects an information dialog.
             # The full dialog name/description proves rarity before any use.
             if item.icon_sprite == '30001' and item.background_sprite == 'bg1':
-                return StorageBoxCandidate(item.slot, item.display_label, item.icon_sprite, rarity, item.quantity)
+                inspection = None
+                if oracle.fingerprint.package == 'com.YoStarEN.AzurLane':
+                    from ..en_capacity import inventory_selection
+                    from ...oracle.en_inventory import native_schedule
+                    if native_schedule() and self.open()._action_ledger.in_native_task:
+                        inspection = inventory_selection(oracle, state, ui, item)
+                    if not inspection:
+                        raise AlasSemanticUnmapped('美服科技箱详情和数量尚未核实，未打开或使用科技箱')
+                return StorageBoxCandidate(item.slot, item.display_label, item.icon_sprite, rarity, item.quantity,
+                                           inspection=inspection)
         if pending:
             from ...oracle.storage import StorageMaterialItemsPending
             raise StorageMaterialItemsPending('storage item graphics are still loading; native screenshot retry required')
@@ -1259,6 +1319,9 @@ class SessionTasksPorts:
         adapter = self.open()
         amount = adapter._frame_or_live_observation_oracle().storage_box_amount()
         adapter._validate_storage_box_identity(amount)
+        adapter._storage_box_amount_observed = amount.name, amount.quantity
+        if amount.proof:
+            adapter._storage_box_amount_key = amount.proof[:-1]
         return amount.quantity
 
     def storage_box_confirmed_quantity(self, receipt):
@@ -1317,7 +1380,31 @@ class SessionTasksPorts:
         return self.open().tactical_skills()
 
     def tactical_books(self) -> Tuple[TacticalBookState, ...]:
-        return self.open().tactical_books()
+        from ...oracle.errors import SemanticTacticalBookLoading
+        from .contracts import AlasSemanticActionDeferred
+
+        adapter = self.open()
+        try:
+            return adapter.tactical_books()
+        except SemanticTacticalBookLoading as missing:
+            generation = missing.generation
+        # Native ALAS compares consecutive lists. Give it only a complete
+        # list, never a partial grid with changed indices or a fabricated
+        # empty list. A frozen lease cannot acquire the later item icons.
+        for _ in range(10):
+            time.sleep(.15)
+            self.refresh_frame()
+            reader = adapter._require_frame_observation_oracle()
+            state = reader.read_state()
+            if state.generation <= generation:
+                continue
+            if reader._blocking_rules(state, 'tactical/book/item'):
+                raise AlasSemanticActionDeferred('战术学院教材列表被遮挡，未选择教材')
+            try:
+                return adapter.tactical_books()
+            except SemanticTacticalBookLoading as missing:
+                generation = missing.generation
+        raise AlasSemanticActionDeferred('战术学院教材图标未加载完整，未选择教材')
 
     def tactical_select_book(self, position: int) -> ActionReceipt:
         return self.open().tactical_select_book(position)
@@ -1336,7 +1423,62 @@ class SessionTasksPorts:
         return self.open().tactical_select_first_trainable_skill()
 
     def commission_rows(self) -> Tuple[CommissionRowState, ...]:
-        return self.open().commission_rows()
+        from ...oracle.errors import (SemanticCommissionStatusDeferred, SemanticCommissionStatusMissing,
+                                      SemanticCommissionViewportPending)
+        adapter = self.open()
+        context = adapter._commission_context
+        receipt = context.tab_receipt if context else None
+        if receipt is None:
+            return adapter.commission_rows()
+        context.tab_receipt = None
+        # Native Switch.set can see the tab highlight before its rows move
+        # into view. Refresh observations only, never repeat the accepted tap.
+        sent = getattr(getattr(adapter, "_live_oracle", None), "input_dispatch_count", None)
+        gap = previous = None
+        for attempt in range(12):
+            view = adapter._require_frame_observation_oracle()
+            generation = view.read_state().generation
+            if generation <= receipt.generation or not view.image_selected(receipt.semantic_id):
+                raise SemanticCommissionViewportPending("委托列表与本次切页不一致")
+            try:
+                rows = adapter.commission_rows()
+            except SemanticCommissionStatusMissing as exc:
+                previous = None
+                if (receipt.semantic_id != "commission/nav/urgent" or exc.generation != generation
+                        or adapter._live_oracle.input_dispatch_count != sent
+                        or context.start_receipt is not None or context.selected_signature is not None
+                        or context.reward_prior_claims):
+                    raise
+                if attempt == 11 or time.monotonic() >= context.passive_transition_until:
+                    if gap is None or gap[0] != exc.key or gap[1] >= generation:
+                        raise
+                    reward = context.reward_proof
+                    claim = context.reward_claim_receipt
+                    if (claim is None) != (reward is None) or (claim is not None and (
+                            claim.semantic_id != "reward/commission/finish"
+                            or reward.claim_generation != claim.generation
+                            or not claim.generation < reward.generation < receipt.generation
+                            or reward.after_finished_count != 0 or reward.before_finished_count <= 0
+                            or not reward.close_semantic_ids)):
+                        raise
+                    raise SemanticCommissionStatusDeferred(receipt, (gap[1], generation), reward) from exc
+                gap = exc.key, generation
+            except SemanticCommissionViewportPending:
+                gap = previous = None
+            else:
+                gap = None
+                # A recycled Unity row may show another commission's title
+                # for one frame. Ignore only running countdown changes.
+                layout = tuple((r.index, r.name, r.level, r.status, r.type_sprite, r.button.bounds)
+                               for r in rows)
+                if previous and generation > previous[0] and layout == previous[1]:
+                    return rows
+                previous = generation, layout
+            if attempt == 11 or time.monotonic() >= context.passive_transition_until:
+                raise SemanticNavigationPending(receipt.semantic_id, receipt, generation,
+                                                '委托标签已切换，列表尚未稳定')
+            time.sleep(.15)
+            self.refresh_frame()
 
     def commission_is_empty(self) -> bool:
         return self.open().commission_is_empty()
@@ -1344,11 +1486,24 @@ class SessionTasksPorts:
     def commission_scroll_state(self) -> CommissionScrollState:
         return self.open().commission_scroll_state()
 
+    def _observe_commission_scroll(self, operation):
+        from ..managed_recovery import active_recovery
+        recovery = active_recovery(self)
+        if recovery is None:
+            return operation()
+        before = recovery.oracle.input_dispatch_count
+        proof = operation()
+        if proof is not None:
+            recovery.record.setdefault("commission_scrolls", []).append(dict(
+                start=proof.before_generation, end=proof.after_generation,
+                count=recovery.oracle.input_dispatch_count - before))
+        return proof
+
     def commission_scroll_next(self) -> Optional[CommissionScrollProof]:
-        return self.open().commission_scroll_next()
+        return self._observe_commission_scroll(self.open().commission_scroll_next)
 
     def commission_scroll_to_top(self) -> Optional[CommissionScrollProof]:
-        return self.open().commission_scroll_to_top()
+        return self._observe_commission_scroll(self.open().commission_scroll_to_top)
 
     def minigame_scroll_visible(self) -> bool:
         return self.open().minigame_scroll_visible()
@@ -1495,12 +1650,16 @@ class SessionTasksPorts:
     def exercise_quit_low_hp(self) -> Tuple[ActionReceipt, ...]:
         """Quit an Exercise duel through the exact official pause flow."""
 
-        oracle = self.open().oracle
+        adapter = self.open()
+        oracle = adapter.oracle
         receipts = []
-        if not oracle.exercise_combat_pause_menu_visible():
+        # During a live run bind both HP and the pause target to a single
+        # fresh ALAS frame. The native result handler owns a finished duel.
+        pause = getattr(adapter, '_fresh_input_oracle', lambda: oracle)()
+        if not pause.exercise_combat_pause_menu_visible():
             before_inputs = oracle.input_dispatch_count
             try:
-                receipts.append(oracle.click_exercise_combat_pause())
+                receipts.append(pause.click_exercise_combat_pause())
             except SemanticGateClosed as exc:
                 if (str(exc) != 'exercise combat identity is not proven'
                         or oracle.input_dispatch_count != before_inputs
@@ -1512,18 +1671,32 @@ class SessionTasksPorts:
                 # or decide victory here. Native ALAS reads the next frame.
                 deadline = time.monotonic() + 10.0
                 while time.monotonic() < deadline:
+                    if (oracle.input_dispatch_count != before_inputs
+                            or oracle._matches(oracle.read_state(), 'exercise/combat/pause')):
+                        raise exc
                     if oracle.daily_battle_result_visible():
                         return ()
                     time.sleep(0.2)
                 raise exc
+            _report_exercise_input(adapter, receipts[-1])
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
             if oracle.exercise_combat_pause_menu_visible():
                 break
+            if receipts:
+                # The duel can also finish *after* a single accepted pause.
+                # Keep its receipt, but leave the grade (and outcome) to ALAS.
+                state = oracle.read_state()
+                if (state.generation > receipts[-1].generation
+                        and oracle._daily_battle_result_buttons(state)
+                        and oracle.exercise_duel_grade(state, oracle.read_ui_state())
+                        and oracle.input_dispatch_count == before_inputs + 1):
+                    return ()
             time.sleep(0.2)
         else:
             raise SemanticGateClosed("Exercise pause menu did not appear")
         receipts.append(oracle.click_exercise_combat_leave())
+        _report_exercise_input(adapter, receipts[-1])
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
             if oracle.exercise_combat_quit_confirm_visible():
@@ -1532,6 +1705,7 @@ class SessionTasksPorts:
         else:
             raise SemanticGateClosed("Exercise quit confirmation did not appear")
         receipts.append(oracle.click_exercise_combat_quit_confirm())
+        _report_exercise_input(adapter, receipts[-1])
         deadline = time.monotonic() + 15.0
         while time.monotonic() < deadline:
             if (oracle.daily_precombat_visible() and oracle.exercise_page_visible()
@@ -1554,6 +1728,27 @@ class SessionTasksPorts:
                 return
             time.sleep(0.25)
         raise SemanticGateClosed("Exercise overview did not stabilize")
+
+    def _close_inspected_rival(self, reader, powers, power, levels, receipt, before_inputs):
+        adapter = self.open()
+        oracle = adapter.oracle
+        from ...oracle.exercise_rival import panel
+
+        state = reader.read_state()
+        # A newly mounted panel can already contain all the level labels
+        # while its background still ignores input. Never resend a close.
+        identity = panel(reader, state, reader.read_ui_state())
+        if (identity.powers != powers or identity.selected != power or identity.levels != levels
+                or state.generation <= receipt.generation or type(before_inputs) is not int
+                or oracle.input_dispatch_count != before_inputs + 1):
+            raise SemanticGateClosed("Exercise rival changed after selection")
+        time.sleep(.25)
+        self.refresh_frame()
+        reader = adapter._require_frame_observation_oracle()
+        if (reader.read_state().generation <= state.generation
+                or oracle.input_dispatch_count != before_inputs + 1):
+            raise SemanticGateClosed("Exercise rival did not advance before closing")
+        _report_exercise_input(adapter, reader.click_exercise_opponent_back(expected=identity))
 
     def exercise_opponents(self) -> Tuple[Tuple[Tuple[int, int], Tuple[int, ...]], ...]:
         """Inspect all four rivals with a fresh, closed-loop detail transition."""
@@ -1604,6 +1799,7 @@ class SessionTasksPorts:
                     time.sleep(0.25)
                     self.refresh_frame()
                     reader = adapter._require_frame_observation_oracle()
+            _report_exercise_input(adapter, receipt)
             while time.monotonic() < deadline:
                 try:
                     self.refresh_frame()
@@ -1636,7 +1832,7 @@ class SessionTasksPorts:
                 raise SemanticGateClosed("Exercise rival detail did not appear")
             if receipt.generation > reader.read_ui_state().generation:
                 raise SemanticGateClosed("Exercise rival detail predates its selection")
-            reader.click_exercise_opponent_back()
+            self._close_inspected_rival(reader, powers, power, levels, receipt, before_inputs)
             deadline = time.monotonic() + 20.0
             while time.monotonic() < deadline:
                 self.refresh_frame()
@@ -1667,7 +1863,8 @@ class SessionTasksPorts:
                 # Classify and act on one newly captured immutable frame;
                 # dispatch still performs the live input preflight.
                 self.refresh_frame()
-                oracle = self.open()._require_frame_observation_oracle()
+                adapter = self.open()
+                oracle = adapter._require_frame_observation_oracle()
                 if oracle.exercise_page_visible():
                     return tuple(receipts)
                 if oracle.exercise_merit_shop_visible():
@@ -1703,6 +1900,7 @@ class SessionTasksPorts:
                     raise
                 time.sleep(0.25)
                 continue
+            _report_exercise_input(adapter, receipts[-1])
             time.sleep(1.0)
         raise SemanticGateClosed("Exercise result stack did not return to overview")
 
@@ -1980,7 +2178,27 @@ class SessionTasksPorts:
         return self.open().click_event_story_skip_confirm()
 
     def click_event_story_option(self, option_index: int) -> ActionReceipt:
-        return self.open().click_event_story_option(option_index)
+        adapter = self.open()
+        if (option_index == -2 and getattr(getattr(adapter.oracle, 'fingerprint', None), 'package', None)
+                == 'com.bilibili.azurlane'):
+            from ..opsi_scanner import resource_scan, wait_for_return
+            from ..task_lifecycle import current_semantic_task
+            # InfoHandler refreshed this lease after selecting the native
+            # index. Keep the label proof and dispatch on that same frame.
+            reader = adapter._require_frame_observation_oracle()
+            source = resource_scan(reader)
+            if source:
+                adapter._package_gate()
+                receipt = adapter._record_event_story_transition(reader.click_event_story_option(option_index))
+                adapter._record_direct_action(current_semantic_task(), receipt)
+                try:
+                    wait_for_return(self, adapter, source, receipt)
+                except Exception as exc:
+                    error = SemanticGateClosed('扫描装置已选择资源，本次结果未核实，未再次提交')
+                    error.input_outcome_uncertain = True
+                    raise error from exc
+                return receipt
+        return adapter.click_event_story_option(option_index)
 
     def click_event_story_skip(self) -> ActionReceipt:
         return self.open().click_event_story_skip()

@@ -7,6 +7,8 @@ import re
 from typing import Tuple
 
 from .contracts import CampaignMapCellState, Point
+from .opsi_zones import en_zone_row
+from .errors import SemanticReadUnavailable
 from .errors import SemanticGateClosed, SemanticInputBlocked, SemanticViewportReanchorRequired
 
 
@@ -21,10 +23,14 @@ class OperationSirenMapAttachment:
 
 
 def reviewed_logging_tower(attachment: OperationSirenMapAttachment) -> bool:
-    model = attachment.path + '/icon/model/xinxita(Clone)'
     return (attachment.kind == 'event' and attachment.object_id == 1101
-            and len(attachment.sprites) == 5
-            and frozenset(attachment.sprites) == frozenset((
+            and logging_tower_model(attachment.path, attachment.sprites))
+
+
+def logging_tower_model(path, sprites) -> bool:
+    model = path + '/icon/model/xinxita(Clone)'
+    return (len(sprites) == 5
+            and frozenset(sprites) == frozenset((
                 (model, 'xinxita1'), (model+'/0', 'xinxita'),
                 (model+'/2', 'xinxita2'), (model+'/3', 'xinxita3'),
                 (model+'/4', 'xinxita4'))))
@@ -84,7 +90,31 @@ class OperationSirenMapSwipeReceipt:
     observed_displacement: tuple
 
 
+class FleetBetweenCells(SemanticGateClosed):
+    """A fleet shadow has not reached a native cell. Ambiguity is a different fault."""
+
+
+class OffscreenCellBoundsPending(SemanticGateClosed):
+    """A complete named grid has native offscreen points but unpublished bounds."""
+
+    def __init__(self, generation, nodes):
+        self.generation = generation
+        self.nodes = nodes
+        super().__init__(f"大世界第 {generation} 帧的屏外地图格 {', '.join(nodes)} 缺少边界，等待新帧")
+
+
 class OpsiMapOracle:
+    def operation_siren_shop_covers_map(self) -> bool:
+        from .opsi_merchant import shop_covers_map
+        return shop_covers_map(self.read_state())
+
+    def operation_siren_field_merchant_key(self):
+        from .opsi_merchant import field_merchant_key, shop_covers_map
+        state = self.read_state()
+        if not shop_covers_map(state):
+            return None
+        return field_merchant_key(self, state, self.read_ui_state())
+
     def operation_siren_map_geometry(self, zone_name: str, *, rows: int, columns: int):
         """Supply geometry and raw attachments; never infer event absence from a slice."""
         if not zone_name or any(isinstance(n, bool) or not isinstance(n, int)
@@ -102,11 +132,21 @@ class OpsiMapOracle:
                   and t.active_in_hierarchy and t.active_and_enabled and not t.truncated]
         # ALAS' native CN get_zone_name removes the displayed zone-type
         # suffix. Compare that same identity, not its presentation decoration.
-        if len(titles) != 1 or titles[0].text.strip().split('-', 1)[0].strip() != zone_name:
+        if len(titles) != 1:
+            raise SemanticGateClosed('operation siren map zone title is ambiguous')
+        title = titles[0].text.strip()
+        if self.fingerprint.package == 'com.YoStarEN.AzurLane':
+            # Native map rescans pass zone.cn even on EN. Bind the exact
+            # client label and grid dimensions to the installed ALAS table.
+            zone = en_zone_row(title)
+            if zone['cn'] != zone_name or zone['shape'] != f'{chr(64 + columns)}{rows}':
+                raise SemanticGateClosed('operation siren EN map zone does not match ALAS')
+        elif title.split('-', 1)[0].strip() != zone_name:
             raise SemanticGateClosed('operation siren map zone does not match ALAS')
         root = 'LevelCamera/Canvas/UIMain/LevelGrid/DragLayer/plane/'
         pattern = re.compile(re.escape(root) + r'quads/world_quad_([0-9]+)_([0-9]+)/walk_quad$')
         cells = {}
+        pending = set()
         for image in ui.images:
             match = pattern.fullmatch(image.path)
             if match is None or not image.active_in_hierarchy or not image.active_and_enabled:
@@ -114,20 +154,34 @@ class OpsiMapOracle:
             raw_row, raw_column = map(int, match.groups())
             key = (raw_row, raw_column)
             point = image.raw.get('adb_point')
-            if (key in cells or image.truncated or image.bounds is None
-                    or not isinstance(point, Mapping)):
-                raise SemanticGateClosed('operation siren map cell projection is absent or ambiguous')
+            if key in cells or key in pending or image.truncated or not isinstance(point, Mapping):
+                raise SemanticReadUnavailable('operation siren map cell projection is absent or ambiguous')
             values = (point.get('x'), point.get('y'))
             if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in values):
                 raise SemanticGateClosed('operation siren map native point is malformed')
             native = Point(*values)
+            if image.bounds is None:
+                # The observer may publish a projected point before the rectangle
+                # after auto search. Never reconstruct a rectangle or a partial grid.
+                raw = image.raw.get('adb_bounds')
+                if (raw is not None and (raw['left'] > raw['right'] or raw['top'] > raw['bottom'])
+                        or 0 <= native.x < self.fingerprint.width and 0 <= native.y < self.fingerprint.height):
+                    raise SemanticGateClosed('operation siren map cell bounds are invalid')
+                pending.add(key)
+                continue
             if not image.bounds.contains(native):
                 raise SemanticGateClosed('operation siren map native point is outside its cell')
             cells[key] = CampaignMapCellState(raw_row + 1, raw_column + 1,
                 chr(65 + raw_column) + str(raw_row + 1), image.path, native, image.bounds)
         expected = {(r, c) for r in range(rows) for c in range(columns)}
-        if set(cells) != expected:
+        if (set(cells) | pending) != expected:
             raise SemanticGateClosed('operation siren map topology disagrees with ALAS zone shape')
+        if pending:
+            if (not cells or before.generation != ui.generation
+                    or self._blocking_rules(before, 'os/map/camera-swipe')):
+                raise SemanticGateClosed('operation siren map projection is incomplete')
+            nodes = tuple(chr(65 + col) + str(row + 1) for row, col in sorted(pending))
+            raise OffscreenCellBoundsPending(ui.generation, nodes)
         attachment_pattern = re.compile(re.escape(root) +
             r'cells/cell_([0-9]+)_([0-9]+)/attachments/([^/]+)_([0-9]+)(?:/|$)')
         groups = {}
@@ -157,6 +211,8 @@ class OpsiMapOracle:
                 raise SemanticGateClosed('operation siren fleet native anchor is malformed')
             candidates = [cell for cell in cells.values()
                           if math.hypot(cell.point.x-values[0], cell.point.y-values[1]) <= 0.05]
+            if not candidates:
+                raise FleetBetweenCells('operation siren fleet does not join one native cell')
             if len(candidates) != 1:
                 raise SemanticGateClosed('operation siren fleet does not join one native cell')
             fleet_cells.append((int(match.group(1)), candidates[0].node))

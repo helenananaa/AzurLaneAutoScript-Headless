@@ -114,6 +114,9 @@ class FakeRewardsOracle:
     def build_queue_finish_prompt_cost(self):
         return self.build_queue_finish_prompt_value
 
+    def build_ship_identity(self):
+        return None
+
     def new_ship_reward_visible(self):
         return self.new_ship_reward_visible_value
 

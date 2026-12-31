@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -136,6 +137,215 @@ def publish(instance, *, done=True, config="profile", stem="operator-one"):
     return receipt, stop
 
 
+@pytest.mark.parametrize("case", [
+    "oil", "oil-partial", "oil-invalid", "delayed", "wrong_command", "other", "past", "invalid", "inactive",
+    "malformed", "no_duration", "error", "returned", "disabled",
+])
+def test_history_only_shows_verified_native_deferrals(instance, case):
+    output, _ = publish(instance)
+    data = read(output)
+    task = data["tasks"][0]
+    schedule = {"Enable": True, "Command": "Commission", "NextRun": "2026-12-27 11:25:47"}
+    task.update({"command": "commission", "selected_task": "Commission", "elapsed_seconds": 2.36,
+                 "return": True if case == "returned" else None,
+                 "task_outcome": {"task": "commission", "outcome": "action-deferred"},
+                 "native_error": {"message": ("石油已达上限，游戏拒绝领取委托奖励，" if case.startswith("oil") else "")
+                                            + "private-data"},
+                 "final_task_config": {"Scheduler": schedule, "Secret": "private-data"}})
+    if case == "oil-partial":
+        task["native_error"].update(type="CommissionOilFull", commission_award_seen=True, commission_remaining=2)
+    elif case == "oil-invalid":
+        task["native_error"].update(type="CommissionOilFull", commission_award_seen=1, commission_remaining="private-data")
+    elif case == "wrong_command":
+        schedule["Command"] = "Hard"
+    elif case == "other":
+        task["task_outcome"]["task"] = "other"
+    elif case == "past":
+        schedule["NextRun"] = "2026-01-01 00:00:00"
+    elif case == "invalid":
+        schedule["NextRun"] = "2026-02-31 15:00:00"
+    elif case == "inactive":
+        schedule["Enable"] = False
+    elif case == "malformed":
+        task["final_task_config"] = ["private-data"]
+    elif case == "no_duration":
+        del task["elapsed_seconds"]
+    elif case == "error":
+        task["task_outcome"]["outcome"] = "raised"
+    elif case == "disabled":
+        task["failure_isolation"] = {"action": "disabled"}
+    write(output, data)
+    report = instance.snapshot().report
+    assert report.failed == (case != "returned")
+    expected_delay = int(case.startswith("oil") or case == "delayed")
+    assert report.deferred == expected_delay
+    assert report.statistics[0].get("deferred", 0) == expected_delay
+    line, = report.history
+    assert "private-data" not in line
+    assert ("石油已满" in line) == case.startswith("oil")
+    assert ("已出现结算页" in line) == (case == "oil-partial")
+    assert ("仍有 2 项待领" in line) == (case == "oil-partial")
+    assert ("延后至 12-27 11:25" in line) == (case.startswith("oil") or case == "delayed")
+    if case == "disabled":
+        assert "报错自动关闭" in line
+    elif case != "returned":
+        assert "未成功" in line
+
+
+@pytest.mark.parametrize("command, selected, outcome, error, reason", [
+    ("shipyard", "Shipyard", "input-unavailable",
+     dict(type="SemanticTargetNotActionable", semantic_id="shipyard/series/open"), "期数按钮暂不可用"),
+    ("shipyard", "Shipyard", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="开发船坞的期数按钮尚不可用，未打开选择页"), "期数按钮暂不可用"),
+    ("shipyard", "Shipyard", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="开发船坞返回母港后物资尚未加载，未提交操作"), "母港物资尚未加载"),
+    ("shipyard", "Shipyard", "input-unavailable",
+     dict(type="SemanticTargetNotActionable", semantic_id="private-data"), "当前控件不可操作"),
+    ("shop_frequent", "ShopFrequent", "input-unavailable",
+     dict(type="SemanticInputBlocked", semantic_id="shop/item/6",
+          blockers=["同款商品有多种价格或币种，兑换弹窗无法核实扣费，未购买"]), "同款商品价格或币种不同，无法核实扣费，未购买"),
+    ("shop_once", "ShopOnce", "input-unavailable",
+     dict(type="SemanticInputBlocked", semantic_id="shop/item/6", blockers=["private-data"]), "当前控件不可操作"),
+    ("opsi_stronghold", "OpsiStronghold", "input-unavailable",
+     dict(type="SemanticInputBlocked", semantic_id="os/globe/zone/unpin", blockers=["loading"]),
+     "海域标记被加载界面遮挡，未拖动"),
+    ("opsi_stronghold", "OpsiStronghold", "input-unavailable",
+     dict(type="SemanticInputBlocked", semantic_id="os/globe/zone/unpin", blockers=["guild-message"]),
+     "海域标记被舰队通知遮挡，未拖动"),
+    ("opsi_stronghold", "OpsiStronghold", "input-unavailable",
+     dict(type="SemanticInputBlocked", semantic_id="os/globe/zone/unpin", blockers=["private-data"]),
+     "海域标记受到遮挡，未拖动"),
+    ("opsi_stronghold", "OpsiStronghold", "navigation-pending",
+     dict(type="SemanticNavigationPending", semantic_id="os/globe/zone-type/safe"),
+     "仍停在档案海域选择页，未重复切换或进入海域"),
+    ("research", "Research", "navigation-pending", None, "页面切换尚未完成"),
+    ("guild", "Guild", "result-unproven", {"message": "private-data"}, "操作结果尚未确认"),
+    ("dorm", "Dorm", "result-unproven",
+     dict(type="AlasSemanticDormFeedResultUnproven", feed_requested=4, feed_verified=2, inventory_debit=3),
+     "本批计划投喂 4 份，已核实 2 份，后续结果待确认"),
+    ("dorm", "Dorm", "result-unproven",
+     dict(type="AlasSemanticDormFeedResultUnproven", feed_requested=4, feed_verified="private-data", inventory_debit=3),
+     "投喂结果尚未确认，未重复提交"),
+    ("dorm", "Dorm", "result-unproven",
+     dict(type="AlasSemanticDormFeedResultUnproven", feed_requested=1, feed_verified=2),
+     "投喂结果尚未确认，未重复提交"),
+    ("dorm", "Dorm", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="投喂面板未恢复可操作状态，未点击关闭或重复投喂"),
+     "投喂面板尚未就绪，未重复投喂"),
+    ("freebies", "Freebies", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="每周免费礼包已点击，领取结果尚未确认，未重复提交"),
+     "每周免费礼包领取结果待确认，未重复提交"),
+    ("tactical", "Tactical", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="prior tactical course slot observation is unavailable"),
+     "开课前学员记录不完整，未重复确认"),
+    ("tactical", "Tactical", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="未核实新增的上课学员，未重复确认"),
+     "开课结果待确认，未重复提交"),
+    ("daily", "Daily", "observation-not-ready", [], "页面状态尚未就绪"),
+    ("exercise", "Exercise", "prerequisite-pending", {}, "前置条件尚未满足"),
+    ("opsi_daily", "OpsiDaily", "capability-unavailable", {}, "所需功能暂不可用"),
+    ("opsi_archive", "OpsiArchive", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="档案海域没有可自动搜索的目标，已退出并延后档案任务，未重复定位"),
+     "档案海域无可搜索目标，已退出海域"),
+    ("research", "Research", "navigation-pending",
+     dict(type="SemanticNavigationPending", semantic_id="main/storage"),
+     "仓库入口已点击，母港仍未切换，未重复点击"),
+    ("opsi_daily", "OpsiDaily", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="日常任务进入的档案海域无可搜索目标，已退出并延后大世界日常，未重复定位"),
+     "档案海域无可搜索目标，已退出并延后大世界日常"),
+    ("opsi_daily", "OpsiDaily", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="unconfirmed mission overview acceptance"),
+     "大世界任务接取结果尚未确认"),
+    ("opsi_daily", "OpsiDaily", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="美服大世界存在待领取条目，暂无法核实调查兑换，未提交"),
+     "有待领任务，调查兑换未提交"),
+    ("shop_once", "ShopOnce", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="上次商店扣费未核实，请先检查商品和余额，未重复提交"),
+     "商店扣费待核实，未重复提交"),
+    ("shop_frequent", "ShopFrequent", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="上次商店扣费未核实，请先检查商品和余额，未重复提交"),
+     "商店扣费待核实，未重复提交"),
+    ("shop_once", "ShopOnce", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="美服补给商店的商品名称未能匹配 ALAS 筛选器，未兑换或付费刷新"),
+     "未匹配商品名，未兑换或付费刷新"),
+    ("freebies", "Freebies", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="原版邮件筛选未完成，未领取或清理"),
+     "邮件筛选未完成，未领取或清理"),
+    ("freebies", "Freebies", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="邮件实际筛选与原版请求不符，未领取或清理"),
+     "邮件筛选已变化，未领取或清理"),
+    ("freebies", "Freebies", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="邮件缺少原版本次筛选结果，未领取或清理"),
+     "缺少本次邮件筛选结果，未领取或清理"),
+    ("freebies", "Freebies", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="原版邮件筛选项不明确，未提交"),
+     "邮件筛选项不明确，未提交"),
+    ("freebies", "Freebies", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="邮件筛选不属于本次操作，未提交"),
+     "邮件筛选不属于本次操作，未提交"),
+    ("shop_once", "ShopOnce", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="上次舰队商店扣费未核实，请先检查库存和舰队币"),
+     "上次舰队商店扣费未核实，请检查库存和舰队币"),
+    ("shop_once", "ShopOnce", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="未核实兑换奖励、舰队币、其他货币余额及实际库存变化，已保留回执，未重复提交"),
+     "舰队商店兑换结果待核实，未重复提交"),
+    ("shop_once", "ShopOnce", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="舰队商店刷新后余额或货架未核实，已保留回执，未重复提交"),
+     "舰队商店刷新待核实，未重复提交"),
+    ("shop_once", "ShopOnce", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="舰队商店存在尚未核实的扣费，未重复提交"),
+     "舰队商店扣费待核实，未重复提交"),
+    ("shop_once", "ShopOnce", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="舰队商店单件商品、数量或库存无法核实，未兑换"),
+     "舰队商店商品或库存不明确，未兑换"),
+    ("shop_once", "ShopOnce", "action-deferred",
+     dict(type="AlasSemanticActionDeferred", message="舰队商店缺少可核实的库存，未兑换"),
+     "舰队商店库存不明确，未兑换"),
+])
+def test_deferred_history_only_reports_public_reasons(instance, command, selected, outcome, error, reason):
+    output, _ = publish(instance)
+    data = read(output)
+    task = data["tasks"][0]
+    task.update(command=command, selected_task=selected, elapsed_seconds=1.25,
+                task_outcome=dict(task=command, outcome=outcome),
+                native_error=error, final_task_config=dict(Scheduler=dict(
+                    Enable=True, Command=selected, NextRun="2026-12-27 20:13:42")))
+    task["return"] = None
+    write(output, data)
+    report = instance.snapshot().report
+    assert report.deferred == 1
+    line, = report.history
+    assert line.endswith(f" · {reason}，延后至 12-27 20:13")
+    assert "private-data" not in str(report)
+
+
+def test_deferred_totals_include_earlier_attempts_beyond_the_display_window(instance):
+    output, _ = publish(instance)
+    data = read(output)
+    sample = data["tasks"][0]
+    delayed = dict(sample, command="opsi_stronghold", selected_task="OpsiStronghold", elapsed_seconds=1.2,
+                   task_outcome=dict(task="opsi_stronghold", outcome="navigation-pending"),
+                   native_error=dict(type="SemanticNavigationPending", semantic_id="os/globe/zone/unpin",
+                                     message="private-data"),
+                   final_task_config=dict(Scheduler=dict(Enable=True, Command="OpsiStronghold",
+                                                         NextRun="2026-12-27 19:01:02")))
+    delayed["return"] = None
+    failed = dict(delayed, task_outcome=dict(task="opsi_stronghold", outcome="raised"))
+    data.update(passed=False, native_stop_exit=True, stop_file_requested=True,
+                cooperative_stop_request=dict(reason="stop-file"),
+                tasks=[delayed, *([sample] * 101), failed, delayed])
+    write(output, data)
+    report = instance.snapshot().report
+    assert report.state == "stopped" and report.passed is False
+    assert (report.total, report.failed, report.deferred) == (104, 3, 2)
+    assert len(report.history) == 100
+    assert "海域标记未收起，未重复拖动，延后至 12-27 19:01" in report.history[-1]
+    assert "private-data" not in str(report) and "延后" not in report.history[-2]
+    assert "2 次任务已延后，1 次未成功" in report.detail
+    totals = next(row for row in report.statistics if row["command"] == "opsi_stronghold")
+    assert (totals["failed"], totals["deferred"]) == (3, 2)
+
+
 def test_read_only_cli_and_ledger(instance, capsys):
     publish(instance)
     files = {p: p.read_bytes() for p in instance.directory.parent.rglob("*") if p.is_file()}
@@ -229,6 +439,87 @@ def test_invalid_or_stale_receipt_never_turns_into_idle(instance):
     assert instance.snapshot().report.state == "unknown"
     assert not stop.exists()
     assert instance.snapshot().tasks
+
+
+@pytest.mark.parametrize("case", [
+    "idle", "busy", "pid_alive", "changed", "owned", "emulator", "cleanup", "aborted",
+    "mid_task", "unproven", "foreign", "routing", "partial", "manual", "other_machine",
+    "agent", "not_native", "stage", "serial", "stop_file", "unknown",
+])
+def test_interrupted_mumu_idle_preserves_evidence_and_requires_a_new_lease(instance, monkeypatch, case):
+    import psutil
+    from contextlib import contextmanager
+    from alas_headless.config_sync import PROTOCOL
+
+    instance.control_enabled = True
+    stem = "operator-tui-" + "7" * 32 if case != "agent" else "operator-agent-other"
+    output, stop = publish(instance, done=False, stem=stem)
+    original, _ = Bundle.load(instance.directory)
+    manifest = instance.directory / "manifest.json"
+    write(manifest, dict(read(manifest), schema="alas-headless.task-profile/v2", scheduler_stop_local="",
+                         machine={"kind": "avd" if case == "other_machine" else "mumu"}))
+    runtime = read(original.runtime_path)
+    runtime.update(backend="external-adb", manage_angle_routing=case == "routing", launch_game=True,
+                   allow_game_restart=True, package="com.bilibili.azurlane", unity_command_line="-force-gfx-st")
+    write(original.runtime_path, runtime)
+    config = read(original.config_path)
+    config["Alas"]["Emulator"]["PackageName"] = runtime["package"]
+    write(original.config_path, config)
+    session = original.session_path
+    write(session, dict(read(session), config_sync=PROTOCOL if case != "manual" else None))
+    data = read(output)
+    data.update(continuous=True, persistent_config=True, native_task_settings=case != "not_native",
+                project=dict(serial=SERIAL if case != "serial" else "127.0.0.1:9999",
+                             owned=case == "owned", boot_completed=True, package_manager_ready=True))
+    data["tasks"][-1].update({"command": "goto_main" if case != "stage" else "hard",
+                              "terminal": case != "mid_task", "return": case != "unproven"})
+    if case == "emulator":
+        data["project"]["started_emulator"] = True
+    if case == "partial":
+        data["tasks"][-1].pop("started_at")
+    if case == "cleanup":
+        data["project"]["cleanup_completed"] = False
+    if case == "foreign":
+        data["run_config"] = "other"
+    if case == "aborted":
+        data["cooperative_stop_request"] = {"reason": "stop-file"}
+    if case == "stop_file":
+        stop.touch()
+    if case == "unknown":
+        data["tasks"][-1]["exception"] = {"type": "SystemExit"}
+    write(output, data)
+    original_record = output.read_bytes(), session.read_bytes()
+    monkeypatch.setattr(Session, "matches_process", lambda *_: False)
+    monkeypatch.setattr(psutil, "pid_exists", lambda _: case == "pid_alive")
+    observed = instance.snapshot()
+    assert not observed.can_edit and not observed.can_stop
+    if case not in ("idle", "busy", "changed"):
+        assert not observed.can_start and not observed.report.interrupted_idle
+        return
+    assert observed.report.state == "failed" and observed.report.stale
+    assert observed.report.cleanup is None and observed.can_start
+    stages = []
+    @contextmanager
+    def acquire(bundle):
+        stages.append("lease")
+        if case == "busy":
+            raise ConsoleError("occupied")
+        if case == "changed":
+            monkeypatch.setattr(psutil, "pid_exists", lambda _: True)
+        yield
+        stages.append("release")
+    monkeypatch.setattr(control, "native_owner", acquire)
+    monkeypatch.setattr(control, "launch_plan", lambda bundle, repo, path: path)
+    monkeypatch.setattr(control, "spawn", lambda plan, repo: stages.append(plan))
+    if case == "idle":
+        instance.start(observed)
+        assert stages[:2] == ["lease", "release"] and len(stages) == 3
+        assert stages[-1] != output and stages[-1].parent == instance.directory
+    else:
+        with pytest.raises(ConsoleError):
+            instance.start(observed)
+        assert stages == ["lease"]
+    assert (output.read_bytes(), session.read_bytes()) == original_record
 
 
 def test_failed_terminal_and_cleanup_are_independent(instance):
@@ -507,13 +798,14 @@ import json, os, sys, time
 from pathlib import Path
 def arg(name):
     return sys.argv[sys.argv.index(name)+1]
-assert '--restart-before-loop' in sys.argv and '--continuous' in sys.argv
+assert arg('--restart-before-loop') == 'if-missing' and '--continuous' in sys.argv
 assert '--budget' not in sys.argv and '--native-task-settings' in sys.argv
 assert arg('--stop-at')
 root = Path(arg('--runtime-config')).parent
 receipt = Path(arg('--output'))
 stop = Path(arg('--stop-file'))
-record = {'stop_file':str(stop),'serial':'127.0.0.1:53901','run_config':arg('--persistent-config')}
+serial = json.loads(Path(arg('--runtime-config')).read_text(encoding='utf-8'))['serial']
+record = {'stop_file':str(stop),'serial':serial,'run_config':arg('--persistent-config')}
 def report(done):
     payload = dict(record, schema='alas-headless.original-scheduler-live/v1', passed=done,
                    terminal=done, project={'cleanup_completed':done}, tasks=[])
@@ -527,7 +819,18 @@ report(True)
 """,
         encoding="utf-8",
     )
-    return ManagedInstance("日用", instance.directory, control_enabled=True, repo=repo)
+    # The production runner scan also sees stubs launched by other test
+    # processes. Reserve a distinct loopback serial without listening or
+    # connecting to any device. Keep the real ownership checks enabled.
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        serial = "127.0.0.1:" + str(reservation.getsockname()[1])
+        bundle = instance.snapshot().bundle
+        write(bundle.runtime_path, {**read(bundle.runtime_path), "serial": serial})
+        config = read(bundle.config_path)
+        config["Alas"]["Emulator"]["Serial"] = serial
+        write(bundle.config_path, config)
+        yield ManagedInstance("日用", instance.directory, control_enabled=True, repo=repo)
 
 
 @windows

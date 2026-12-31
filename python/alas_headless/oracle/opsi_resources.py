@@ -13,6 +13,8 @@ from .contracts import (
     Point,
 )
 from .errors import SemanticGateClosed, SemanticTargetMissing
+from .en_inventory import EN
+from .opsi_zones import EN_ABYSSAL_WARNING, EN_FILE_BOUNDARY, en_special_title
 
 
 class OpsiResourcesOracle:
@@ -91,8 +93,8 @@ class OpsiResourcesOracle:
                     for v in self._matches(state, key))
         )
 
-    def click_operation_siren_order(self, order_kind: str) -> ActionReceipt:
-        """Execute one exact enabled navigation order from SVOrderPanel."""
+    def _open_operation_siren_order(self, order_kind: str) -> ActionReceipt:
+        """Open the exact enabled command. The order is not yet confirmed."""
 
         if order_kind not in ("scan", "submarine"):
             raise ValueError("operation siren order kind is unsupported")
@@ -158,6 +160,15 @@ class OpsiResourcesOracle:
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("foreground changed before operation siren order")
         self._tap(int(round(point.x)), int(round(point.y)))
+        return ActionReceipt(
+            semantic_id=semantic_id, generation=state.generation, point=point, bounds=target.bounds, path=target.path,
+        )
+
+    def click_operation_siren_order(self, order_kind: str) -> ActionReceipt:
+        """Execute one exact enabled navigation order from SVOrderPanel."""
+        if self.fingerprint.package == EN:
+            raise SemanticGateClosed("EN orders require the active ALAS command flow")
+        receipt = self._open_operation_siren_order(order_kind)
         # Do not let ALAS repeatedly submit an input that never opened its
         # confirmation. The original order loop still owns confirming it.
         for _ in range(12):
@@ -166,13 +177,7 @@ class OpsiResourcesOracle:
                 break
         else:
             raise SemanticGateClosed("operation siren order input was not confirmed")
-        return ActionReceipt(
-            semantic_id=semantic_id,
-            generation=state.generation,
-            point=point,
-            bounds=target.bounds,
-            path=target.path,
-        )
+        return receipt
 
     def click_operation_siren_order_back(self) -> ActionReceipt:
         """Close SVOrderPanel through its exact visible back image."""
@@ -265,6 +270,10 @@ class OpsiResourcesOracle:
             )
 
         text_state = self.read_text_state()
+        if self.fingerprint.package == EN:
+            from .opsi_order import en_order_prompt
+            en_order_prompt(self, state, text_state, order_kind)
+            return True
         if not state.generation <= text_state.generation <= state.generation + 2:
             raise SemanticGateClosed(
                 "operation siren order confirmation snapshots are not coherent"
@@ -316,11 +325,26 @@ class OpsiResourcesOracle:
             )
         return True
 
+    def _click_en_order_prompt(self, prompt, *, confirm: bool) -> ActionReceipt:
+        """The adapter already proved the order and quoted cost on this frozen frame."""
+        state = self.read_state()
+        semantic_id = 'os/order/' + ('confirm' if confirm else 'cancel')
+        button = prompt.confirm if confirm else prompt.cancel
+        if (self.fingerprint.package != EN or state.generation != prompt.generation
+                or prompt.map_ap != prompt.available or self._unique(state, semantic_id) is not button
+                or self._blocking_rules(state, semantic_id)
+                or self._foreground_component() != self.fingerprint.component):
+            raise SemanticGateClosed('EN Operation Siren command input is not proven')
+        self._tap(round(button.point.x), round(button.point.y))
+        return ActionReceipt(semantic_id, state.generation, button.point, button.bounds, button.path)
+
     def click_operation_siren_order_confirmation(
         self, order_kind: str, *, confirm: bool
     ) -> ActionReceipt:
         """Confirm or cancel the proven AP prompt for one navigation order."""
 
+        if self.fingerprint.package == EN:
+            raise SemanticGateClosed("EN orders require the active ALAS command flow")
         if not self.operation_siren_order_confirmation_visible(order_kind):
             raise SemanticGateClosed(
                 "operation siren order confirmation is absent"
@@ -348,6 +372,46 @@ class OpsiResourcesOracle:
             bounds=target.bounds,
             path=target.path,
         )
+
+    def retained_archive_room(self):
+        """A local archive uses OverlayCamera. Its map moves underneath a modal."""
+        package = self.fingerprint.package
+        title = {EN: 'File Zones', 'com.bilibili.azurlane': '档案海域'}.get(package)
+        if not title:
+            return None
+        state = self.read_state()
+        ui = self.read_ui_state()
+        root = 'OverlayCamera/Overlay/UIMain/top/adapt/'
+        names = [t for t in ui.texts if t.active_in_hierarchy and t.path.endswith('/top_stage/title/name')]
+        if not any(t.text.strip() == title for t in names):
+            return None
+        if len(names) != 1 or names[0].path != root + 'top_stage/title/name':
+            raise SemanticGateClosed('File Zones map is covered or has changed camera')
+        if (not names[0].active_and_enabled or names[0].truncated
+                or names[0].bounds is None or state.generation != ui.generation
+                or state.snapshot['pid'] != ui.snapshot.get('pid') or ui.snapshot.get('package') != package
+                or state.snapshot.get('package') != package
+                or ui.image_truncated or ui.skipped_count or ui.snapshot.get('text_truncated') is not False
+                or ui.snapshot.get('toggle_truncated') is not False):
+            raise SemanticGateClosed('incomplete File Zones local map')
+        backgrounds = [i for i in ui.images if i.active_in_hierarchy and
+                       i.path == 'UICamera/Canvas/UIMain/WorldUI(Clone)/main/bg']
+        if (len(backgrounds) != 1 or backgrounds[0].truncated or not backgrounds[0].active_and_enabled
+                or backgrounds[0].sprite != 'world_map_chongdong'
+                or not self.operation_siren_local_map_visible()
+                or self.operation_siren_auto_search_state() != 'off'):
+            raise SemanticGateClosed('idle File Zones owner is not proven')
+        target = self._unique(state, 'os/map/exit')
+        ident = target.raw.get('instance_id')
+        if (target.path != root + 'right_stage/btn_list/dock/exit_button'
+                or type(ident) is not int or not ident or not target.active_in_hierarchy
+                or not target.active_and_enabled or not target.interactable or target.raycast_top is False
+                or not target.bounds or not target.point or not target.bounds.contains(target.point)
+                or not 0 <= target.point.x < self.fingerprint.width
+                or not 0 <= target.point.y < self.fingerprint.height
+                or any(r.blocker_id != 'operation-siren-map' for r in self._blocking_rules(state, 'os/map/exit'))):
+            raise SemanticGateClosed('File Zones exit control is covered or incomplete')
+        return state.generation, (state.snapshot['pid'], state.scene_handle, ident)
 
     def click_operation_siren_map_exit(self) -> ActionReceipt:
         """Leave a locked special-zone room through its exact exit control."""
@@ -397,10 +461,13 @@ class OpsiResourcesOracle:
         button_state = self.read_state()
         use = self._unique(button_state, "os/action-point/use")
         cancel = self._unique(button_state, "os/action-point/cancel")
+        if self._blocking_rules(button_state, "os/action-point/use"):
+            raise SemanticGateClosed("operation siren action point panel is covered")
         if not all(
             target.active_in_hierarchy
             and target.active_and_enabled
             and target.interactable
+            and target.raycast_top is not False
             and target.point is not None
             and target.bounds is not None
             and target.bounds.contains(target.point)
@@ -623,10 +690,13 @@ class OpsiResourcesOracle:
         self.operation_siren_state()
         button_state = self.read_state()
         target = self._unique(button_state, "os/action-point/open")
+        if self._blocking_rules(button_state, "os/action-point/open"):
+            raise SemanticGateClosed("operation siren action point entry is covered")
         if not (
             target.active_in_hierarchy
             and target.active_and_enabled
             and target.interactable
+            and target.raycast_top is not False
             and target.point is not None
             and target.bounds is not None
             and target.bounds.contains(target.point)
@@ -839,12 +909,96 @@ class OpsiResourcesOracle:
             path=target.path,
         )
 
-    def _operation_siren_exit_prompt_state(self) -> Optional[OracleState]:
+    def en_file_exit_prompt(self, state, ui) -> bool:
+        """The boundary warning on an EN File Zones map, never a generic Yes."""
+        return self.fingerprint.package == EN and self._archive_question(state, ui, reset=False)
+
+    def _archive_question(self, state, ui, *, reset):
+        package = self.fingerprint.package
+        if (package not in (EN, 'com.bilibili.azurlane') or state.generation != ui.generation
+                or ui.snapshot.get('package') != package or state.snapshot.get('package') != package
+                or ui.snapshot.get('pid') != state.snapshot.get('pid')
+                or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('text_truncated') is not False
+                or ui.snapshot.get('toggle_truncated') is not False):
+            return False
+        level = 'LevelCamera/Canvas/LevelOrigin/top/adapt/'
+        modal = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/'
+        buttons = [b for b in state.buttons if b.active_in_hierarchy]
+        for suffix in ('top_stage/back_button', 'right_stage/btn_list/dock/exit_button',
+                       'right_stage/btn_list/dock/transport_button'):
+            group = [b for b in buttons if b.path == level + suffix]
+            if len(group) != 1 or not group[0].active_and_enabled or not group[0].interactable:
+                return False
+        if not any(i.active_in_hierarchy and i.active_and_enabled and not i.truncated
+                   and i.path.startswith('UICamera/Canvas/UIMain/WorldUI(Clone)/') for i in ui.images):
+            return False
+        paths = [modal + f'button_container/custom_button_{i}(Clone)' for i in (1, 2)]
+        choices = [b for b in buttons if '/Msgbox(Clone)/window/button_container/' in b.path]
+        if (sorted(b.path for b in choices) != paths or not all(b.actionable for b in choices)
+                or any(r.path_fragment != '/Msgbox(Clone)/'
+                       for r in self._blocking_rules(state, 'os/exit/confirm'))):
+            return False
+        english = package == EN
+        message = EN_FILE_BOUNDARY
+        if reset:
+            message = ('All enemy fleets within the zone will respawn if you retreat. \n'
+                       'Are you sure you want to leave?' if english else
+                       '是否确定从该处档案海域离开？\n（离开后再次回到该海域，作战进度将会重置，需要重新击破所有敌舰。）')
+        labels = {
+            level + 'top_stage/title/name': 'File Zones' if english else '档案海域',
+            modal + 'msg_panel/content': message,
+            modal + 'top/bg/infomation/title': 'Info' if english else '信息',
+            paths[0] + '/pic': 'Confirm' if english else '确 定',
+            paths[1] + '/pic': 'Cancel' if english else '取 消',
+        }
+        if not english:
+            labels[modal + 'top/bg/infomation/title_en'] = 'INFORMATION'
+        for path, expected in labels.items():
+            found = [t for t in ui.texts if t.active_in_hierarchy and t.path == path]
+            if (len(found) != 1 or found[0].truncated or not found[0].active_and_enabled
+                    or found[0].bounds is None or found[0].text.strip() != expected):
+                return False
+        return True
+
+    def archive_reset_key(self, state, ui):
+        """Bind this reset question to the original archive's native exit control."""
+        if not self._archive_question(state, ui, reset=True):
+            return None
+        controls = [self._unique(state, key) for key in ('os/map/exit', 'os/exit/confirm', 'os/exit/cancel')]
+        ids = tuple(b.raw.get('instance_id') for b in controls)
+        if (any(type(i) is not int or not i for i in ids) or len(set(ids)) != 3
+                or not all(b.actionable for b in controls[1:])):
+            return None
+        return state.snapshot['pid'], state.scene_handle, *ids
+
+    def confirm_archive_reset(self, expected, opening):
+        state = self.read_state()
+        key = self.archive_reset_key(state, self.read_ui_state())
+        if (not key or key != expected or opening.semantic_id != 'os/map/exit'
+                or state.generation <= opening.generation):
+            raise SemanticGateClosed('archive reset question no longer matches this exit')
+        target = self._unique(state, 'os/exit/confirm')
+        if (not target.actionable or target.point is None or not target.bounds
+                or not target.bounds.contains(target.point)
+                or not 0 <= target.point.x < self.fingerprint.width
+                or not 0 <= target.point.y < self.fingerprint.height
+                or self._foreground_component() != self.fingerprint.component):
+            raise SemanticGateClosed('archive reset control is not actionable')
+        self._tap(int(round(target.point.x)), int(round(target.point.y)))
+        return ActionReceipt(semantic_id='os/archive/exit-confirm', generation=state.generation,
+                             point=target.point, bounds=target.bounds, path=target.path)
+
+    def _operation_siren_exit_prompt_state(self, *, file_exit=None) -> Optional[OracleState]:
         """Return one button snapshot only when its exact exit text is coherent."""
 
         state = self.read_state()
         ui_state = self.read_ui_state()
         if getattr(getattr(self, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane":
+            if file_exit is not False and self.en_file_exit_prompt(state, ui_state):
+                return state
+            if file_exit:
+                return None
             # The home prompt is shared across scenes. Require the underlying
             # WorldUI, stage title, back control and both exact button labels.
             if (not state.generation <= ui_state.generation <= state.generation + 2
@@ -925,8 +1079,32 @@ class OpsiResourcesOracle:
     def operation_siren_abyssal_entry_prompt_visible(self) -> bool:
         """Recognize the one-way abyssal entry warning exactly."""
 
+        return self._abyssal_entry_prompt_state() is not None
+
+    def _abyssal_entry_prompt_state(self):
         state = self.read_state()
         ui_state = self.read_ui_state()
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            root = "OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/"
+            if (ui_state.generation != state.generation or ui_state.skipped_count or ui_state.image_truncated
+                    or ui_state.snapshot.get("text_truncated") is not False):
+                return None
+            if any(item.active_in_hierarchy and "/Msgbox(Clone)/" in item.path
+                   and not item.path.startswith(root) for item in (*state.buttons, *ui_state.texts)):
+                return None
+            labels = {root + "msg_panel/content": EN_ABYSSAL_WARNING}
+            for index, choice, label in ((1, "confirm", "Confirm"), (2, "cancel", "Cancel")):
+                path = root + f"button_container/custom_button_{index}(Clone)"
+                targets = self._matches(state, "os/exit/" + choice)
+                if len(targets) != 1 or targets[0].path != path or not targets[0].actionable:
+                    return None
+                labels[path + "/pic"] = label
+            for path, value in labels.items():
+                matches = [t for t in ui_state.texts if t.path == path and t.active_in_hierarchy]
+                if (len(matches) != 1 or matches[0].truncated or not matches[0].active_and_enabled
+                        or matches[0].bounds is None or matches[0].text.strip() != value):
+                    return None
+            return state
         prompts = tuple(
             text.text.strip()
             for text in ui_state.texts
@@ -936,7 +1114,7 @@ class OpsiResourcesOracle:
             and not text.truncated
             and text.bounds is not None
         )
-        return bool(
+        return state if (
             prompts
             == (
                 "深渊海域作战难度较高且不可重复进入，\n"
@@ -944,7 +1122,7 @@ class OpsiResourcesOracle:
             )
             and len(self._matches(state, "os/exit/confirm")) == 1
             and len(self._matches(state, "os/exit/cancel")) == 1
-        )
+        ) else None
 
     def operation_siren_abyssal_exit_available(self) -> bool:
         """Return whether the nearest abyssal passage has been unlocked.
@@ -964,9 +1142,13 @@ class OpsiResourcesOracle:
             and text.active_and_enabled
             and not text.truncated
             and text.bounds is not None
-            and text.text.strip().endswith("-深渊海域")
         )
         if len(titles) != 1:
+            return False
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            if not en_special_title(titles[0], marking="深渊海域"):
+                return False
+        elif not titles[0].endswith("-深渊海域"):
             return False
 
         models = []
@@ -1093,11 +1275,18 @@ class OpsiResourcesOracle:
 
         state = self.read_state()
         ui_state = self.read_ui_state()
+        expected = 'Tap to Return' if self.fingerprint.package == EN else '点击任意位置返回'
+        if (state.generation != ui_state.generation or ui_state.skipped_count
+                or ui_state.image_truncated or ui_state.snapshot.get('text_truncated') is not False
+                or ui_state.snapshot.get('toggle_truncated') is not False
+                or any(b.active_in_hierarchy and '/Msgbox(Clone)/' in b.path for b in state.buttons)
+                or any(r.blocker_id != 'operation-siren-map'
+                       for r in self._blocking_rules(state, 'os/world-overview/close'))):
+            return False
         tips = tuple(
             text
             for text in ui_state.texts
-            if text.text.strip() == "点击任意位置返回"
-            and text.path.endswith("WorldOverviewUI(Clone)/tip/Text")
+            if text.path.endswith("WorldOverviewUI(Clone)/tip/Text")
             and text.active_in_hierarchy
             and text.active_and_enabled
             and not text.truncated
@@ -1115,7 +1304,27 @@ class OpsiResourcesOracle:
             and button.bounds is not None
             and button.bounds.contains(button.point)
         )
-        return len(tips) == 1 and len(backgrounds) == 1
+        return (len(tips) == 1 and tips[0].text.strip() == expected and len(backgrounds) == 1
+                and backgrounds[0].raycast_top is not False
+                and 0 <= backgrounds[0].point.x < self.fingerprint.width
+                and 0 <= backgrounds[0].point.y < self.fingerprint.height)
+
+    def archive_overview_key(self):
+        """Post-confirmation overview can retain the old room underneath it."""
+        if not self.operation_siren_world_overview_visible():
+            return None
+        state = self.read_state()
+        owner = self._unique(state, 'os/map/exit')
+        close = [b for b in state.buttons if b.active_in_hierarchy
+                 and b.path == 'OverlayCamera/Overlay/UIMain/WorldOverviewUI(Clone)/bg']
+        if (len(close) != 1 or not owner.active_in_hierarchy
+                or self.operation_siren_state().zone_name != (
+                    'File Zones' if self.fingerprint.package == EN else '档案海域')):
+            return None
+        ids = owner.raw.get('instance_id'), close[0].raw.get('instance_id')
+        if not all(type(i) is int and i for i in ids) or ids[0] == ids[1]:
+            return None
+        return state.snapshot['pid'], state.scene_handle, *ids
 
     def click_operation_siren_world_overview(self) -> ActionReceipt:
         if not self.operation_siren_world_overview_visible():
@@ -1140,11 +1349,22 @@ class OpsiResourcesOracle:
             path=target.path,
         )
 
-    def click_operation_siren_abyssal_entry(self, confirm: bool) -> ActionReceipt:
-        if not self.operation_siren_abyssal_entry_prompt_visible():
+    def click_operation_siren_abyssal_entry(self, confirm: bool, *, entry=None) -> ActionReceipt:
+        state = self._abyssal_entry_prompt_state()
+        if state is None:
             raise SemanticGateClosed("operation siren abyssal entry prompt is absent")
-        state = self.read_state()
         semantic_id = "os/exit/confirm" if confirm else "os/exit/cancel"
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            # The generic Msgbox rule also matches this exact warning. Only
+            # its own dialog was proven above. All other overlays still block.
+            other = [rule for rule in self._blocking_rules(state, semantic_id)
+                     if (rule.blocker_id, rule.path_fragment) != ('tactical-continue', '/Msgbox(Clone)/')]
+            if not entry or state.generation <= entry[2] or other:
+                raise SemanticGateClosed("EN abyssal prompt has no fresh entrance")
+            selected = self.operation_siren_globe_state()
+            if ((selected.zone_name, selected.danger_level) != entry[:2] or selected.zone_type != "深渊海域"
+                    or self.read_state().generation != state.generation):
+                raise SemanticGateClosed("EN abyssal entrance changed before confirmation")
         target = self._unique(state, semantic_id)
         if not (
             target.actionable
@@ -1170,10 +1390,14 @@ class OpsiResourcesOracle:
             path=target.path,
         )
 
-    def click_operation_siren_exit(self, confirm: bool) -> ActionReceipt:
-        state = self._operation_siren_exit_prompt_state()
+    def click_operation_siren_exit(self, confirm: bool, *, globe_opening=None) -> ActionReceipt:
+        state = self._operation_siren_exit_prompt_state(file_exit=globe_opening is not None)
         if state is None:
             raise SemanticGateClosed("operation siren exit prompt is absent")
+        if globe_opening is not None and (
+                self.fingerprint.package != EN or globe_opening.semantic_id != 'os/map/globe'
+                or state.generation <= globe_opening.generation):
+            raise SemanticGateClosed("file zone exit lacks an earlier globe input")
         semantic_id = "os/exit/confirm" if confirm else "os/exit/cancel"
         target = self._unique(state, semantic_id)
         if not (

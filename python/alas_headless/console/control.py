@@ -30,6 +30,27 @@ def eligible(bundle: Bundle) -> bool:
     return re.fullmatch(r"127\.0\.0\.1:\d+", bundle.serial) is not None
 
 
+def _separate_schedule(args, bundle):
+    """Only a verified native schedule can share an installation with another profile."""
+    script = Path(__file__).resolve().parents[3] / "scripts/python/run_alas_configured_scheduler_live.py"
+    if (len(args) < 2 or Path(args[1]).resolve() != script or "--continuous" not in args
+            or "--native-task-settings" not in args):
+        return False
+    try:
+        flags = ("--alas-root", "--runtime-config", "--persistent-config")
+        if any(sum(arg.partition("=")[0] == flag for arg in args) != 1 for flag in flags):
+            return False
+        root, runtime, name = (args[args.index(flag) + 1] for flag in flags)
+        runtime = local_path(runtime, "运行时配置")
+        other, _ = Bundle.load(runtime.parent)
+        return (other.root == Path(root).resolve() == bundle.root and other.runtime_path == runtime
+                and other.name == name and other.config_path != bundle.config_path
+                and other.serial != bundle.serial and other.session_path != bundle.session_path
+                and eligible(other) and other.backend != "unbound")
+    except (ValueError, OSError, KeyError, TypeError, IndexError, AttributeError):
+        return False
+
+
 def check_other_runners(bundle: Bundle):
     """Standalone ALAS validation runs don't necessarily own operator-current.json."""
     import psutil
@@ -57,7 +78,7 @@ def check_other_runners(bundle: Bundle):
                     other = None
                 check(other != bundle.serial, "同一 ADB 设备正在运行 ALAS 验证或调度进程，请等待其退出。")
             if (
-                (key == "--alas-root" and Path(value) == bundle.root)
+                (key == "--alas-root" and Path(value) == bundle.root and not _separate_schedule(args, bundle))
                 or (key == "--runtime-config" and Path(value) == bundle.runtime_path)
                 or (key == "--serial" and value == bundle.serial)
             ):
@@ -97,6 +118,27 @@ def native_owner(bundle: Bundle, *, host_owned=False):
             lock_scheduler(owner, release=True)
 
 
+def _mumu_en(bundle, runtime):
+    if runtime.get("package") != "com.YoStarEN.AzurLane":
+        return False
+    from ..instances import mumu_angle
+    manifest, _ = read_json(bundle.directory / "manifest.json", "配置清单")
+    machine = manifest.get("machine") or {}
+    if (manifest.get("schema") != "alas-headless.task-profile/v2" or machine.get("kind") != "mumu"
+            or not machine.get("created") or type(machine.get("index")) is not int
+            or manifest.get("scheduler_en_restart_profile") != "en-profile.json"):
+        return False
+    path = bundle.directory / "en-profile.json"
+    check(path.resolve() == path, "美服运行配置不能重定向。")
+    profile, _ = read_json(path, "美服运行配置")
+    check(profile.get("config") == bundle.name and profile.get("serial") == bundle.serial
+          and profile.get("mumu") == {"index": machine["index"], "created": machine["created"]}
+          and profile.get("hashes", {}).get("guest_egl") == mumu_angle.GUEST_SHA
+          and profile.get("driver_revision") == manifest.get("observer", {}).get("revision"),
+          "MuMu 美服绑定或组件已变化，请在实例管理核对无渲染组件，并重新保存设备连接。")
+    return True
+
+
 def validate_daily(bundle: Bundle, data: dict):
     """Validate the transport and command identity. ALAS owns all task settings."""
     check(bundle.backend != "unbound", "请在 ALAS 设置中选择模拟器，配置可先编辑。")
@@ -104,7 +146,8 @@ def validate_daily(bundle: Bundle, data: dict):
     check(
         ((bundle.backend == "redroid" and runtime.get("container_engine") == (
             "linux-docker" if sys.platform == "linux" else "wsl-docker"))
-         or (bundle.backend == "external-adb" and runtime.get("package") == "com.bilibili.azurlane"
+         or (bundle.backend == "external-adb" and (runtime.get("package") == "com.bilibili.azurlane"
+              or _mumu_en(bundle, runtime))
              and runtime.get("launch_game") is True and runtime.get("allow_game_restart") is True
              and runtime.get("unity_command_line") == "-force-gfx-st"))
         and runtime.get("unity_command_line", "-force-gfx-st") == "-force-gfx-st",
@@ -196,7 +239,9 @@ def launch_plan(bundle: Bundle, repo: Path, output: Path) -> dict:
         and local_path(plan["config_path"], "配置") == bundle.config_path
         and local_path(args[0], "原生运行器") == repo / "scripts/python/run_alas_configured_scheduler_live.py"
         and "--continuous" in args
-        and "--restart-before-loop" in args,
+        and args.count("--restart-before-loop") == 1
+        and args.index("--restart-before-loop") + 1 < len(args)
+        and args[args.index("--restart-before-loop") + 1] == "if-missing",
         "启动计划与当前运行包不匹配",
     )
     for flag, value in (
@@ -231,11 +276,16 @@ def new_output(bundle: Bundle):
     return bundle.directory / f"operator-tui-{uuid4().hex}.json"
 
 
-def spawn(plan: dict, repo: Path):
+def spawn(plan: dict, repo: Path, *, resume=None):
     """Run exactly the native -Plan command outside Textual's terminal and environment."""
     executable = local_path(plan["executable"], "托管 Python")
     check(executable.is_file() and executable.name.lower() in (("python", "python3", "python3.11") if sys.platform == "linux" else ("python.exe",)), "找不到托管 Python")
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    from ..idle_recovery import ENV, LAUNCH_ENV
+    env.pop(ENV, None)
+    env[LAUNCH_ENV] = uuid4().hex
+    if resume is not None:
+        env[ENV] = resume
     for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "TEXTUAL"):
         env.pop(key, None)
     if plan.get("adb_directory"):
@@ -250,6 +300,7 @@ def spawn(plan: dict, repo: Path):
         start_new_session=os.name != "nt",
         creationflags=(subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0,
     )
+    child.alas_launch_id = env[LAUNCH_ENV]
     if sys.platform == "linux":
         # Once the receipt identifies the process the UI drops its pending handle.
         # Reap it even when all browsers have gone away.

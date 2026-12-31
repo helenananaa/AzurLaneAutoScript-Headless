@@ -17,6 +17,7 @@ from .contracts import (
     UiState,
 )
 from .errors import SemanticGateClosed
+from .opsi_zones import en_special_title
 
 
 def _native_grid_projection_point(item):
@@ -202,15 +203,19 @@ class OpsiNavigationOracle:
         """Join Arbiter compass markers to map cells on the selected difficulty."""
         state = self.read_state()
         ui = self.read_ui_state()
-        if (difficulty not in ("normal", "hard") or self.fingerprint.package != "com.bilibili.azurlane"
-                or state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+        if (difficulty not in ("normal", "hard") or state.generation != ui.generation or ui.skipped_count or ui.image_truncated
                 or ui.snapshot["text_truncated"] or not self.operation_siren_local_map_visible()
-                or self.operation_siren_map_overlay_present() or self.award_info_page_visible()
-                or self.operation_siren_month_boss_room_difficulty() != difficulty):
+                or self.operation_siren_map_overlay_present() or self.award_info_page_visible()):
             raise SemanticGateClosed("selected Arbiter map is not fully visible")
+        actual, room_id = self._arbiter_room(ui)
         model = self._operation_siren_selected_fleet_model(ui)
         if not model or (model.get("moving_known") is True and model.get("moving") is not False):
             raise SemanticGateClosed("Arbiter fleet position is not stable")
+        applicable = (43000, 43001, 43002) if difficulty == "normal" else (43010, 43011, 43012)
+        if (actual != difficulty or model["map_id"] not in applicable
+                or (room_id is not None and room_id != model["map_id"])
+                or (self.fingerprint.package == "com.YoStarEN.AzurLane" and model.get("moving_known") is not True)):
+            raise SemanticGateClosed("Arbiter room title and native map do not match")
         row, column = model["row"], model["column"]
         radar = "OverlayCamera/Overlay/UIMain/top/adapt/right_stage/compass_panel/ring/compass/range/"
         cells = "LevelCamera/Canvas/UIMain/LevelGrid/DragLayer/plane/cells/"
@@ -625,11 +630,12 @@ class OpsiNavigationOracle:
             and text.active_and_enabled
             and not text.truncated
             and text.bounds is not None
-            and text.text.endswith(
-                ("-隐秘海域", "-深渊海域", "-塞壬要塞海域")
-            )
         )
-        return len(backs) == 1 and bool(items) and len(titles) == 1
+        if len(backs) != 1 or not items or len(titles) != 1:
+            return False
+        if self.fingerprint.package == 'com.YoStarEN.AzurLane':
+            return en_special_title(titles[0].text)
+        return titles[0].text.endswith(("-隐秘海域", "-深渊海域", "-塞壬要塞海域"))
 
     def click_operation_siren_post_search_loot_back(self) -> ActionReceipt:
         """Dismiss the exact post-search loot inventory through its back button."""
@@ -661,6 +667,8 @@ class OpsiNavigationOracle:
             )
         target = matches[0]
         assert target.point is not None and target.bounds is not None
+        if target.raycast_top is False:
+            raise SemanticGateClosed("operation siren post-search loot back is obscured")
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed(
                 "foreground changed before post-search loot dismissal"

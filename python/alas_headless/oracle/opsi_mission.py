@@ -9,6 +9,27 @@ from dataclasses import dataclass
 from typing import Optional, Sequence, Tuple
 from .contracts import ActionReceipt, ButtonState, OracleState, Point, UiState
 from .errors import SemanticGateClosed
+from .opsi_mission_view import MissionRowReceipt, mission_row, reveal_mission_row
+
+
+# world_chapter_random distinguishes the real rooms from the practice map
+# (43020). Award pages share the same controls across all three rotations.
+_ARBITERS = (
+    ("天帕岚斯·XIV", "Temperance XIV"),
+    ("司特莲库斯·VIII", "Strength VIII"),
+    ("赫米忒·IX", "The Hermit IX"),
+)
+_ARBITER_ROOMS = {
+    package: {
+        prefix + names[index]: (difficulty, first + offset)
+        for prefix, difficulty, first in ((normal, "normal", 43000), (hard, "hard", 43010))
+        for offset, names in enumerate(_ARBITERS)
+    }
+    for package, index, normal, hard in (
+        ("com.bilibili.azurlane", 0, "普通难度：仲裁者·", "困难难度：仲裁者·"),
+        ("com.YoStarEN.AzurLane", 1, "Normal - Arbiter: ", "Hard - Arbiter: "),
+    )
+}
 
 
 @dataclass(frozen=True)
@@ -45,34 +66,36 @@ class OpsiMissionOracle:
 
         if not self.operation_siren_local_map_visible():
             raise SemanticGateClosed("operation siren local-map identity is absent")
-        state = self.read_ui_state()
-        titles = tuple(
-            text.text.strip()
-            for text in state.texts
-            if text.path.endswith("top/adapt/top_stage/title/name")
-            and text.active_in_hierarchy
-            and text.active_and_enabled
-            and not text.truncated
-            and text.bounds is not None
-            and re.fullmatch(r"(?:普通|困难)难度[：:].+", text.text.strip())
-        )
-        if len(titles) != 1:
-            raise SemanticGateClosed(
-                "operation siren month boss room title is absent or ambiguous"
-            )
-        return "normal" if titles[0].startswith("普通难度") else "hard"
+        return self._arbiter_room(self.read_ui_state())[0]
+
+    def _arbiter_room(self, ui):
+        titles = [t for t in ui.texts if t.active_in_hierarchy
+                  and t.path.endswith("top/adapt/top_stage/title/name")]
+        if (len(titles) != 1 or titles[0].truncated or not titles[0].active_and_enabled or not titles[0].bounds
+                or ui.skipped_count or ui.snapshot.get("text_truncated") is not False):
+            raise SemanticGateClosed("operation siren month boss room title is absent or ambiguous")
+        title = titles[0].text.strip()
+        room = _ARBITER_ROOMS.get(self.fingerprint.package, {}).get(title)
+        if room is not None:
+            return room
+        # Older CN clients can abbreviate the name. Preserve the existing
+        # difficulty reader, but never authorize a settlement by prefix.
+        if self.fingerprint.package == "com.bilibili.azurlane" and re.fullmatch(r"(?:普通|困难)难度[：:].+", title):
+            return ("normal" if title.startswith("普通难度") else "hard"), None
+        raise SemanticGateClosed("operation siren month boss room title is unsupported")
 
     def _arbiter_overlay(self, owner):
         state = self.read_state()
         ui = self.read_ui_state()
         blockers = {b.blocker_id for b in self._blocking_rules(state, "ui/absence-probe")}
-        if (self.fingerprint.package != "com.bilibili.azurlane" or state.generation != ui.generation
+        if (state.generation != ui.generation
                 or ui.skipped_count or ui.image_truncated or ui.snapshot["text_truncated"]
+                or not self.operation_siren_local_map_visible()
                 or blockers != {"operation-siren-map", owner}):
             raise SemanticGateClosed("Arbiter overlay is incomplete or covered")
-        difficulty = self.operation_siren_month_boss_room_difficulty()
+        _, room_id = self._arbiter_room(ui)
         model = self._operation_siren_selected_fleet_model(ui)
-        if not model or model["map_id"] != {"normal": 43002, "hard": 43012}[difficulty]:
+        if not model or room_id is None or model["map_id"] != room_id:
             raise SemanticGateClosed("unreviewed Arbiter settlement room")
         return state, ui, model
 
@@ -91,14 +114,17 @@ class OpsiMissionOracle:
             return tuple(sorted(t.text.strip() for t in rows))
 
         names, counts = values("name_mask/name"), values("icon_bg/count")
+        crate = (r"Arbiter Battle Reward Crate \([SML]\)" if self.fingerprint.package == "com.YoStarEN.AzurLane"
+                 else r"仲裁机关战利品回收箱（[小中大]）")
         if (not names or len(names) != len(counts) or any(not re.fullmatch(r"[1-9][0-9]*", n) for n in counts)
-                or not any(re.fullmatch(r"仲裁机关战利品回收箱（[小中大]）", name) for name in names)):
+                or not any(re.fullmatch(crate, name) for name in names)):
             raise SemanticGateClosed("Arbiter reward list is not identified")
         return ArbiterAward(state.snapshot["pid"], model["map_id"], model["fleet_index"], names, counts)
 
     def operation_siren_arbiter_clear_confirmation(self):
         """Recognize the single CN hard-clear choice before the final reward."""
-        if not self.event_story_dialogue_visible() or self.operation_siren_month_boss_room_difficulty() != "hard":
+        if (self.fingerprint.package != "com.bilibili.azurlane" or not self.event_story_dialogue_visible()
+                or self.operation_siren_month_boss_room_difficulty() != "hard"):
             return False
         state, ui, _ = self._arbiter_overlay("event-story")
         root = "OverlayCamera/Overlay/UIOverlay/NewStoryUI(Clone)/front/dialogue/1/"
@@ -296,20 +322,26 @@ class OpsiMissionOracle:
 
     def operation_siren_overview_removed_titles(
         self, receipt: MissionAcceptAllReceipt,
-    ) -> Tuple[int, Tuple[str, ...]]:
-        """A vanished title button alone cannot prove that a mission moved."""
+    ) -> Optional[Tuple[int, Tuple[str, ...]]]:
+        """Return None only for a newer, identical offer still awaiting publication."""
         overview = self._operation_siren_mission_overview_state()
         state, _, active, inactive, ui = overview
         path = "OverlayCamera/Overlay/UIMain/blur_panel/adapt/top/title/btn_accept_all"
         if (self.fingerprint.package != "com.bilibili.azurlane" or receipt.path != path
                 or receipt.semantic_id != "os/mission-overview/accept-all"
                 or state.generation <= receipt.generation or state.generation != ui.generation
-                or ui.snapshot.get("text_truncated") is not False or active
-                or any(item.path == path and item.active_in_hierarchy and item.active_and_enabled
-                       for item in (*state.buttons, *ui.images))
-                or not self._overview_has_no_available_rows(overview)):
+                or ui.snapshot.get("text_truncated") is not False or active):
             raise SemanticGateClosed("mission overview acceptance is unconfirmed")
         before = Counter(receipt.titles)
+        if any(item.path == path and item.active_in_hierarchy and item.active_and_enabled
+               for item in (*state.buttons, *ui.images)):
+            offer = self._operation_siren_overview_accept_all(overview)
+            if (offer is not None and offer[0].bounds == receipt.bounds and offer[1] == receipt.point
+                    and Counter(offer[2]) == before):
+                return None
+            raise SemanticGateClosed("mission overview offer changed during acceptance")
+        if not self._overview_has_no_available_rows(overview):
+            raise SemanticGateClosed("mission overview acceptance is unconfirmed")
         after = Counter(self._overview_inactive_titles(overview)) if inactive else Counter()
         removed = before - after
         if not removed or after - before:
@@ -573,18 +605,49 @@ class OpsiMissionOracle:
     def operation_siren_mission_checkout_available(
         self, *, exclude_monthly_boss: bool = False
     ) -> bool:
-        _, ui_state, _, rows, _ = self._operation_siren_mission_list_state()
-        rows = self._mission_checkout_rows(ui_state, rows, exclude_monthly_boss)
-        return bool(
-            self._operation_siren_actionable_rows(
-                rows, self.fingerprint.width, self.fingerprint.height
-            )
-        )
+        return self._mission_choice('checkout', exclude_monthly_boss) is not None
+
+    def en_supply_exchange_only(self, state, ui, finish):
+        """Identify a distinct, non-survey offer. This grants no input."""
+        if (self.fingerprint.package != 'com.YoStarEN.AzurLane' or len(finish) != 1
+                or state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('text_truncated') is not False):
+            return False
+        root = ('OverlayCamera/Overlay/UIMain/WorldInformationUI(Clone)/adapt/right_panel/'
+                'main/viewport/content/task_tpl/base_panel/')
+        button = finish[0]
+        if (button.path != root + 'btn_get' or not button.bounds
+                or not self._operation_siren_actionable_rows(finish, self.fingerprint.width, self.fingerprint.height)):
+            return False
+
+        def values(entries, suffix):
+            return [x for x in entries if x.path == root + suffix and x.active_in_hierarchy]
+
+        for suffix, label in (('base_show/title/Text', 'Supply Exchange II'),
+                              ('base_show/desc', 'Exchange Operation Supply Coins for valuable supplies.'),
+                              ('btn_get/Text', 'Collect')):
+            texts = values(ui.texts, suffix)
+            if (len(texts) != 1 or not texts[0].active_and_enabled or texts[0].truncated
+                    or texts[0].text != label or not texts[0].bounds
+                    or texts[0].bounds.top > button.bounds.bottom or texts[0].bounds.bottom < button.bounds.top):
+                return False
+        kind, graphic = values(ui.images, 'type'), values(ui.images, 'btn_get')
+        reward = 'base_show/award/IconTpl(Clone)/icon_bg/'
+        icons, counts = values(ui.images, reward + 'icon'), values(ui.texts, reward + 'count')
+        expected = {'Wshengminghuifu3': '3', '100000': '10'}
+        if (len(kind) != 1 or len(graphic) != 1 or len(icons) != 2 or len(counts) != 2
+                or any(not x.bounds or x.truncated or not x.active_and_enabled
+                       for x in kind + graphic + icons + counts)
+                or kind[0].sprite != 'type_build' or graphic[0].sprite != 'btn_big_blue'
+                or graphic[0].bounds != button.bounds or {i.sprite for i in icons} != set(expected)):
+            return False
+        return all([c.text for c in counts if self._bounds_overlap(c.bounds, i.bounds)] == [expected[i.sprite]]
+                   for i in icons)
 
     def _mission_free_reward_rows(self, ui, rows):
-        # The CN client labels both an item exchange and a free reward 领取.
+        # Both clients label an exchange and a free reward 领取 / Collect.
         # Unknown or incomplete rows cannot use the free-reward action.
-        if self.fingerprint.package != "com.bilibili.azurlane" or not rows:
+        if not rows:
             return rows
         if ui.image_truncated or ui.snapshot.get("text_truncated") is not False:
             return ()
@@ -604,18 +667,13 @@ class OpsiMissionOracle:
                     and not kinds[0].truncated and not descriptions[0].truncated
                     and kinds[0].sprite in ("type_defience", "type_search", "type_fight")
                     and descriptions[0].text.strip()
-                    and not re.search("提交|兑换|消耗", descriptions[0].text)):
+                    and not re.search(r"提交|兑换|消耗|\b(?:exchange|spend|submit|consume)\b",
+                                      descriptions[0].text, re.IGNORECASE)):
                 free.append(row)
         return tuple(free)
 
     def operation_siren_mission_finish_available(self) -> bool:
-        _, ui, _, _, rows = self._operation_siren_mission_list_state()
-        rows = self._mission_free_reward_rows(ui, rows)
-        return bool(
-            self._operation_siren_actionable_rows(
-                rows, self.fingerprint.width, self.fingerprint.height
-            )
-        )
+        return self._mission_choice('finish', False) is not None
 
     def operation_siren_survey_inventory(self) -> SurveyInventory:
         """Read CN item 101 and the unopened Siren coordinate logger, 2100003."""
@@ -839,37 +897,52 @@ class OpsiMissionOracle:
             return "hard"
         raise SemanticGateClosed("operation siren monthly boss difficulty is unknown")
 
+    def _mission_choice(self, action, exclude_monthly_boss, *, expected=None):
+        if action not in ("checkout", "finish"):
+            raise ValueError("operation siren mission action is unsupported")
+        frame = self._operation_siren_mission_list_state()
+        _, ui, _, go, finish = frame
+        if action == "checkout":
+            rows = self._mission_checkout_rows(ui, go, exclude_monthly_boss)
+        else:
+            rows = self._mission_free_reward_rows(ui, finish)
+        return mission_row(self, frame, rows, expected=expected)
+
+    # The native checkout calls the live oracle directly. A scroll consumes
+    # that input lease, so a session supplies a new frame before the row tap.
+    _mission_input_frame = None
+    _mission_action_sink = None
+
     def _click_operation_siren_mission_row(
         self, action: str, *, exclude_monthly_boss: bool = False
     ) -> ActionReceipt:
-        if action not in ("checkout", "finish"):
-            raise ValueError("operation siren mission action is unsupported")
-        state, ui_state, _, go_rows, finish_rows = (
-            self._operation_siren_mission_list_state()
-        )
-        rows = go_rows if action == "checkout" else finish_rows
-        if action == "checkout":
-            rows = self._mission_checkout_rows(ui_state, rows, exclude_monthly_boss)
-        else:
-            rows = self._mission_free_reward_rows(ui_state, rows)
-        actionable = self._operation_siren_actionable_rows(
-            rows, self.fingerprint.width, self.fingerprint.height
-        )
-        if not actionable:
+        frame = self._mission_input_frame or (lambda: self)
+        reader = frame()
+        choice = reader._mission_choice(action, exclude_monthly_boss)
+        if choice is None:
             raise SemanticGateClosed("operation siren mission row is absent")
-        target = actionable[0]
-        assert target.point is not None
-        assert target.bounds is not None
-        if self._foreground_component() != self.fingerprint.component:
+        if choice.state.generation != choice.ui.generation:
+            raise SemanticGateClosed("mission row input requires a coherent frame")
+        if not choice.visible:
+            reader, choice = reveal_mission_row(reader, choice, frame, action, exclude_monthly_boss,
+                                                self._sleep, self._mission_action_sink)
+        target = choice.button
+        point = choice.tap_point()
+        if reader._foreground_component() != reader.fingerprint.component:
             raise SemanticGateClosed("game activity changed before mission row input")
-        self._tap(int(round(target.point.x)), int(round(target.point.y)))
-        return ActionReceipt(
+        receipt = MissionRowReceipt(
             semantic_id="os/mission-list/" + action,
-            generation=state.generation,
+            generation=choice.state.generation,
             point=target.point,
             bounds=target.bounds,
             path=target.path,
+            target_instance=target.raw.get("instance_id"),
+            mission_title=choice.identity[3] if choice.identity else "",
         )
+        reader._tap(point.x, point.y)
+        if self._mission_action_sink is not None:
+            self._mission_action_sink(receipt)
+        return receipt
 
     def click_operation_siren_mission_checkout(
         self, *, exclude_monthly_boss: bool = False

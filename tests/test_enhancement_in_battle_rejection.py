@@ -89,6 +89,7 @@ def test_in_battle_skip_preserves_native_check_count_and_does_not_reselect_targe
     assert [call[1] for call in oracle.enhancement_calls if call[0] == "open"] == [
         candidate.ship_id, second.ship_id,
     ]
+    assert oracle.last_rejected_enhancement is adapter.enhancement_receipts()[0]
     assert adapter._action_ledger.remaining("enhancement.execute") == 0
     assert adapter.enhancement_receipts()[0].capability_id == "enhancement.execute"
 

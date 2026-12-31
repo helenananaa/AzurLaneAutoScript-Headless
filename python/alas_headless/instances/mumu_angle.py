@@ -26,7 +26,8 @@ HOST_SHA = "5c62b5837fc3a4f3bf73adcd00e1224358303028de23941cd40a3f4a02a93680"
 EARLY_SHA = "0ea5284f0f92b074479403936a81a1f53bc9b0e187d07ae3c4c1d478626b61ea"
 BRIDGE_SHA = "1afe50941171be61a7190eb99306c0a8eb95ac76023a10a3037317a5dafb683a"
 PLATFORM_SHA = "f88b1c57b89771cbffc1d2552ee94fb9bc98220d556366370700345bcfe4f791"
-GUEST_SHA = "2b7fdca561ba83cdc8bf8fd0adccf5e2491e4b8985188ad850f33d3a3ef1273c"
+GUEST_SHA = "6f33d473a005b05aae6b9821dfdf645c91b0e2094233abf53fbfd88961a32671"
+RESTORE_ONLY_SHA = "2b7fdca561ba83cdc8bf8fd0adccf5e2491e4b8985188ad850f33d3a3ef1273c"
 GUEST_FILE = "mumu/arm64/" + GUEST_SHA + "/libEGL.so"
 UNSUPPORTED_12 = ("这版 MuMu Android 12 能识别系统 ANGLE，但游戏启动时无法连续读取 Unity 状态。"
                   "请使用独立无头实例，或在 MuMu Android 15 上测试。原设备无需升级。")
@@ -64,7 +65,17 @@ def _settings(item):
 
 def _adb(b, *args, timeout=60, write=False):
     result = b._adb("mumu-angle", args, timeout_seconds=timeout, mutating=write)
-    check(result.succeeded, "MuMu 操作失败，请检查 ADB、Root 和独立系统盘可用空间。")
+    if not result.succeeded:
+        # Show the failing operation, never raw shell arguments or private paths.
+        op = args[1].split()[0] if args[0] == "shell" else args[0]
+        op = op if re.fullmatch("[a-z0-9_-]+", op) else "shell"
+        error = (result.stderr + " " + result.stdout).lower()
+        reason = next((message for keyword, message in (
+            ("no space left", "独立系统盘空间不足"), ("read-only file system", "系统盘为只读"),
+            ("permission denied", "请检查 Root 权限"), ("no such file", "文件未找到"),
+            ("offline", "ADB 离线"), ("not found", "设备或组件未找到"),
+            ("closed", "ADB 连接已关闭")) if keyword in error), "请检查 ADB、Root 和独立系统盘")
+        raise ConsoleError(f"MuMu 操作失败（{op}，退出码 {result.returncode}），{reason}。")
     return result.stdout.strip()
 
 
@@ -140,13 +151,24 @@ def _restart(item, b, readonly, progress):
 
 
 def _idle(b):
-    from . import device
+    from . import device, operations
     other = EN if b.package == CN else CN
     check(not _shell(b, f"pidof {other} || true"), "请先退出这台模拟器内的另一个游戏客户端。")
     foreground = _shell(b, "dumpsys window | grep mCurrentFocus | head -1")
     check("app.lawnchair/" in foreground or "com.android.launcher3/" in foreground,
           "系统盘切换需要重启模拟器。请先回到 MuMu 桌面。")
-    check(not device.current_pid(b), "请先退出游戏后再重试。")
+    pid = device.current_pid(b)
+    if pid:
+        # Android may bring back the game's service just after force-stop.
+        # Only close that background process when no activity has returned.
+        activities = _shell(b, "dumpsys activity activities")
+        check(b.package in (CN, EN) and activities.startswith("ACTIVITY MANAGER ACTIVITIES")
+              and "ActivityRecord" in activities and b.package + "/" not in activities,
+              "请先退出游戏后再重试。")
+        check(_shell(b, f"cat /proc/{pid}/cmdline").rstrip("\0") == b.package,
+              "游戏进程已变化，未继续重启。")
+        operations._close(b, pid)
+        check(not device.current_pid(b), "游戏后台服务仍在运行，请稍后重试。")
 
 
 def _push(b, source, target, sha):
@@ -183,8 +205,9 @@ def _install(item, b, apk):
                     _shell(b, f"rmdir {stage}/lib/x86_64 {stage}/lib {stage}", True)
 
 
-def verify_guest(b):
-    check(_sha(b, "/system/lib64/libnb.so") == BRIDGE_SHA and _sha(b, EGL) == GUEST_SHA
+def verify_guest(b, *, restoring=False):
+    allowed = (GUEST_SHA, RESTORE_ONLY_SHA) if restoring else (GUEST_SHA,)
+    check(_sha(b, "/system/lib64/libnb.so") == BRIDGE_SHA and _sha(b, EGL) in allowed
           and _sha(b, PLATFORM) == PLATFORM_SHA, "MuMu 的美服图形组件已变化，请恢复后重新启用。")
 
 
@@ -197,8 +220,8 @@ def _guest(item, b, file=None):
             check(_shell(b, f"realpath {PLATFORM}") == PLATFORM and _sha(b, PLATFORM) == PLATFORM_SHA,
                   "原图形库与备份不匹配，未替换。")
         if not file:
-            if current == GUEST_SHA:
-                verify_guest(b)
+            if current in (GUEST_SHA, RESTORE_ONLY_SHA):
+                verify_guest(b, restoring=True)
                 _shell(b, f"mv -f {PLATFORM} {EGL} && restorecon {EGL} && sync", True)
             check(_sha(b, EGL) == PLATFORM_SHA, "无法确认原始 EGL，请在多开器核对系统盘。")
             return
@@ -389,7 +412,7 @@ def enable(item, b, instance, sources, progress, persist):
             _guest(item, b, guest)
         item["observer"] = profile
         operations._apply(b, previous, expected)
-        progress("正在验证游戏前台、进程和连续 Unity 状态")
+        progress("正在验证游戏前台、进程和连续 Unity 状态，首次资源更新可能需要两分钟")
         b._launch_game_process(instance, 60, "device-null-stop", "device-null-launch")
         state, message, sample = operations._probe(item, b, wait=True)
         if state in ("agreement", "login"):
@@ -403,7 +426,8 @@ def enable(item, b, instance, sources, progress, persist):
         try:
             restore(item, b, progress, persist, sources.home)
         except Exception as rollback:
-            raise ConsoleError(f"切换未完成。请在实例管理点击恢复正常渲染。{rollback}") from error
+            detail = str(error) if isinstance(error, ConsoleError) else "未完成无渲染验证。"
+            raise ConsoleError(f"{detail} 恢复未完成。请在实例管理点击恢复正常渲染。{rollback}") from error
         raise ConsoleError(f"{error} 已恢复原渲染设置。") from error
 
 

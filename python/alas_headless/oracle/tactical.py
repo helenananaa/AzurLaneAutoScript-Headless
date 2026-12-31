@@ -17,7 +17,9 @@ from .contracts import (
     TacticalSlotStatus,
     UiState,
 )
-from .errors import SemanticGateClosed, SemanticInputBlocked, SemanticTargetNotActionable
+from .errors import SemanticReadUnavailable
+from .errors import (SemanticGateClosed, SemanticInputBlocked, SemanticTacticalBookLoading,
+                     SemanticTargetNotActionable)
 
 
 class TacticalOracle:
@@ -437,6 +439,8 @@ class TacticalOracle:
         ):
             raise SemanticGateClosed("tactical book snapshots are not coherent")
 
+        if ui_state.image_truncated or ui_state.skipped_count:
+            raise SemanticGateClosed("tactical book snapshot is incomplete")
         root = "NewNavalTacticsLessonPage(Clone)/items/scorll/content/"
         items = tuple(
             image
@@ -482,11 +486,8 @@ class TacticalOracle:
                 if image.name == "icon"
                 and image.path.startswith(item.path + "/icon_bg/")
                 and image.active_in_hierarchy
-                and image.active_and_enabled
-                and not image.truncated
                 and image.bounds is not None
                 and item.bounds.contains(center(image.bounds))
-                and re.fullmatch(r"160[012][1-4]", image.sprite) is not None
             )
             count_matches = tuple(
                 text
@@ -512,12 +513,19 @@ class TacticalOracle:
                 and item.bounds.left <= center(text.bounds).x <= item.bounds.right
                 and item.bounds.top - 10 <= center(text.bounds).y <= item.bounds.bottom
             )
+            loading = (not icon_matches or (len(icon_matches) == 1 and icon_matches[0].sprite == ""
+                                            and not icon_matches[0].truncated))
+            if (loading and len(count_matches) == len(addition_matches) == 1
+                    and button_state.generation == ui_state.generation
+                    and not self._blocking_rules(button_state, "tactical/book/item")):
+                raise SemanticTacticalBookLoading(position, ui_state.generation)
             if (
-                len(icon_matches) != 1
+                len(icon_matches) != 1 or icon_matches[0].truncated or not icon_matches[0].active_and_enabled
+                or re.fullmatch(r"160[012][1-4]", icon_matches[0].sprite) is None
                 or len(count_matches) != 1
                 or len(addition_matches) != 1
             ):
-                raise SemanticGateClosed(
+                raise SemanticReadUnavailable(
                     "tactical book identity text is absent or ambiguous"
                 )
             item_id = icon_matches[0].sprite
@@ -628,7 +636,9 @@ class TacticalOracle:
     def tactical_slots(self) -> Tuple[TacticalSlotState, ...]:
         """Read populated tactical-class slots from typed Unity controls."""
 
-        button_state = self.read_state()
+        return self._tactical_slots_from_state(self.read_state())
+
+    def _tactical_slots_from_state(self, button_state, *, ui_state=None):
         page = self._unique(button_state, "tactical/page/back")
         if not page.active_in_hierarchy or not page.active_and_enabled:
             raise SemanticGateClosed("tactical page identity is not proven")
@@ -660,12 +670,21 @@ class TacticalOracle:
                 bounds.bottom,
             )
             slot_groups.setdefault(slot_key, []).append(button)
+        # A recycled portrait may be present under several desks. When one
+        # desk has only that student, its ID cannot also identify a different
+        # desk. Resolve that case independently of the published child order.
+        single_ids = {group[0].name for group in slot_groups.values()
+                      if len({child.name for child in group}) == 1}
         ship_buttons = []
         for candidates in slot_groups.values():
             # After a course confirmation, the live client can retain the
             # previous ship button on the current physical card while
             # publishing the current identity first.  One ``info(Clone)``
             # root can also host more than one independently positioned card.
+            if len({child.name for child in candidates}) > 1:
+                candidates = [child for child in candidates if child.name not in single_ids]
+                if not candidates:
+                    raise SemanticGateClosed("tactical slot identity is ambiguous")
             ship_buttons.append(candidates[0])
         if len(ship_buttons) > 4 or len(
             {button.name for button in ship_buttons}
@@ -675,7 +694,8 @@ class TacticalOracle:
             sorted(ship_buttons, key=lambda button: button.bounds.left)
         )
 
-        ui_state = self._paired_ui_after_state()
+        if ui_state is None:
+            ui_state = self._paired_ui_after_state()
         if (
             ui_state.generation < button_state.generation
             or ui_state.generation > button_state.generation + 2
@@ -694,14 +714,27 @@ class TacticalOracle:
                 if text.path == path_root + suffix
                 and text.active_in_hierarchy
                 and text.active_and_enabled
-                and not text.truncated
                 and text.bounds is not None
                 and button.bounds.left
                 <= (text.bounds.left + text.bounds.right) / 2.0
                 <= button.bounds.right
             )
-            if len(matches) != 1:
-                raise SemanticGateClosed(
+            if (identity_scoped and len(matches) > 1
+                    and ui_state.generation == button_state.generation and not ui_state.skipped_count
+                    and ui_state.snapshot.get('text_truncated') is False
+                    and not any(row.truncated for row in matches)
+                    and all(row == matches[0] for row in matches[1:])):
+                # Two mounted portraits of the same student can each export
+                # the exact same name/level. This is a read-only identity
+                # proof. Never collapse skill, progress, timer or input rows.
+                copies = [child for child in raw_ship_buttons
+                          if child.path == button.path and child.bounds == button.bounds]
+                if (len(copies) == len(matches)
+                        and all(not child.actionable and child.point == button.point
+                                and child.raycast_top == button.raycast_top for child in copies)):
+                    return matches[0].text.strip()
+            if len(matches) != 1 or matches[0].truncated:
+                raise SemanticReadUnavailable(
                     "tactical slot text is absent or ambiguous: " + suffix
                 )
             return matches[0].text.strip()
@@ -840,6 +873,26 @@ class TacticalOracle:
                     r"[1-9][0-9]* EXP\.\(Skill leveled up from lv\. [1-9] to lv\. 10!\)"
                     r"\s*Do you want to change skills and continue with the upgrade\?", plain)):
                 return plain
+            change = re.fullmatch(
+                r"([^<>\r\n]{1,80}) has finished class! Her ([^<>\r\n]{1,120}) skill received "
+                r"[1-9][0-9]* EXP\.\s*Do you want to change skills and continue with the upgrade\?", plain)
+            if change and (cancel, confirm) == ("Cancel", "Confirm"):
+                # EN sometimes omits the level-up clause. Only the matching
+                # finished student at the skill cap can explain this variant.
+                ui = self._stable_msgbox_ui_state(state)
+                buttons = [b for b in state.buttons if b.active_in_hierarchy
+                           and '/Msgbox(Clone)/window/button_container/' in b.path]
+                if (ui.generation != state.generation or ui.skipped_count or ui.image_truncated
+                        or len(buttons) != 2 or not all(b.actionable for b in buttons)
+                        or {b.name for b in buttons} != {'custom_button_1(Clone)', 'custom_button_2(Clone)'}
+                        or not any(b.active_in_hierarchy and '/NewNavalTacticsStudentsPage(Clone)/' in b.path
+                                   for b in state.buttons)):
+                    return None
+                slots = self._tactical_slots_from_state(state, ui_state=ui)
+                finished = [s for s in slots if s.status == TacticalSlotStatus.FINISHED
+                            and s.ship_name == change[1] and s.skill_name == change[2]
+                            and s.skill_level == 10 and s.exp_current == s.exp_total == 5800]
+                return plain if len(finished) == 1 else None
             match = re.fullmatch(
                 r"[^<>\r\n]{1,80} has finished class! Her [^<>\r\n]{1,120} skill received "
                 r"[1-9][0-9]* EXP\.(?:\(Skill leveled up from lv\. ([1-9]) to lv\. ([2-9])!\))?"

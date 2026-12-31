@@ -41,7 +41,7 @@ index efde4241b65caf4ececd7bcba32c13f50860dd20..31a20c12849ac27184ce5e8686ffe83c
              config.update({name: code})
              config_yaml = yaml.safe_dump(config)
 diff --git a/module/storage/storage.py b/module/storage/storage.py
-index 62be757ff5a1f3b725064b665ed41b77c7d3a27d..13019f8cd38ae80d06c432f9f249993518418cf7 100644
+index 62be757ff5a1f3b725064b665ed41b77c7d3a27d..8f9058dd47914f6faf9f6386f3552e19da48d050 100644
 --- a/module/storage/storage.py
 +++ b/module/storage/storage.py
 @@ -55,6 +55,7 @@ class StorageHandler(StorageUI):
@@ -103,7 +103,7 @@ index 62be757ff5a1f3b725064b665ed41b77c7d3a27d..13019f8cd38ae80d06c432f9f2499935
                  logger.info('No more boxes on this page, stop')
                  break
  
-@@ -224,8 +232,19 @@ class StorageHandler(StorageUI):
+@@ -224,8 +232,21 @@ class StorageHandler(StorageUI):
              else:
                  self.device.screenshot()
  
@@ -114,6 +114,8 @@ index 62be757ff5a1f3b725064b665ed41b77c7d3a27d..13019f8cd38ae80d06c432f9f2499935
 +                from alas_headless.oracle.storage import StorageMaterialItemsPending
 +                try:
 +                    box_button = semantic_adapter.storage_box_candidate(rarity)
++                    if hasattr(box_button, 'for_requested_quantity'):
++                        box_button = box_button.for_requested_quantity(amount - used)
 +                except StorageMaterialItemsPending as exc:
 +                    pending_observation = exc
 +                    continue
@@ -125,7 +127,7 @@ index 62be757ff5a1f3b725064b665ed41b77c7d3a27d..13019f8cd38ae80d06c432f9f2499935
              if sim > 0.9:
                  used += self._storage_use_one_box(box_button, amount)
                  continue
-@@ -315,7 +334,13 @@ class StorageHandler(StorageUI):
+@@ -315,7 +336,13 @@ class StorageHandler(StorageUI):
          ])
          self.wait_until_stable(MATERIAL_STABLE_CHECK)
  

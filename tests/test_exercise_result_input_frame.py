@@ -9,7 +9,10 @@ from tests.test_frame_post_input_foreground import session_for_meta
 
 @pytest.mark.parametrize('drift', [False, True])
 def test_result_drain_refreshes_and_binds_each_action_to_its_current_frame(monkeypatch, drift):
+    from tests.test_original_scheduler_strategy_copy import module
     backend, session, _ = session_for_meta('exercise-completed-orphan-r244.json')
+    task = dict(command='exercise', actions=[], native_taps=backend.taps)
+    module.record_direct_actions(session.open(), lambda: task, [])
     if drift:
         backend.buttons['buttons'].reverse()
         backend.buttons['optional_metadata'] = {'upstream_addition': True}
@@ -31,6 +34,7 @@ def test_result_drain_refreshes_and_binds_each_action_to_its_current_frame(monke
     receipts = session.complete_exercise_battle_result()
     assert len(receipts) == 1
     assert receipts[0].semantic_id == 'daily/battle/result'
+    assert [a['semantic_id'] for a in task['actions']] == ['daily/battle/result']
     assert len(backend.taps) == 1
     assert session.open().oracle.input_dispatch_count == 1
     assert session._frame_clock.borrow(require_fresh=True).generation == generation

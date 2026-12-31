@@ -20,7 +20,7 @@ def linux_plan(bundle: Bundle, repo: Path, output: Path) -> dict:
     check(worker.is_file(), "Linux 运行环境不完整，请在软件设置中准备环境。")
     args = [str(runner), "--alas-root", str(bundle.root), "--seed-config", manifest["scheduler_seed"],
             "--persistent-config", bundle.name, "--driver-revision", revision, "--output", str(output),
-            "--continuous", "--restart-before-loop", "--runtime-config", str(bundle.runtime_path),
+            "--continuous", "--restart-before-loop", "if-missing", "--runtime-config", str(bundle.runtime_path),
             "--stop-file", str(output) + ".stop", "--native-task-settings"]
     if bundle.package == "com.YoStarEN.AzurLane":
         path = (bundle.directory / (manifest.get("scheduler_en_restart_profile") or "")).resolve()

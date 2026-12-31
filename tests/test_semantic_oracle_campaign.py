@@ -413,6 +413,35 @@ class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
         backend.buttons["button_count"] += 1
         self.assertEqual(make_oracle(backend).campaign_mode_switch_state(), "hard")
 
+    def test_safe_wide_chapter_can_have_an_explicit_unearned_star(self):
+        root = 'root/OverlayCamera/Overlay/UIMain/LevelStageInfoView(Clone)/panel/'
+        b = FakeBackend([make_button('start_button', root + 'start_button'),
+                         make_button('btnBack', root + 'btnBack')])
+        texts = [make_text('12–4', root + 'title_form/title_index'),
+                 make_text('TF58，翱翔于天际', root + 'title_form/title'),
+                 make_text('威胁排除<color=#92fc63>: </color>', root + 'progress/Text'),
+                 make_text('100%', root + 'progress/Text/value')]
+        row = root + 'achieves/achieve(Clone)'
+        images = []
+        for i, left in enumerate((165, 510, 856)):
+            images.append(make_image(row, 'white_dot', dict(left=left, right=left+259, top=362, bottom=395)))
+            icon = make_image(row + ('/star_empty' if i == 1 else '/star'),
+                              'star_bg' if i == 1 else 'star',
+                              dict(left=left+10, right=left+46, top=363, bottom=394))
+            icon['color'] = dict(red=1., green=1., blue=1., alpha=1.)
+            images.append(icon)
+        b.ui = make_ui(texts, images=list(reversed(images)))
+        reading = make_oracle(b).campaign_map_achievement_state('12-4')
+        self.assertTrue(reading.threat_safe)
+        self.assertEqual(reading.achieved_stars, (True, False, True))
+        for invalid in (images[:3]+images[4:], images+[images[1]], images[1:],
+                        images[:3]+[dict(images[3], sprite='unknown')]+images[4:],
+                        images[:3]+[dict(images[3], adb_bounds=images[1]['adb_bounds'])]+images[4:]):
+            b.ui = make_ui(texts, images=invalid)
+            with self.assertRaises(SemanticGateClosed):
+                make_oracle(b).campaign_map_achievement_state('12-4')
+        self.assertFalse(b.taps)
+
     def test_campaign_map_achievement_uses_typed_progress_stars_and_safe_label(self):
         root = "root/OverlayCamera/Overlay/UIMain/LevelStageInfoView(Clone)/panel/"
         backend = FakeBackend(

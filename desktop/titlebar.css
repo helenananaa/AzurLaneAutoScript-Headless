@@ -1,0 +1,103 @@
+/* Electron only. The Windows overlay reports its actual bounds in CSS pixels, including DPI and zoom. */
+:root[data-theme] {
+  --topbar-height: max(46px, env(titlebar-area-height, 46px));
+  --caption-width: clamp(0px, 100vw - env(titlebar-area-width, 100vw - 140px), 240px);
+  --menu-space: 53px;
+}
+@media (display-mode: fullscreen) {
+  :root[data-theme] { --caption-width: 0px }
+}
+
+:root :is(.app-shell.modern-shell, .desktop-empty) > header.topbar {
+  height: var(--topbar-height);
+  min-height: var(--topbar-height);
+  padding: 0 calc(var(--caption-width) + var(--menu-space)) 0 16px;
+  gap: 10px;
+  align-items: center;
+  flex-direction: row;
+  user-select: none;
+  -webkit-app-region: drag;
+  box-shadow: inset 0 -1px color-mix(in srgb, var(--border) 75%, transparent);
+  border: 0;
+}
+:root .topbar :is(a, button, input, [role="button"], .top-actions),
+#alas-window-menu { -webkit-app-region: no-drag }
+body:not(:has(.topbar))::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  height: var(--topbar-height);
+  -webkit-app-region: drag;
+}
+:root .topbar .modern-topbar-brand { margin: 0; padding: 0; animation: none }
+:root .topbar .brand-title {
+  font-size: 16px;
+  line-height: 1;
+  letter-spacing: -.45px;
+  font-weight: 700;
+  gap: 8px;
+}
+:root .topbar .brand-title img { width: 24px; height: 24px }
+:root .topbar .modern-topbar-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+@media (min-width: 951px) {
+  :root .topbar .modern-topbar-title {
+    max-width: min(36vw, 100vw - 2 * (var(--caption-width) + 210px));
+  }
+}
+:root .topbar .top-actions { gap: 3px; flex-wrap: nowrap }
+:root .topbar .icon-button, #alas-window-menu {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  align-items: center;
+  justify-content: center;
+  color: color-mix(in srgb, var(--text) 82%, transparent);
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+}
+:root .topbar .icon-button:hover, #alas-window-menu:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+#alas-window-menu {
+  display: grid;
+  position: fixed;
+  z-index: 85;
+  top: calc((var(--topbar-height) - 32px) / 2);
+  right: calc(var(--caption-width) + 16px);
+  padding: 0;
+}
+#alas-window-menu::before {
+  content: "";
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: -6px 0, 6px 0;
+}
+#alas-window-menu::after {
+  content: "";
+  position: absolute;
+  right: -9px;
+  width: 1px;
+  height: 17px;
+  background: var(--border);
+}
+#alas-window-menu[data-ready]::before {
+  box-shadow: -6px 0, 6px 0, 10px -9px 0 2px #3984ef;
+}
+@media (max-width: 950px) {
+  :root .topbar .modern-topbar-title { text-align: left; padding-left: 4px }
+  :root .desktop-empty .topbar .button { padding-inline: 6px; font-size: 12px }
+  :root .desktop-empty .remote-home span { display: none }
+}
+@media (max-width: 760px) {
+  :root .desktop-empty .topbar .brand-title { font-size: 0; gap: 0 }
+  :root .desktop-empty .topbar .button { font-size: 0; gap: 0 }
+}

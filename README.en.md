@@ -39,6 +39,8 @@ ALAS Headless uses ANGLE NULL to skip scene rendering while the Azur Lane client
 
 ## Quick start
 
+**Windows x64 desktop** builds appear on [GitHub Releases](https://github.com/helenananaa/AzurLaneAutoScript-Headless/releases) as `ALAS-Headless-<version>-x64.exe`. The app bundles the production WebUI and local controller and reuses your profiles and devices. It downloads stable updates automatically. Stop your tasks and choose Install and restart in the application menu. [Build and release guide (Chinese)](docs/desktop-release.zh-CN.md)
+
 > [!IMPORTANT]
 > **One-click setup simplifies installation, but it cannot guarantee that the game will run on your device.** In our MuMu 6.8.21.0 tests, the Android 12 instances could not provide continuous game state. After copying them to Android 15 on the same PC, we could reach port and collect rewards. [Test report](docs/mumu-system-angle-20261223.zh-CN.md)
 >
@@ -81,7 +83,7 @@ The Windows launcher needs Git, PowerShell 7 and either uv or Python 3.11. Build
 2. **Prepare Android.** Under **实例管理** (Instances), connect an emulator or create one of the available instance types. Select the game client, install or reuse its files and click **启用无渲染** (Enable headless mode). The emulator may restart.
 3. **Choose a server.** Under **ALAS 设置** (ALAS settings), select the emulator, client and server, then click **保存连接** (Save connection). To sign in, use **临时登录** (Temporary login) in Instances. Complete authorization in the official client and end temporary login to restore headless mode.
 4. **Verify the connection.** Launch the game from Instances. Use **ALAS 继续登录** (Continue login) if needed. Check the account and server, then click **测试连接** (Test connection) in ALAS settings. **游戏状态** (Game status) shows a single reading labeled **上次检测** (Last check).
-5. **Start the scheduler.** In **任务管理** (Task manager), review enabled tasks, stages and stop conditions. Click **启动调度** (Start scheduler). Look for **持续更新** (Updating) in Game status during a task. To end a run, use **请求停止** (Request stop) and wait for the task to hand back control.
+5. **Start the scheduler.** In **任务管理** (Task manager), review enabled tasks, stages and stop conditions. Click **启动** (Start). Look for **持续更新** (Updating) in Game status during a task. To end a run, use **请求停止** (Request stop) and wait for the task to hand back control.
 
 > [!WARNING]
 > Review purchase and resource settings before you start. ALAS can spend in-game resources automatically. For tasks that support unlimited runs, `RunCount=0` removes the run-count limit.
@@ -129,7 +131,7 @@ The tested Android 12 build of MuMu 6.8.21.0 could not supply continuous game st
 
 **Can I manage several accounts?**
 
-Standalone mode stores multiple profiles and schedules one account at a time. Stop the scheduler before switching. For automatic rotation, register each account's bundle with [AutoScriptCore](docs/autoscript-host-v2.zh-CN.md).
+The standalone WebUI can run profiles concurrently on separate devices. Switching tabs leaves existing schedules running. Start and stop each profile independently. Only one scheduler can use a device at a time. For automatic rotation, register each account's bundle with [AutoScriptCore](docs/autoscript-host-v2.zh-CN.md).
 
 **Is there any risk to my account?**
 

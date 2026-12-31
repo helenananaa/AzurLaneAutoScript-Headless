@@ -10,7 +10,7 @@ from ...semantic_oracle import (
     SemanticGateClosed,
     SemanticTargetMissing,
 )
-from ...oracle.errors import SemanticTargetNotActionable
+from ...oracle.errors import SemanticInputBlocked, SemanticInputTargetMissing, SemanticTargetNotActionable
 from .contracts import AlasSemanticActionDeferred, AlasSemanticUnmapped
 from .dispatch_result import UNHANDLED
 from .resources import (
@@ -35,8 +35,27 @@ class DispatchActionsPorts:
         self._package_gate()
         target = ('overlay/network-reconnect/confirm' if confirm
                   else 'overlay/network-reconnect/cancel')
-        receipt = self.oracle.click(target)
+        try:
+            receipt = self.oracle.click(target)
+        except SemanticInputTargetMissing as exc:
+            prior = self._network_reconnect_receipt
+            if (not confirm or exc.semantic_id != target or prior is None
+                    or self.oracle.input_dispatch_count != self._network_reconnect_input_count
+                    or time.monotonic() > self._network_reconnect_transition_until):
+                raise
+            reader = self._fresh_input_oracle()
+            state = reader.read_state()
+            if (state.generation <= prior.generation or state.generation < exc.generation
+                    or any('/Msgbox(Clone)/' in b.path and b.active_in_hierarchy for b in state.buttons)
+                    or reader.retained_commission_exp(state, allow_loading=True) is None):
+                raise
+            # The reconnect has already exposed the interrupted result. A
+            # loading layer may still cover it. Do not touch the result here.
+            self._network_reconnect_receipt = None
+            return prior
         self._network_reconnect_transition_until = time.monotonic() + 20.0
+        self._network_reconnect_input_count = self.oracle.input_dispatch_count if confirm else None
+        self._network_reconnect_receipt = receipt if confirm else None
         if self._campaign_context is not None:
             self._campaign_context.passive_transition_until = time.monotonic() + 20.0
         return receipt
@@ -62,17 +81,38 @@ class DispatchActionsPorts:
         receipt = self._main_storage_entry_receipt
         if receipt is None:
             return None
+        oracle = self._live_oracle
+        submitted = self._main_storage_entry_inputs
+        if submitted is not None and oracle.input_dispatch_count != submitted:
+            # A later operation, e.g. leaving the depot, owns a new visit.
+            self._main_storage_entry_receipt = self._main_storage_entry_inputs = None
+            return None
         deadline = time.monotonic() + (12.0 if wait else 0.0)
+        state = None
         while True:
             # ALAS can retain the departing main screenshot after entry. Its
             # completed receipt belongs to a fresh destination observation.
-            oracle = self._live_oracle
             reader = getattr(oracle, '_storage_page_snapshot', None)
             if reader is not None:
                 state, tabs = reader()
+                if submitted is not None and oracle.input_dispatch_count != submitted:
+                    raise SemanticGateClosed('depot navigation was interrupted by another input')
                 if tabs is not None and state.generation > receipt.generation:
                     return receipt
             if time.monotonic() >= deadline:
+                if wait and submitted is not None:
+                    # The default and white Main pages can offer the same
+                    # action during exit. Never repeat it on a timeout.
+                    if (state is not None and state.generation > receipt.generation
+                            and not oracle._blocking_rules(state, 'main/storage')
+                            and oracle.main_page_visible() and oracle.enabled('main/storage')
+                            and oracle.input_dispatch_count == submitted):
+                        from ...oracle.errors import SemanticNavigationPending
+                        proof = dict(generation=receipt.generation, source='home', destination='storage',
+                                     observed_generation=state.generation)
+                        raise SemanticNavigationPending('main/storage', proof, state.generation,
+                                                        '仓库入口已点击，母港仍未切换，未重复点击')
+                    raise SemanticGateClosed('depot navigation did not reach a verified page')
                 return None
             time.sleep(0.2)
 
@@ -81,6 +121,55 @@ class DispatchActionsPorts:
         try:
             return self._fresh_input_oracle().click(semantic_id)
         except SemanticGateClosed as exc:
+            prior = self._bulletin_close_handoff
+            if (prior is not None and isinstance(exc, SemanticTargetNotActionable)
+                    and exc.semantic_id == semantic_id
+                    and self.oracle.input_dispatch_count == before_input == prior[1]
+                    and time.monotonic() <= prior[2]):
+                # A bulletin can reveal the return manual between page
+                # classification and input. Keep the accepted close as the
+                # only action. The next native scan owns the manual's Back.
+                reader = self._fresh_input_oracle()
+                state = reader.read_state()
+                if (state.generation > prior[0].generation and state.generation >= exc.generation
+                        and reader.enabled('login/return-info/back')
+                        and not reader._blocking_rules(state, 'ui/absence-probe')):
+                    self._bulletin_close_handoff = None
+                    return prior[0]
+            bulletin_loading = (
+                ((semantic_id == 'main/battle' and self._main_battle_transition_receipt is None)
+                 or (semantic_id == 'main/more' and self._main_more_entry_receipt is None))
+                and isinstance(exc, SemanticInputBlocked)
+                and set(exc.blockers) == {'loading', 'bulletin'})
+            if semantic_id == 'main/guild' or bulletin_loading:
+                # Main can be published just before Loading on a return
+                # from Meowfficer or while the login bulletin is mounting.
+                if (not isinstance(exc, SemanticInputBlocked)
+                        or exc.semantic_id != semantic_id
+                        or (not bulletin_loading and exc.blockers != ('loading',))
+                        or (semantic_id == 'main/guild' and self._main_guild_entry_receipt is not None
+                            and time.monotonic() <= self._main_guild_entry_until)):
+                    raise
+                deadline = time.monotonic() + 12.0
+                while time.monotonic() < deadline:
+                    if self.oracle.input_dispatch_count != before_input:
+                        raise
+                    time.sleep(0.2)
+                    reader = self._fresh_input_oracle()
+                    state = reader.read_state()
+                    blockers = tuple(r.blocker_id for r in reader._blocking_rules(state, semantic_id))
+                    if (self.oracle.input_dispatch_count != before_input or not reader.main_page_visible()
+                            or not set(blockers).issubset(exc.blockers)):
+                        raise
+                    if (bulletin_loading and blockers == ('bulletin',)
+                            and state.generation > exc.generation
+                            and reader.enabled('overlay/bulletin/close')):
+                        # ALAS ui_goto already handles a bulletin alone. Yield
+                        # the newer blocker without ever pressing its underlay.
+                        raise SemanticInputBlocked(semantic_id, state.generation, blockers) from exc
+                    if not blockers and state.generation > exc.generation:
+                        return reader.click(semantic_id)
+                raise
             if semantic_id == 'main/storage' and self._main_storage_entry_receipt is not None:
                 completed = self._main_storage_entry_completed(wait=True)
                 if completed is not None:
@@ -92,6 +181,10 @@ class DispatchActionsPorts:
             if semantic_id == 'main/live' and self._main_live_entry_receipt is not None:
                 # Existing live-menu submission owns its destination checks.
                 # Do not wait for or resubmit the departing source control.
+                raise
+            if (semantic_id == 'main/shop' and self._main_shop_transition_receipt is not None
+                    and time.monotonic() <= self._main_shop_transition_until):
+                # An accepted Shop entry already owns this transition.
                 raise
             if (semantic_id == 'main/more' and self._main_more_entry_receipt is not None
                     and time.monotonic() <= self._main_more_entry_until):
@@ -117,7 +210,58 @@ class DispatchActionsPorts:
                 time.sleep(0.2)
             raise
 
+    def _submit_storage_box_effect(self, operation, capability, quantity):
+        """An opened box and a disassembly are separate effects, even on lost replies."""
+        if self._storage_box_uncertain:
+            raise SemanticGateClosed('storage box submission outcome is uncertain')
+        before = self.oracle.input_dispatch_count
+        try:
+            if not self._action_ledger.in_native_task:
+                return operation()
+            if capability == 'storage.box_use':
+                return self._dispatch_mutation('storage.box_use', operation, units=quantity)
+            if capability == 'storage.disassemble':
+                return self._dispatch_mutation('storage.disassemble', operation, units=quantity)
+            raise SemanticGateClosed('unknown storage box operation')
+        except Exception:
+            if self.oracle.input_dispatch_count != before:
+                self._storage_box_uncertain = True
+            raise
+
+    def _close_storage_box_reward(self):
+        """ALAS dismisses the pack award before selection and the coin award after disassembly."""
+        from ...oracle.en_inventory import EN, native_schedule
+
+        target = 'reward/award-info/close'
+        reader = self._fresh_input_oracle()
+        if reader.fingerprint.package != EN:
+            return reader.click(target)
+        destroy = self._storage_box_destroy_receipt
+        source = destroy or self._storage_box_use_receipt
+        expected = 'storage/box/equipment/confirm' if destroy else 'storage/box/amount/confirm'
+        count = self._storage_box_dispatches
+        if (not native_schedule() or not self._action_ledger.in_native_task
+                or not self._storage_box_amount_key or self._storage_box_uncertain
+                or self._storage_box_reward_receipt is not None
+                or (destroy is None and self._storage_box_equipment_receipt is not None)
+                or source.semantic_id != expected or reader.input_dispatch_count != count
+                or reader.read_state().generation <= source.generation or not reader.enabled(target)):
+            raise SemanticGateClosed('EN Tech Pack reward does not follow the owned operation')
+        # Do not absorb unrelated inputs by copying the live counter. A lost
+        # reply also consumes the dispatch and cannot rearm the same close.
+        receipt = reader.click(target)
+        if (receipt.semantic_id != target or receipt.generation <= source.generation
+                or reader.input_dispatch_count != count + 1):
+            raise SemanticGateClosed('EN Tech Pack reward close was not verified')
+        self._storage_box_reward_receipt = receipt
+        self._storage_box_dispatches = count + 1
+        return receipt
+
     def _click_priority(self, name):
+        if name == 'POPUP_CONFIRM_WHITE' and not self._login_flow.active:
+            notice = self._ack_fleet_notice()
+            if notice is not UNHANDLED:
+                return notice
         if name in ('GOTO_MAIN', 'GOTO_MAIN_WHITE', 'RPG_HOME'):
             oracle = self._frame_or_live_observation_oracle()
             if getattr(oracle, 'gems_farming_formation_visible', lambda: False)():
@@ -172,10 +316,13 @@ class DispatchActionsPorts:
                 # Input invalidates its immutable frame. The independent
                 # live postcondition must never read that expired lease.
                 self.oracle.verify_storage_equipment_full_closed(receipt)
+                self._reset_storage_box()
                 return receipt
             if name == 'MATERIAL_ENTER' and self._frame_or_live_observation_oracle().enabled('reward/award-info/close'):
-                return self._fresh_input_oracle().click('reward/award-info/close')
+                return self._close_storage_box_reward()
             if name == 'EQUIP_CONFIRM':
+                if self._storage_box_equipment_receipt is not None or self._storage_box_destroy_receipt is not None:
+                    raise SemanticGateClosed('storage box equipment selection already submitted')
                 oracle = self._fresh_input_oracle()
                 self._storage_box_equipment_observation(oracle)
                 receipt = oracle._click_retirement_button('storage/box/equipment/confirm-selection',
@@ -183,31 +330,99 @@ class DispatchActionsPorts:
                     identity_text_suffix='ResolveEquipmentUI(Clone)/main/ok_btn/Image',
                     identity_text='确 定')
                 self._storage_box_equipment_receipt = receipt
+                self._storage_box_dispatches = oracle.input_dispatch_count
                 return receipt
             if name == 'EQUIP_CONFIRM_2':
+                if self._storage_box_destroy_receipt is not None:
+                    raise SemanticGateClosed('storage box disassembly already submitted')
                 selection = getattr(self, '_storage_box_equipment_receipt', None)
                 if selection is None:
                     raise SemanticGateClosed('storage equipment confirmation has no owned selection')
-                receipt = self._fresh_input_oracle().click_storage_box_equipment_confirmation(
-                    selection_generation=selection.generation)
+                if self.oracle.fingerprint.package == 'com.YoStarEN.AzurLane':
+                    from ...oracle.en_inventory import native_schedule
+                    if (not native_schedule() or not self._action_ledger.in_native_task
+                            or not self._storage_box_amount_key
+                            or selection.semantic_id != 'storage/box/equipment/confirm-selection'
+                            or self.oracle.input_dispatch_count != self._storage_box_dispatches):
+                        raise SemanticGateClosed('EN Tech Pack selection was superseded')
+                oracle = self._fresh_input_oracle()
+                def destroy():
+                    return oracle.click_storage_box_equipment_confirmation(
+                        selection_generation=selection.generation)
+                receipt = self._submit_storage_box_effect(
+                    destroy, 'storage.disassemble', self._storage_box_use_quantity)
                 self._storage_box_destroy_receipt = receipt
+                self._storage_box_dispatches = oracle.input_dispatch_count
+                self._storage_box_reward_receipt = None
                 return receipt
         if getattr(self, '_storage_box_candidate', None) is not None and name in (
                 'BOX_USE', 'BOX_AMOUNT_CONFIRM', 'AMOUNT_MINUS', 'AMOUNT_PLUS'):
+            self._package_gate()
+            if self._storage_box_uncertain:
+                raise SemanticGateClosed('storage box submission outcome is uncertain')
+            if self._storage_box_use_receipt is not None:
+                raise SemanticGateClosed('storage box use already submitted')
             oracle = self._fresh_input_oracle()
             if name == 'BOX_USE':
+                if self._storage_box_detail_receipt is not None:
+                    raise SemanticGateClosed('storage box amount entry already submitted')
                 detail = oracle.storage_box_detail()
                 self._validate_storage_box_identity(detail)
-                return oracle.click_storage_box_detail('use', expected_name=detail.name,
-                                                       expected_rarity=detail.rarity)
+                if detail.proof:
+                    offer = self._storage_box_detail_offer
+                    for attempt in range(6):
+                        if (not offer or detail.proof != offer[1] or detail.generation < offer[0]):
+                            raise SemanticGateClosed('EN Tech Pack details changed after ALAS inspected them')
+                        if detail.generation > offer[0]:
+                            break
+                        time.sleep(.12)
+                        oracle = self._fresh_input_oracle()
+                        detail = oracle.storage_box_detail()
+                        self._validate_storage_box_identity(detail)
+                    else:
+                        raise SemanticGateClosed('EN Tech Pack info has not advanced')
+                receipt = oracle.click_storage_box_detail('use', expected_name=detail.name,
+                    expected_rarity=detail.rarity, inspected=detail.proof)
+                self._storage_box_detail_receipt = receipt
+                self._storage_box_dispatches = oracle.input_dispatch_count
+                return receipt
             amount = oracle.storage_box_amount()
             self._validate_storage_box_identity(amount)
             action = {'BOX_AMOUNT_CONFIRM': 'confirm', 'AMOUNT_MINUS': 'minus', 'AMOUNT_PLUS': 'plus'}[name]
-            receipt = oracle.click_storage_box_amount(action, expected_name=amount.name,
-                expected_rarity=amount.rarity, expected_quantity=amount.quantity)
+            previous = self._storage_box_adjustment
+            if previous is not None:
+                change = 1 if previous.semantic_id == 'storage/box/amount/plus' else -1
+                if (amount.generation <= previous.generation or amount.name != previous.item_name
+                        or amount.quantity != previous.quantity + change):
+                    raise SemanticGateClosed('storage box adjustment has not reached the expected quantity')
+            if action == 'confirm' and self._storage_box_inspection is not None:
+                # ALAS reads the quantity again after its last adjustment.
+                # A later frame cannot silently replace that selection.
+                if self._storage_box_amount_observed != (amount.name, amount.quantity):
+                    raise SemanticGateClosed('storage box quantity changed after native selection')
+            requested = self._storage_box_candidate.requested
+            if (action == 'confirm' and requested is not None
+                    and (type(requested) is not int or not 0 < amount.quantity <= requested)):
+                raise SemanticGateClosed('storage box quantity exceeds the remaining native request')
+            if amount.proof:
+                if (self._storage_box_amount_key != amount.proof[:-1]
+                        or action == 'plus' and amount.quantity >= requested
+                        or action == 'minus' and amount.quantity <= requested):
+                    raise SemanticGateClosed('EN Tech Pack adjustment does not match native selection')
+            def submit():
+                return oracle.click_storage_box_amount(action, expected_name=amount.name,
+                    expected_rarity=amount.rarity, expected_quantity=amount.quantity, inspected=amount.proof)
+            if action == 'confirm':
+                receipt = self._submit_storage_box_effect(submit, 'storage.box_use', amount.quantity)
+            else:
+                receipt = submit()
             if action == 'confirm':
                 self._storage_box_use_receipt = receipt
                 self._storage_box_use_quantity = amount.quantity
+            else:
+                self._storage_box_adjustment = receipt
+                self._storage_box_amount_observed = None
+            self._storage_box_dispatches = oracle.input_dispatch_count
             return receipt
         if name == 'GOTO_MAIN' and getattr(self._frame_or_live_observation_oracle(), 'storage_page_visible', lambda: False)():
             self._package_gate()
@@ -389,6 +604,12 @@ class DispatchActionsPorts:
             receipt_field = '_inherited_withdraw_' + ('confirm' if confirm else 'open') + '_receipt'
             if getattr(self, receipt_field, None) is not None:
                 raise SemanticGateClosed('inherited withdrawal input already submitted')
+            if (confirm and getattr(getattr(oracle, 'fingerprint', None), 'package', None)
+                    == 'com.YoStarEN.AzurLane'):
+                opened = self._inherited_withdraw_open_receipt
+                if (opened is None or opened.semantic_id != 'campaign/map/withdraw/open'
+                        or oracle.read_state().generation <= opened.generation):
+                    raise SemanticGateClosed('EN withdrawal requires this task to open the prompt')
             if oracle.inherited_campaign_withdraw_control(confirm=confirm) is None:
                 raise SemanticGateClosed('inherited withdrawal target is not actionable')
             receipt = oracle.click_campaign_withdraw(confirm=confirm)
@@ -443,43 +664,23 @@ class DispatchActionsPorts:
             raise SemanticGateClosed('game-room home return was not proven; inspect before retry')
         if name == 'DOSSIER_REWARD_RECEIVE':
             self._package_gate()
+            entered = getattr(self, '_meta_sync_expected', None)
+            if entered is not None:
+                progress, sent, deadline = entered
+                reader = self._fresh_input_oracle()
+                if (not self._meta_beacon_active or self._live_oracle.input_dispatch_count != sent
+                        or time.monotonic() > deadline or reader.meta_dossier_progress() != progress):
+                    raise SemanticGateClosed('META dossier reward request changed since entering the list')
+                return reader.click_meta_dossier_sync_rewards(observe_after=self._fresh_input_oracle)
             return self.oracle.click_meta_dossier_sync_rewards()
         if (name in ('CLICK_SAFE_AREA', 'GET_ITEMS_1', 'GET_ITEMS_2')
-                and (self._meta_beacon_active or self._meta_assist_active)
                 and self._meta_reward_close_receipt is not None
-                and not self.oracle.observation_target_present('reward/award-info/close')
-                and not self.oracle.observation_target_present('reward/award-info1/close')
-                and (self.oracle.meta_page_visible()
-                     or getattr(self.oracle, 'meta_character_sync_page_visible', lambda: False)()
-                     or (getattr(getattr(self.oracle, 'fingerprint', None), 'package', None)
-                         == 'com.YoStarEN.AzurLane' and self.oracle.meta_character_page_visible()))
-                and self.oracle.read_state().generation > self._meta_reward_close_receipt.generation):
-            self._package_gate()
-            if getattr(self.oracle, 'meta_character_sync_page_visible', lambda: False)():
-                self.oracle.meta_character_sync_rewards()
-            elif not self.oracle.meta_page_visible():
-                # EN can land directly on the next pending PT threshold.
-                # Acknowledge the prior close without issuing another tap.
-                self.oracle.meta_character_pending_sync()
-            receipt = self._meta_reward_close_receipt
-            self._meta_reward_close_receipt = None
-            return receipt
-        if self._meta_beacon_active and name == 'DOSSIER_REWARD_ENTER':
-            self._package_gate()
-            prior = getattr(self, '_meta_dossier_sync_open_receipt', None)
-            if (prior is not None
-                    and self.oracle.observation_target_present('meta/dossier/sync/back')):
-                # The native loop can still hold its pre-click dossier frame.
-                # A complete fresh arrival acknowledges that accepted entry;
-                # it never dispatches the now-absent old control again.
-                self.oracle.meta_dossier_sync_points()
-                if self.oracle.read_state().generation <= prior.generation:
-                    raise SemanticGateClosed('META dossier sync arrival is not fresh')
-                self._meta_dossier_sync_open_receipt = None
+                and (self._meta_beacon_active or self._meta_assist_active)):
+            prior = self._ack_meta_reward_return(self._fresh_input_oracle())
+            if prior is not None:
                 return prior
-            receipt = self.oracle.click_meta_dossier_sync_open()
-            self._meta_dossier_sync_open_receipt = receipt
-            return receipt
+        if self._meta_beacon_active and name == 'DOSSIER_REWARD_ENTER':
+            return self._open_dossier_sync()
         if (self._meta_beacon_active or self._meta_assist_active) and name == 'META_AUTO_CONFIRM':
             self._package_gate()
             return self.oracle.click_meta_dossier_auto_result_confirm()
@@ -514,13 +715,20 @@ class DispatchActionsPorts:
             if target is None:
                 if (not self.oracle.exists('reward/award-info/close')
                         and not self.oracle.exists('reward/award-info1/close')):
+                    # AwardInfo can disappear between the positive native
+                    # probe and this final target check. Reacquire the whole
+                    # sync page, never click the reward underneath it.
+                    if self._meta_reward_close_receipt is not None:
+                        prior = self._ack_meta_reward_return(self._fresh_input_oracle(), sync_only=True)
+                        if prior is not None:
+                            return prior
                     if getattr(self.oracle, 'meta_character_sync_page_visible', lambda: False)():
                         self.oracle.meta_character_sync_rewards()
                     raise SemanticTargetMissing('META reward popup has disappeared')
                 raise SemanticGateClosed('META synchronization reward close is not actionable')
             receipt = self.oracle.click(target)
             if self._meta_assist_active or self._meta_beacon_active:
-                self._meta_reward_close_receipt = receipt
+                self._remember_meta_reward_close(receipt)
             return receipt
         if (self._build_context is not None
                 and name in ('GET_ITEMS_1', 'GET_ITEMS_2')):
@@ -620,7 +828,12 @@ class DispatchActionsPorts:
         if self._login_flow.active and name == 'GET_SHIP':
             if not self.oracle.new_ship_reward_visible():
                 raise SemanticGateClosed('reviewed login new-ship popup is absent')
-            receipt = self.oracle.click('reward/new-ship/continue')
+            from ..en_restart import PACKAGE
+            if getattr(getattr(self.oracle, 'fingerprint', None), 'package', None) == PACKAGE:
+                from ..en_signin import acknowledge
+                receipt = acknowledge(self.oracle)
+            else:
+                receipt = self.oracle.click('reward/new-ship/continue')
             self._login_flow.extend_passive_transition(60.0)
             return receipt
         if (
@@ -703,14 +916,14 @@ class DispatchActionsPorts:
                     and self.oracle.enabled('research/page/back')):
                 return self._record_mission_transition(
                     self.oracle.click('research/page/back'))
+            if self.oracle.observation_target_present("exercise/opponent/back"):
+                # The lobby back button stays mounted underneath RivalInfo.
+                return self._require_frame_observation_oracle().click_exercise_opponent_back()
             if (self.oracle.observation_target_present("exercise/page/back")
                     and self.oracle.exercise_page_visible()):
                 receipt = self.oracle.click("exercise/page/back")
                 self._exercise_page_back_transition_until = time.monotonic() + 20.0
                 return receipt
-            if (self.oracle.observation_target_present("exercise/opponent/back")
-                    and self.oracle.exercise_opponent_detail_visible()):
-                return self.oracle.click_exercise_opponent_back()
             if (self.oracle.observation_target_present("daily/precombat/back")
                     and self.oracle.daily_precombat_visible()):
                 return self.oracle.click_daily_precombat_back()
@@ -787,12 +1000,14 @@ class DispatchActionsPorts:
             )
         return UNHANDLED
 
-    def _main_battle_destination_visible(self):
+    def _main_battle_destination_visible(self, reader=None):
         receipt = self._main_battle_transition_receipt
-        if receipt is None or self.oracle.read_state().generation <= receipt.generation:
+        if reader is None:
+            reader = self.oracle
+        if receipt is None or reader.read_state().generation <= receipt.generation:
             return False
-        for probe in (self.oracle.campaign_menu_is_entry,
-                      self.oracle.campaign_page_is_normal, self.oracle.campaign_is_in_map):
+        for probe in (reader.campaign_menu_is_entry,
+                      reader.campaign_page_is_normal, reader.campaign_is_in_map):
             try:
                 if probe():
                     return True
@@ -800,14 +1015,74 @@ class DispatchActionsPorts:
                 continue
         return False
 
-    def _main_shop_destination_visible(self):
+    def _main_shop_destination_visible(self, reader=None):
         receipt = self._main_shop_transition_receipt
+        if reader is None:
+            reader = self.oracle
         return bool(
             receipt is not None
-            and self.oracle.read_state().generation > receipt.generation
-            and self.oracle.observation_target_present("shop/home")
-            and self.oracle.recommendation_shop_visible()
+            and reader.read_state().generation > receipt.generation
+            and reader.observation_target_present("shop/home")
+            and reader.recommendation_shop_visible()
         )
+
+    def _pending_main_navigation(self, semantic_id, *, reader=None):
+        """Keep one accepted Main edge while ALAS observes the departing page."""
+        pending = self._main_navigation_pending
+        if pending is None:
+            return None
+        prior, count, deadline = pending
+        if self._live_oracle.input_dispatch_count != count:
+            self._main_navigation_pending = None
+            return None
+        if prior.semantic_id != semantic_id:
+            return None
+        if time.monotonic() > deadline:
+            raise SemanticGateClosed('main navigation has no confirmed destination, not repeating input')
+        if reader is None:
+            reader = self._fresh_input_oracle()
+        state = reader.read_state()
+        if state.generation <= prior.generation:
+            raise SemanticGateClosed('main navigation requires a newer observation')
+        # The destination can mount between the first probe and this fresh
+        # frame. Reuse only the accepted entry, never the fading Main button.
+        if ((semantic_id == 'main/battle' and self._main_battle_destination_visible(reader))
+                or (semantic_id == 'main/shop' and self._main_shop_destination_visible(reader))
+                or (semantic_id == 'main/tech' and reader.observation_target_present('research-menu/page/back')
+                    and reader.enabled('research-menu/page/back'))):
+            return prior
+        # The campaign menu itself obscures generic probes. Its own Back
+        # control still requires the ordinary target-specific overlay checks.
+        probe = semantic_id if semantic_id == 'campaign-menu/page/back' else 'ui/absence-probe'
+        blockers = tuple(rule.blocker_id for rule in reader._blocking_rules(state, probe))
+        if blockers == ('loading',):
+            return prior
+        if semantic_id == 'main/tech' and set(blockers) == {'loading', 'research-menu'}:
+            # During the second Main theme probe the Tech menu can be fully
+            # mounted under Loading. Acknowledge only the already sent Main
+            # input. None of the covered menu controls may be used here.
+            keys = ('page/back', 'research', 'shipyard', 'meta')
+            groups = [reader._matches(state, 'research-menu/' + key) for key in keys]
+            if all(len(group) == 1 and group[0].active_in_hierarchy and group[0].active_and_enabled
+                   and group[0].interactable and group[0].raycast_top is False
+                   and group[0].path.startswith('OverlayCamera/Overlay/UIMain/SelectTechnologyUI(Clone)/')
+                   and group[0].point and group[0].bounds and group[0].bounds.contains(group[0].point)
+                   for group in groups):
+                return prior
+        if blockers:
+            raise SemanticInputBlocked(semantic_id, state.generation, blockers, observed_state=state)
+        targets = reader._matches(state, semantic_id)
+        if semantic_id == 'campaign-menu/page/back':
+            if reader.main_page_visible() and reader.enabled('main/battle'):
+                return prior
+            source_visible = (reader.campaign_menu_is_entry()
+                              and not reader.observation_target_present('os/page/back'))
+        else:
+            source_visible = reader.main_page_visible()
+        if (source_visible and len(targets) == 1 and targets[0].active_in_hierarchy
+                and targets[0].path == prior.path):
+            return prior
+        raise SemanticGateClosed('main navigation source changed without a proven destination')
 
     def _research_menu_return_completed(self):
         previous = self._research_back_receipt
@@ -852,9 +1127,7 @@ class DispatchActionsPorts:
                 # action is revalidated.  Consume only that exact reviewed
                 # recovery target; ALAS' next ui_goto iteration retries the
                 # unchanged page edge after the overlay is gone.
-                receipt = self.oracle.click(reconnect_target)
-                self._network_reconnect_transition_until = time.monotonic() + 20.0
-                return receipt
+                return self.click_network_reconnect(True)
             if self._mail_context is not None and self.oracle.enabled("mail/manage/back"):
                 return self._record_mission_transition(
                     self.oracle.click("mail/manage/back")
@@ -873,7 +1146,9 @@ class DispatchActionsPorts:
                     # manufacture another action receipt during this handoff.
                     return handoff[0]
             target = self._goto_main_target()
-            if target in ('archive/activity-list/home', 'settings/back', 'player/profile/back',
+            if target == 'os/shop/back':
+                return self._return_from_operation_siren_merchant()
+            if target in ('archive/activity-list/home', 'event/black-sun/home', 'settings/back', 'player/profile/back',
                           'login/return-info/back'):
                 # This is ALAS' unknown-page Home edge. Its next screenshot
                 # discovers Main and handles any newly mounted popup; an
@@ -1050,6 +1325,8 @@ class DispatchActionsPorts:
                     return previous
                 receipt = self._fresh_input_oracle().click_meta_home()
                 self._meta_home_receipt = receipt
+                self._meta_home_input_count = self.oracle.input_dispatch_count
+                self._meta_home_until = time.monotonic() + 12.0
                 return self._record_mission_transition(receipt)
             if target == "raid/page/home":
                 return self._record_mission_transition(
@@ -1100,7 +1377,11 @@ class DispatchActionsPorts:
             # Keep chapter identity and the admitted Back target in the same
             # prepared input frame. Native page navigation checks arrival on
             # its next screenshot after this input invalidates the lease.
+            exit_count = None
             if target == 'campaign-menu/page/back':
+                pending = self._pending_main_navigation(target, reader=source_oracle)
+                if pending is not None:
+                    return pending
                 handoff = self._operation_siren_exit_handoff
                 if (handoff is not None and handoff[0].semantic_id == 'os/exit/confirm'
                         and handoff[1] == self.oracle.input_dispatch_count
@@ -1109,8 +1390,9 @@ class DispatchActionsPorts:
                     state = source_oracle.read_state()
                     back = source_oracle._unique(state, target)
                     if (state.generation > handoff[0].generation
-                            and not source_oracle.observation_target_present('os/page/back')
-                            and back.active_in_hierarchy and back.active_and_enabled
+                            and not source_oracle.observation_target_present('os/page/back')):
+                        exit_count = handoff[1]
+                    if (exit_count is not None and back.active_in_hierarchy and back.active_and_enabled
                             and back.interactable and back.raycast_top is not True
                             and back.point is not None and back.bounds is not None
                             and back.bounds.contains(back.point)
@@ -1120,6 +1402,12 @@ class DispatchActionsPorts:
                         # native ui_goto owns the next screenshot and retry.
                         return None
             receipt = self._record_mission_transition(source_oracle.click(target))
+            if (exit_count is not None and receipt.semantic_id == target
+                    and self._live_oracle.input_dispatch_count == exit_count + 1):
+                # Both page_os and page_campaign_menu link to GOTO_MAIN.
+                # Only coalesce the menu input immediately after a proven
+                # OS exit. Chapter -> menu -> Main needs two distinct edges.
+                self._main_navigation_pending = (receipt, exit_count + 1, time.monotonic() + 12.0)
             if target == 'academy/page/back':
                 # Return one reviewed page edge; the original ALAS page graph
                 # owns any further navigation after the Academy unmounts.
@@ -1146,7 +1434,8 @@ class DispatchActionsPorts:
         if name in ("POPUP_CONFIRM", "POPUP_CANCEL"):
             if (name == 'POPUP_CONFIRM' and self._mission_context is not None
                     and self.oracle.mission_overflow_prompt_visible()):
-                return self.oracle.click_mission_overflow_confirm()
+                return self._fresh_input_oracle().click_mission_overflow_confirm(
+                    observe=self._live_oracle.read_state, retry_read=self._live_oracle._retry_transition_read)
             if (
                 self._commission_context is not None
                 and self._commission_context.start_receipt is not None
@@ -1160,6 +1449,21 @@ class DispatchActionsPorts:
                     if name == "POPUP_CONFIRM"
                     else "commission/start/cancel"
                 )
+                if getattr(getattr(self.oracle, 'fingerprint', None), 'package', None) == 'com.YoStarEN.AzurLane':
+                    binding = context.start_oil_binding
+                    if (not binding or context.start_confirm_receipt is not None or context.start_proof is not None
+                            or context.flow_kind != 'commission'
+                            or not binding[0].matches(context.selected_signature, cost)
+                            or self._live_oracle.input_dispatch_count != binding[1]):
+                        raise SemanticGateClosed('no current EN commission start owns this prompt')
+                    reader = self._fresh_input_oracle()
+                    context.start_oil_binding = None
+                    if self._live_oracle.input_dispatch_count != binding[1]:
+                        raise SemanticGateClosed('another input intervened before commission confirmation')
+                    receipt = reader.click_en_commission_oil(target, binding[0], context.start_receipt.generation)
+                    context.start_confirm_receipt = receipt
+                    context.start_clicked_at = time.monotonic()
+                    return receipt
                 receipt = self.oracle.click(target)
                 if name == "POPUP_CONFIRM":
                     context.start_confirm_receipt = receipt
@@ -1203,9 +1507,19 @@ class DispatchActionsPorts:
                     return prior_exit
             if (prompt_kind == "opsi-exit"
                     and prompt_reader.operation_siren_exit_prompt_visible()):
+                opening = {}
+                if (getattr(getattr(prompt_reader, 'fingerprint', None), 'package', None)
+                        == 'com.YoStarEN.AzurLane'
+                        and prompt_reader.en_file_exit_prompt(prompt_reader.read_state(),
+                                                              prompt_reader.read_ui_state())):
+                    prior = self._en_file_globe_opening
+                    if (prior is None or prior[1] != self.oracle.input_dispatch_count
+                            or time.monotonic() > self._operation_siren_entry_transition_until):
+                        raise SemanticGateClosed("file zone exit was not opened by this navigation")
+                    self._en_file_globe_opening = None
+                    opening['globe_opening'] = prior[0]
                 receipt = self._fresh_input_oracle().click_operation_siren_exit(
-                    confirm=name == "POPUP_CONFIRM"
-                )
+                    confirm=name == "POPUP_CONFIRM", **opening)
                 if name == "POPUP_CONFIRM":
                     self._operation_siren_exit_receipt = receipt
                     self._operation_siren_exit_handoff = (receipt, self.oracle.input_dispatch_count)
@@ -1215,9 +1529,17 @@ class DispatchActionsPorts:
                 return receipt
             if (prompt_kind == "opsi-abyssal-entry"
                     and self.oracle.operation_siren_abyssal_entry_prompt_visible()):
-                receipt = self._fresh_input_oracle().click_operation_siren_abyssal_entry(
-                    confirm=name == "POPUP_CONFIRM"
-                )
+                reader = self._fresh_input_oracle()
+                if getattr(getattr(reader, 'fingerprint', None), 'package', None) == 'com.YoStarEN.AzurLane':
+                    pending = self._en_abyssal_pending
+                    if (pending is None or self._live_oracle.input_dispatch_count != pending[1]
+                            or time.monotonic() > pending[2]):
+                        raise SemanticGateClosed('EN abyssal warning has no current entrance')
+                    receipt = reader.click_operation_siren_abyssal_entry(
+                        confirm=name == "POPUP_CONFIRM", entry=pending[0])
+                    self._en_abyssal_pending = None
+                else:
+                    receipt = reader.click_operation_siren_abyssal_entry(confirm=name == "POPUP_CONFIRM")
                 if name == "POPUP_CONFIRM":
                     self._operation_siren_abyssal_entry_receipt = receipt
                     self._operation_siren_abyssal_entry_input_count = getattr(
@@ -1259,10 +1581,37 @@ class DispatchActionsPorts:
                 return self.oracle.click_meta_assist_sortie(False)
         return UNHANDLED
 
+    def _click_reward_sidebar_back(self):
+        # Closing Commission can put a second Loading curtain over an
+        # already mounted sidebar. Never replay an accepted navigation.
+        target = 'reward/page/back'
+        reader = self._live_oracle
+        state = reader.read_state()
+        blockers = reader._blocking_rules(state, target)
+        if not blockers or any(rule.blocker_id != 'loading' for rule in blockers):
+            return self.oracle.click(target)
+        source = reader._unique(state, target)
+        for _ in range(20):
+            time.sleep(.15)
+            fresh = reader.read_state()
+            if fresh.generation <= state.generation:
+                continue
+            state = fresh
+            blockers = reader._blocking_rules(state, target)
+            if any(rule.blocker_id != 'loading' for rule in blockers):
+                break
+            button = reader._unique(state, target)
+            if button.path != source.path:
+                break
+            if not blockers and button.actionable:
+                self._prepared_input_oracle = None
+                return self._fresh_input_oracle().click(target)
+        raise SemanticTargetNotActionable(target, state.generation)
+
     def _click_mapped(self, name, semantic_id):
         if semantic_id is not None:
             if semantic_id == 'main/storage':
-                completed = self._main_storage_entry_completed()
+                completed = self._main_storage_entry_completed(wait=self._main_storage_entry_inputs is not None)
                 if completed is not None:
                     return completed
             if semantic_id == 'research-menu/page/back':
@@ -1410,6 +1759,10 @@ class DispatchActionsPorts:
                 ):
                     return self._operation_siren_entry_receipt
                 receipt = self.oracle.click_campaign_os_entrance()
+                # The campaign card was actually pressed for a new visit.
+                # A prior dialog receipt cannot own any edge in this visit.
+                self._operation_siren_exit_receipt = None
+                self._operation_siren_exit_handoff = None
                 self._operation_siren_entry_receipt = receipt
                 self._operation_siren_entry_transition_until = (
                     time.monotonic() + 30.0
@@ -1424,9 +1777,12 @@ class DispatchActionsPorts:
             if semantic_id == "event/mode/battle":
                 return self.oracle.click_event_battle_mode()
             if semantic_id == "os/page/back":
-                return self.oracle.click_operation_siren_back()
+                if self._archive_exit_overview is not None:
+                    return self._close_archive_overview()
+                return self._fresh_input_oracle().click_operation_siren_back()
             if semantic_id == "os/map/globe":
                 receipt = self.oracle.click_operation_siren_globe()
+                self._en_file_globe_opening = (receipt, self.oracle.input_dispatch_count)
                 # The local-map hierarchy unmounts before the globe panel is
                 # fully observable. Keep optional OS event probes passive only
                 # across that bounded, exact navigation transition.
@@ -1435,12 +1791,22 @@ class DispatchActionsPorts:
                 )
                 return receipt
             if semantic_id == "os/map/exit":
+                if self._archive_exit_question is not None or self._archive_exit_overview is not None:
+                    raise SemanticGateClosed('archive exit is already awaiting confirmation')
+                if self._archive_exit_intent is not None:
+                    return self._click_archive_exit()
+                if getattr(getattr(self.oracle, 'fingerprint', None), 'package', None) in (
+                        'com.YoStarEN.AzurLane', 'com.bilibili.azurlane'):
+                    reader = self._fresh_input_oracle()
+                    if reader.retained_archive_room() is not None:
+                        raise SemanticGateClosed('File Zones exit needs a stable local owner')
+                    return reader.click_operation_siren_map_exit()
                 return self.oracle.click_operation_siren_map_exit()
-            if (
-                name == "AUTO_SEARCH_REWARD"
-                and self.oracle.operation_siren_world_overview_visible()
-            ):
-                return self.oracle.click_operation_siren_world_overview()
+            if name == "AUTO_SEARCH_REWARD":
+                if self._archive_exit_overview is not None:
+                    return self._close_archive_overview()
+                if self._frame_or_live_observation_oracle().operation_siren_world_overview_visible():
+                    return self._fresh_input_oracle().click_operation_siren_world_overview()
             if semantic_id == "os/globe/map":
                 if (
                     self._operation_siren_globe_map_receipt is not None
@@ -1465,6 +1831,10 @@ class DispatchActionsPorts:
                     semantic_id.rsplit("/", 1)[-1].upper()
                 )
             if semantic_id == "os/shop/back":
+                reader = self._frame_or_live_observation_oracle()
+                if (getattr(reader, 'operation_siren_shop_covers_map', lambda: False)() is True
+                        and not reader.operation_siren_post_search_loot_visible()):
+                    return self._return_from_operation_siren_merchant()
                 return self.oracle.click("os/shop/back")
             if semantic_id == "os/voucher/back":
                 return self.oracle.click("os/voucher/back")
@@ -1563,6 +1933,17 @@ class DispatchActionsPorts:
                     raise
                 self._daily_entry_receipt = receipt
                 self._daily_entry_transition_until = time.monotonic() + 12.0
+                if getattr(getattr(self.oracle, 'fingerprint', None), 'package', None) == 'com.YoStarEN.AzurLane':
+                    # LevelMainScene may still be present on the next EN
+                    # screenshot. Wait for the unobscured Daily overview
+                    # before ALAS probes the destination for other popups.
+                    while time.monotonic() < self._daily_entry_transition_until:
+                        state = self._live_oracle.read_state()
+                        if (state.generation > receipt.generation
+                                and self._live_oracle._daily_navigation_visible(state)
+                                and not self._live_oracle._daily_detail_visible(state)):
+                            break
+                        time.sleep(0.2)
                 return receipt
             if semantic_id == "daily/precombat/start" and (
                     self._exercise_pending or self._exercise_execution_active):
@@ -1715,7 +2096,8 @@ class DispatchActionsPorts:
                         raise SemanticGateClosed(
                             "commission reward input used outside commission flow"
                         )
-                    if getattr(self._fresh_input_oracle(), 'commission_reward_oil_maxed', lambda: False)():
+                    source = self._fresh_input_oracle()
+                    if self._commission_reward_oil_maxed(source):
                         raise AlasSemanticActionDeferred(
                             'commission.reward: client oil capacity rejects the reward; '
                             'normal oil consumption and native retry are required; no input submitted')
@@ -1723,6 +2105,13 @@ class DispatchActionsPorts:
                     if context.reward_claim_receipt is not None:
                         if not self._commission_next_reward_cycle_ready():
                             return context.reward_claim_receipt
+                        if (not context.reward_close_receipts
+                                and getattr(getattr(source, 'fingerprint', None), 'package', None)
+                                == 'com.YoStarEN.AzurLane'):
+                            # A short EN toast may disappear before the next
+                            # interval. The same Finish row is not a new claim.
+                            raise AlasSemanticActionDeferred(
+                                '未核实美服委托奖励到账，仍有待领取委托，未重复提交。')
                         previous_cycle = (context.reward_claim_receipt,
                             tuple(context.reward_close_receipts), context.reward_detected_count)
                     # Refresh the counter so the postcondition covers every
@@ -1768,6 +2157,10 @@ class DispatchActionsPorts:
                     <= self._research_context.passive_transition_until
                 ):
                     return cached
+            if semantic_id in ('main/battle', 'main/tech', 'main/shop'):
+                pending = self._pending_main_navigation(semantic_id)
+                if pending is not None:
+                    return pending
             if (
                 semantic_id == "main/battle"
                 and self._main_battle_transition_receipt is not None
@@ -1815,20 +2208,24 @@ class DispatchActionsPorts:
                     return self._mail_context.entry_receipt
             if (semantic_id == "main/guild"
                     and self._main_guild_entry_receipt is not None
+                    and self.oracle.input_dispatch_count == self._main_guild_entry_input_count
                     and time.monotonic() <= self._main_guild_entry_until):
-                state = self.oracle.read_state()
-                blockers = self.oracle._blocking_rules(state, 'ui/absence-probe')
-                if (state.generation > self._main_guild_entry_receipt.generation
-                        and ((blockers and all(rule.blocker_id == 'loading' for rule in blockers))
-                             or not self.oracle.enabled("main/guild"))
-                        and not any(rule.blocker_id not in ('loading', 'guild-page')
-                                    for rule in blockers)):
-                    # This accepted entry owns its Loading transition. A
-                    # second independent source enabled read can straddle
-                    # publication and accidentally retry the covered source.
-                    return self._main_guild_entry_receipt
+                # A second theme alias can arrive while Main is still
+                # actionable. Do not click through the gap before Loading.
+                prior = self._main_guild_entry_receipt
+                reader = self._fresh_input_oracle()
+                state = reader.read_state()
+                blockers = reader._blocking_rules(state, 'ui/absence-probe')
+                if state.generation <= prior.generation:
+                    raise SemanticGateClosed('guild entry has no newer observation')
+                if not any(r.blocker_id not in ('loading', 'guild-page') for r in blockers):
+                    if (blockers or reader.main_page_visible()
+                            or reader.observation_target_present('guild/page/back')):
+                        return prior
             if semantic_id in ("os/order/scan", "os/order/submarine"):
                 order_kind = semantic_id.rsplit("/", 1)[1]
+                if getattr(getattr(self._live_oracle, 'fingerprint', None), 'package', None) == 'com.YoStarEN.AzurLane':
+                    return self._begin_en_order(order_kind)
                 for attempt in range(12):
                     try:
                         receipt = self.oracle.click_operation_siren_order(
@@ -1850,8 +2247,11 @@ class DispatchActionsPorts:
             else:
                 before_input = getattr(self.oracle, 'input_dispatch_count', 0)
                 try:
-                    if semantic_id in ('main/tech', 'main/more', 'main/live', 'main/mail', 'main/dock', 'main/battle', 'main/storage'):
+                    if semantic_id in ('main/tech', 'main/more', 'main/live', 'main/mail', 'main/dock',
+                                       'main/battle', 'main/storage', 'main/shop', 'main/guild'):
                         receipt = self._click_main_ready(semantic_id)
+                    elif semantic_id == 'reward/page/back':
+                        receipt = self._click_reward_sidebar_back()
                     elif semantic_id in ('research-menu/research', 'academy/munitions'):
                         # Navigation admission can outlive the offered frame.
                         # Reuse the existing fresh immutable input acquisition
@@ -1954,6 +2354,13 @@ class DispatchActionsPorts:
                             # already owns it; no second input is authorized.
                             return self._main_more_entry_receipt
                     raise
+            if (semantic_id.startswith('main/')
+                    and getattr(receipt, 'semantic_id', None) == 'overlay/bulletin/close'):
+                return receipt
+            if semantic_id in ('main/battle', 'main/tech', 'main/shop'):
+                count = getattr(self._live_oracle, 'input_dispatch_count', None)
+                if count is not None and count == before_input + 1 and receipt.semantic_id == semantic_id:
+                    self._main_navigation_pending = (receipt, count, time.monotonic() + 12.0)
             if semantic_id == 'main/more':
                 self._main_more_entry_receipt = receipt
                 self._main_more_entry_until = time.monotonic() + 8.0
@@ -1965,6 +2372,7 @@ class DispatchActionsPorts:
                 self._main_tech_entry_receipt = receipt
             if semantic_id == 'main/storage':
                 self._main_storage_entry_receipt = receipt
+                self._main_storage_entry_inputs = getattr(self._live_oracle, 'input_dispatch_count', None)
             if semantic_id == 'os/map/order':
                 self._operation_siren_order_entry_receipt = receipt
             if semantic_id == 'main/live':
@@ -1986,6 +2394,7 @@ class DispatchActionsPorts:
                 self._main_dock_transition_until = time.monotonic() + 12.0
             if semantic_id == "main/guild":
                 self._main_guild_entry_receipt = receipt
+                self._main_guild_entry_input_count = self.oracle.input_dispatch_count
                 self._main_guild_entry_until = time.monotonic() + 12.0
             if semantic_id == "os/map/auto-search/off":
                 self._operation_siren_auto_search_transition_until = (

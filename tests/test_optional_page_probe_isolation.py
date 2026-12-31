@@ -127,6 +127,26 @@ def test_text_only_page_reader_does_not_require_toggle_or_image_export(reader):
     assert getattr(make_oracle(backend), reader)() is True
 
 
+def test_en_academy_requires_all_three_localized_landmarks_and_unique_labels():
+    from dataclasses import replace
+    backend = page_backend("academy_page_visible")
+    oracle = make_oracle(backend)
+    pkg = 'com.YoStarEN.AzurLane'
+    backend.foreground = pkg + '/com.manjuu.azurlane.MainActivity'
+    oracle.fingerprint = replace(oracle.fingerprint, package=pkg, component=backend.foreground)
+    for part in (backend.snapshot, backend.buttons, backend.ui):
+        part['package'] = pkg
+    texts = backend.ui['texts']
+    assert not oracle.academy_page_visible()
+    for row, text in zip(texts, ('Munition', 'Tactical Class', 'Arcade')):
+        row['text'] = text
+    assert oracle.academy_page_visible()
+    texts.append(dict(texts[-1], text='unrelated'))
+    backend.ui['text_count'] += 1
+    assert not oracle.academy_page_visible()
+    assert not backend.taps
+
+
 @pytest.mark.parametrize("reader", PAGE_READERS)
 def test_absence_probe_preserves_runtime_identity_failure(reader):
     backend = FakeBackend([])

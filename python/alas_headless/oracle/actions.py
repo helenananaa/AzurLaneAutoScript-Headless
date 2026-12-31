@@ -313,6 +313,9 @@ class ActionsOracle:
             in ("meowfficer/buy/cancel", "meowfficer/buy/confirm")
             and self._meowfficer_purchase_prompt_proven(state)
         )
+        if (semantic_id in ("meowfficer/buy/cancel", "meowfficer/buy/confirm")
+                and not delegated_meowfficer_purchase_prompt):
+            raise SemanticGateClosed("meowfficer purchase prompt identity is not proven")
         delegated_meowfficer_enhance_control = False
         if semantic_id == "meowfficer/enhance/open":
             try:
@@ -452,6 +455,8 @@ class ActionsOracle:
             "os/map/strategic-search/off", "os/map/strategic-search/on",
             "os/map/mission-list", "os/map/storage", "os/port/enter",
         )
+        if semantic_id == 'event/black-sun/home' and not self._black_sun_home_proven(state):
+            raise SemanticTargetNotActionable(semantic_id, state.generation)
         delegated_activity_archive_home = bool(
             semantic_id == 'archive/activity-list/home'
             and self._activity_archive_home_proven(state)
@@ -714,6 +719,7 @@ class ActionsOracle:
                 and not delegated_login_restart
                 and not delegated_activity_main_back
                 and not delegated_activity_archive_home
+                and semantic_id != 'event/black-sun/home'
                 and not delegated_player_profile_back
                 and not delegated_shop_home
                 and not delegated_mail_confirmation
@@ -777,6 +783,11 @@ class ActionsOracle:
             # failure interval own re-entry instead of terminating ALAS.
             raise SemanticTargetNotActionable(semantic_id, state.generation)
         point = target.point
+        if semantic_id == 'event/black-sun/home':
+            # The exact Button and its Image coincide. The exported pivot
+            # lies on the far right border of that rectangle.
+            point = Point((target.bounds.left + target.bounds.right) / 2,
+                          (target.bounds.top + target.bounds.bottom) / 2)
         if delegated_game_room_back:
             ui_state = self.read_ui_state()
             if not state.generation <= ui_state.generation <= state.generation + 2:

@@ -630,3 +630,33 @@ def set_enhancement_page(
     if complete_card_images:
         backend.ui["image_source_count"] = 6000
         backend.ui["image_source_capacity"] = 16384
+
+
+def offline_frame_session(backend, **grants):
+    """Replay a typed backend through real frame leases and input preflight."""
+    from types import SimpleNamespace as NS
+    from unittest.mock import Mock
+    from alas_headless import AlasSemanticSession
+    from alas_headless.adapter import AdbRuntimeHandle, semantic_runtime_fingerprint_sha256
+    from alas_headless.semantic_oracle import AdbObserverBridge
+
+    snapshot = backend.snapshot
+    package = snapshot['package']
+    revision = snapshot['driver_revision']
+    component = package + '/com.manjuu.azurlane.MainActivity'
+    backend.foreground = component
+    bridge = AdbObserverBridge('offline-frame', package)
+    bridge.pid = snapshot['pid']
+    bridge.request = backend.request
+    bridge.foreground_component = backend.foreground_component
+    bridge.tap, bridge.swipe = backend.tap, backend.swipe
+    bridge.package_pid = Mock(return_value=bridge.pid)
+    fingerprint = semantic_runtime_fingerprint_sha256(package=package, component=component,
+                                                       driver_revision=revision, required_primary_abi='x86_64')
+    handle = AdbRuntimeHandle(bridge, fingerprint_sha256=fingerprint)
+    session = AlasSemanticSession(driver_revision=revision, runtime_handle=handle,
+                                  component=component, package=package, **grants)
+    adapter = session.open()
+    clock = NS(now=10_000_000_000)
+    session._frame_clock._monotonic_ns = lambda: clock.now
+    return session, adapter, bridge, clock

@@ -13,8 +13,38 @@ class SemanticGateClosed(SemanticOracleError):
     """The requested action was refused because a safety gate is not proven."""
 
 
+class SemanticReadUnavailable(SemanticGateClosed):
+    """A specific read-only projection is unavailable. No result is inferred."""
+
+
+class SemanticFrameTransition(SemanticGateClosed):
+    """The immutable UI projection could not be joined to the changing page."""
+
+
+class SemanticVoucherIconPending(SemanticFrameTransition):
+    """A complete voucher catalog projection has not mounted a card icon yet."""
+
+
+class SemanticMissionViewportCovered(SemanticFrameTransition):
+    """A raycast overlay covers the mounted WorldInformationUI mission list."""
+
+    def __init__(self, state):
+        super().__init__('another overlay covers the mission viewport')
+        self.generation = state.generation
+        self.scene = state.scene_handle
+        self.pid = state.snapshot['pid']
+
+
 class DailyPlaceholder(SemanticGateClosed):
     """The selected card is the inactive Coming Soon slot, not a challenge."""
+
+
+class PrecombatMessagePending(SemanticGateClosed):
+    """No sortie input was sent. Only a fresh, exact automation notice can yield to ALAS."""
+
+
+class PrecombatBackOffscreen(SemanticGateClosed):
+    """The reviewed preparation bar has not yet moved its Back point into view."""
 
 
 class SemanticTargetMissing(SemanticGateClosed):
@@ -105,8 +135,18 @@ class SemanticGlobeDragPathUnavailable(SemanticGateClosed):
     """No input was sent: valid native proofs rejected every ALAS drag candidate."""
 
 
+class SemanticFileZoneOverlay(SemanticGateClosed):
+    """The globe shows a file mission instead of a named map zone."""
+
+
 class SemanticGlobeSelectionMissed(SemanticGateClosed):
-    """One selection input was sent; fresh complete globe frames prove no pin."""
+    """A missing port projection or a selection proven not to have pinned a zone."""
+
+    def __init__(self, message="", *, unselected=None):
+        super().__init__(message)
+        # Only the latter has an input and a postcondition. Do not parse
+        # or expose the diagnostic text to reconstruct them.
+        self.unselected = unselected
 
 
 class SemanticHardStageUnavailable(SemanticGateClosed):
@@ -122,6 +162,38 @@ class SemanticStrongholdEntryLocked(SemanticGateClosed):
             f'Operation Siren stronghold zone {zone_id} is locked; '
             'stronghold requires neighbouring zones to be suppressed'
         )
+
+
+class SemanticCommissionStatusMissing(SemanticGateClosed):
+    """A mounted urgent row with an empty status parent. No row can be selected."""
+
+    def __init__(self, key, generation):
+        self.key = key
+        self.generation = generation
+        super().__init__("紧急委托行缺少状态标识，无法确认占用情况")
+
+
+class SemanticCommissionStatusDeferred(SemanticNavigationPending):
+    """The tab changed but the same incomplete row persisted through the passive wait."""
+
+    def __init__(self, receipt, generations, reward):
+        super().__init__(receipt.semantic_id, receipt, generations[-1],
+                         "紧急委托状态标识未就绪，未选择或派遣，按原排期延后")
+        self.generations = generations
+        self.reward = reward
+
+
+class SemanticCommissionViewportPending(SemanticGateClosed):
+    """Indexed rows exist on an unobscured list but none is actionable yet."""
+
+
+class SemanticTacticalBookLoading(SemanticGateClosed):
+    """A visible lesson item has a count but no published icon yet."""
+
+    def __init__(self, position: int, generation: int):
+        self.position = position
+        self.generation = generation
+        super().__init__(f'战术学院第 {position + 1} 本教材的图标尚未加载')
 
 
 class SemanticCommissionRowIncomplete(SemanticGateClosed):
@@ -144,6 +216,18 @@ class SemanticCampaignFleetIncomplete(SemanticGateClosed):
 
 class ObserverTransportError(SemanticOracleError):
     """The local observer transport failed or returned malformed data."""
+
+
+class ObserverForwardRestored(ObserverTransportError):
+    """The local ADB peer and its observer were restored. Discard the old frame."""
+
+
+class ObserverPidOverlap(ObserverTransportError):
+    """Android reported the attached PID alongside a second package process."""
+
+    def __init__(self, attached_pid: int) -> None:
+        self.attached_pid = attached_pid
+        super().__init__("expected exactly one numeric game PID, observed two including the attached PID")
 
 
 class ObserverConnectionInterrupted(ObserverTransportError):

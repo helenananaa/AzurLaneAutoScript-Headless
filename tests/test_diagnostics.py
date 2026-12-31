@@ -148,6 +148,63 @@ def test_broken_receipt_keeps_logs_visible_and_protected(standalone):
     assert call(c, "status")["unavailable"] == [standalone.active]
 
 
+def test_replay_limits_and_binds_host_template_date_and_receipt(standalone):
+    client = signed(standalone)
+    key = template(client, "first")["active"]
+    b = active(standalone)[0]
+    name = "operator-tui-" + "1" * 32 + ".json"
+    output = b.directory / name
+    task = {"command": "hard", "selected_task": "Hard", "terminal": True, "return": True}
+    error = dict(task, native_error={"message": "PRIVATE", "type": "SemanticGateClosed"},
+                 action_units={"shop.purchase": 1}, fault_frame={"pages": ["shop"]})
+    error["return"] = None
+    write(output, {"schema": "alas-headless.original-scheduler-live/v1", "terminal": True,
+                   "tasks": [task] * 120 + [error], "final_config": {"key": "PRIVATE"}})
+    original = output.read_bytes()
+    data = call(client, "read", profile=key)
+    handle = data["runs"][0]["id"]
+    assert handle not in name and name not in json.dumps(data)
+    view = call(client, "replay", profile=key, run=handle)
+    assert "PRIVATE" not in json.dumps(view) and "shop.purchase" not in json.dumps(view)
+    assert view["counts"]["total_tasks"] == 121 and view["counts"]["tasks"] == 100
+    assert len(view["events"]) == 1 and view["events"][0]["task"] == 121
+    assert view["events"][0]["decision"] == "effect-unverified"
+    other = template(client, "second")["active"]
+    write(active(standalone)[0].directory / name, {"tasks": []})
+    for args in (dict(profile=other, run=handle), dict(profile=key, run=handle, day="2000-01-01"),
+                 dict(profile="system", run=handle), dict(profile=key, run="../" + name),
+                 dict(profile=key, run=handle, path=str(output))):
+        assert client.post(API, json=dict(action="replay", **args)).status_code in (409, 422)
+    assert output.read_bytes() == original
+
+
+def test_evidence_retention_and_export_follow_receipt(standalone):
+    from alas_headless.recovery_evidence import compact_task
+
+    client = signed(standalone)
+    template(client)
+    bundle = active(standalone)[0]
+    output = bundle.directory / ("operator-tui-" + "f" * 32 + ".json")
+    task = {"command": "hard", "terminal": True, "return": None, "raw": "SENSITIVE" * 1500,
+            "failure_isolation": {"action": "disabled"}}
+    row = compact_task(output, 1, task)
+    write(output, {"schema": "alas-headless.original-scheduler-live/v1", "tasks": [row], "terminal": True})
+    detail = output.with_suffix(".evidence") / "00000001.json.gz"
+    unrelated = detail.with_name("00000002.json.gz")
+    unrelated.write_bytes(b"unrelated")
+    age(detail, 91)
+    age(output, 90)
+    assert "SENSITIVE" not in call(client, "read")["text"]
+    assert "报错自动关闭" in call(client, "read")["text"]
+    assert call(client, "status")["cleanBytes"] >= output.stat().st_size + detail.stat().st_size
+    write(bundle.session_path, {"output": str(output)})
+    standalone.diagnostics.execute()
+    assert output.exists() and detail.exists()
+    bundle.session_path.unlink()
+    standalone.diagnostics.execute()
+    assert not output.exists() and not detail.exists() and unrelated.exists()
+
+
 def test_cleanup_leaves_hard_links_and_unrelated_files(standalone):
     c = signed(standalone)
     template(c)

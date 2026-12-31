@@ -222,6 +222,25 @@ def test_post_login_event_back_only_on_uncovered_activity_page():
         bridge.tap(11, 13)
         send.assert_called_once_with(11, 13)
         assert profile.events[-1]["surface"] == "activity_back"
+        with pytest.raises(SemanticGateClosed, match="duplicate login input"):
+            bridge.tap(11, 13)
+        from alas_headless.adapter.en_restart import ACTIVITY_ROOT
+        page = NS(path=ACTIVITY_ROOT + "adapt/pages/MonthSignPage(Clone)/items", active_in_hierarchy=True)
+        state.buttons.append(page)
+        state.generation = 10
+        bridge.frame = lambda: (reader, state, NS(generation=state.generation))
+        with pytest.raises(SemanticGateClosed, match="duplicate login input"):
+            bridge.tap(11, 13)
+        profile.events[-1]["page"] = "OtherPage(Clone)"
+        bridge.tap(11, 13)
+        assert profile.events[-1]["page"] == "MonthSignPage(Clone)"
+        state.generation += 1
+        with pytest.raises(SemanticGateClosed, match="duplicate login input"):
+            bridge.tap(11, 13)
+        state.buttons.append(NS(path=ACTIVITY_ROOT + "adapt/pages/OtherPage(Clone)/go", active_in_hierarchy=True))
+        with pytest.raises(SemanticGateClosed, match="ambiguous activity pages"):
+            bridge.tap(11, 13)
+        assert send.call_count == 2
 
 
 def test_ignore_home_beneath_loading_or_guild_notice():
@@ -233,6 +252,27 @@ def test_ignore_home_beneath_loading_or_guild_notice():
         assert not home_ready(oracle, object())
     oracle._blocking_rules.return_value = []
     assert home_ready(oracle, object())
+
+
+def test_login_observation_waits_for_complete_sdk_before_first_input():
+    p = EnRestart.from_config(*settings())
+    reader = Mock()
+    state, ui = views(None)
+    reader.read_state.return_value = state
+    reader.read_ui_state.return_value = ui
+    flow = LoginFlow(lambda: None, observation_oracle=lambda: reader, entry_observer=lambda: True)
+    flow.begin(conflicting_flow_active=False)
+    with p.bind():
+        prompt = ui.images.pop()
+        assert not flow.observe("LOGIN_CHECK")
+        with pytest.raises(SemanticGateClosed, match="unreviewed SDK"):
+            login_surface(state, ui, p.server)
+        ui.images.append(prompt)
+        button = state.buttons.pop()
+        assert not flow.observe("LOGIN_CHECK")
+        state.buttons.append(button)
+        assert flow.observe("LOGIN_CHECK")
+        assert not p.events
 
 
 def test_login_handler_rechecks_server_after_sdk():
@@ -255,6 +295,30 @@ def test_login_handler_rechecks_server_after_sdk():
         assert not flow.observe("LOGIN_CHECK")
 
 
+def test_current_server_is_pinned_after_sdk_and_cannot_change():
+    p = EnRestart.from_config(*settings())
+    p.native_schedule, p.server = True, ""
+    reader = Mock()
+    flow = LoginFlow(lambda: None, observation_oracle=lambda: reader, entry_observer=lambda: True)
+    flow.begin(conflicting_flow_active=False)
+    flow.click("LOGIN_CHECK")
+    with p.bind():
+        p.events.append(dict(surface="sdk"))
+        reader.read_ui_state.return_value = views(" ")[1]
+        assert not flow.observe("LOGIN_CHECK") and not p.server
+        ambiguous = views()[1]
+        ambiguous.texts *= 2
+        reader.read_ui_state.return_value = ambiguous
+        with pytest.raises(SemanticGateClosed):
+            flow.observe("LOGIN_CHECK")
+        assert not p.server
+        reader.read_ui_state.return_value = views()[1]
+        assert flow.observe("LOGIN_CHECK") and p.server == "Washington"
+        reader.read_ui_state.return_value = views("Sandy")[1]
+        with pytest.raises(SemanticGateClosed):
+            flow.observe("LOGIN_CHECK")
+
+
 def test_native_en_schedule_uses_own_settings_and_still_requires_the_verified_device():
     profile, runtime, config, revision = settings()
     profile["daily_tasks"] = ["Exercise"]
@@ -273,3 +337,52 @@ def test_native_en_schedule_uses_own_settings_and_still_requires_the_verified_de
     runtime.serial = "another-device"
     with pytest.raises(ValueError):
         EnRestart.from_config(profile, runtime, config, revision, native_schedule=True)
+
+
+@pytest.mark.parametrize('case', ['duplicate', 'before-ready', 'interrupted', 'frozen', 'rewind',
+                                  'different-state', 'different-time', 'changed-pid', 'changed-bridge'])
+def test_home_wait_counts_only_distinct_consistent_generations(monkeypatch, case):
+    p = EnRestart.from_config(*settings())
+    bridge = p.bridge = Mock(pid=17)
+    p.events.append(dict(surface='server', pid=17))
+    p.verified_pid = 13
+    bridge._run.return_value = 'vendor=Google Inc. (NULL) renderer=ANGLE (NULL, NULL, )'
+    sleep = Mock()
+    monkeypatch.setattr('alas_headless.adapter.en_restart.time.sleep', sleep)
+    readings = [(50, True), (50, True), (51, True), (52, True)]
+    if case == 'before-ready':
+        readings = [(50, False), (50, False), (51, True), (52, True), (53, True)]
+    if case == 'interrupted':
+        readings = [(48, True), (49, False), *readings]
+    if case == 'frozen':
+        readings = [(50, True)] * 18
+    if case == 'rewind':
+        readings[1] = (49, True)
+    if case == 'different-state':
+        readings[1] = (50, False)
+    pending = iter(enumerate(readings))
+
+    def frame():
+        i, (generation, ready) = next(pending)
+        if i == 1 and case == 'changed-pid':
+            bridge.pid = 18
+        if i == 1 and case == 'changed-bridge':
+            p.bridge = Mock(pid=17)
+        stamp = generation * 20000000 + int(i == 1 and case == 'different-time')
+        reader = Mock()
+        reader._blocking_rules.return_value = [] if ready else ['loading']
+        reader.enabled.return_value = reader.main_page_visible.return_value = True
+        return (reader, NS(generation=generation, buttons=[]),
+                NS(images=[], snapshot={'age_ms': i * 5, 'snapshot_monotonic_ns': stamp}))
+    bridge.frame.side_effect = frame
+    if case in ('duplicate', 'before-ready', 'interrupted'):
+        result = p.verify_home()
+        start = 51 if case == 'before-ready' else 50
+        assert [entry['generation'] for entry in result['frames']] == [start, start+1, start+2]
+        assert result['repeated_samples'] == 1 and p.verified_pid == 17
+        assert sleep.call_count == len(readings) - 1
+    else:
+        with pytest.raises(SemanticGateClosed, match='process changed|frozen home'):
+            p.verify_home()
+        assert p.verified_pid is None
+    bridge.tap.assert_not_called()

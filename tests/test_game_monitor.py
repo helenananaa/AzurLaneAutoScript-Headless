@@ -47,9 +47,30 @@ def running(tmp_path):
     (COMMISSION, "commission", {"commissions": 1, "commissionTime": 7605}),
     ("academy-entry-loading-r132.json", "loading", {"oil": 24417, "coins": 62, "gems": 5070}),
     ("opsi-adaptability-info-r61.json", "dialog", {"actionPoints": 94}),
+    ("research-return-notice-menu-r537.json", "research_menu", {"gems": 3470, "coins": 10588, "oil": 17467}),
 ])
 def test_retained_labels(fixture, page, values):
     assert monitor.project_frame(capture(fixture)) == (page, values)
+
+
+@pytest.mark.parametrize(("route", "page"), [
+    ("ShipBluePrintUI(Clone)/main", "shipyard"),
+    ("MetaCharacterSynUI(Clone)/TaskPanel", "meta_sync"),
+    ("ManualsUI(Clone)/pages/RefluxSummaryUI(Clone)/back", "return_summary"),
+    ("ManualsUI(Clone)/top/left/back", None),
+])
+def test_task_pages_require_the_active_specific_surface_and_yield_to_dialogs(route, page):
+    frame = capture()
+    buttons = frame.projections["buttons"]
+    entry = next(b for b in buttons["buttons"] if monitor._visible(b))
+    buttons.update(button_count=1, buttons=[dict(entry, path="OverlayCamera/Overlay/UIMain/" + route)])
+    assert monitor.project_frame(frame)[0] == page
+    buttons["buttons"][0]["active_in_hierarchy"] = False
+    assert monitor.project_frame(frame)[0] is None
+    buttons["buttons"][0]["active_in_hierarchy"] = True
+    buttons["buttons"].append(dict(entry, path="OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/back"))
+    buttons["button_count"] += 1
+    assert monitor.project_frame(frame)[0] == "dialog"
 
 
 def test_frozen_session_reads_do_not_trigger_input_or_extra_transport(tmp_path):

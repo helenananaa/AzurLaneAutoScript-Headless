@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from .campaign_mappings import (
     _CAMPAIGN_EVENT_UNDERLAY_ROOTS,
@@ -53,6 +54,20 @@ from .contracts import (
     UiState,
 )
 from .errors import SemanticGateClosed
+
+
+@dataclass(frozen=True)
+class DockEnhanceReceipt(ActionReceipt):
+    """Bind the outgoing EN prompt to a passive wait, never to another tap."""
+
+    prompt_owner: Optional[Tuple[int, ...]] = None
+
+
+def _dock_prompt_owner(state, targets):
+    ids = tuple(targets[choice].raw.get("instance_id") for choice in ("enhance", "organize", "expand"))
+    if not all(type(i) is int and i for i in ids) or len(set(ids)) != 3:
+        return None
+    return (state.snapshot["pid"], state.scene_handle, *ids)
 
 
 class CampaignPreparationOracle:
@@ -1487,30 +1502,43 @@ class CampaignPreparationOracle:
         if not 0 <= percentage_value <= 100:
             raise SemanticGateClosed("campaign achievement progress is outside 0..100")
 
+        achievement = root + "achieves/achieve(Clone)"
         stars = tuple(
             item
             for item in ui_state.images
-            if item.path.endswith(root + "achieves/achieve(Clone)/star")
-            and item.name == "star"
-            and item.sprite == "star"
+            if item.path.endswith((achievement + "/star", achievement + "/star_empty"))
             and item.active_in_hierarchy
             and item.active_and_enabled
-            and not item.truncated
-            and item.bounds is not None
         )
-        if len(stars) != 3:
+        if (len(stars) != 3 or ui_state.image_truncated or ui_state.skipped_count
+                or any(item.truncated or item.bounds is None or not item.path.endswith('/' + item.name)
+                       or (item.name, item.sprite) not in (("star", "star"), ("star_empty", "star_bg"))
+                       for item in stars)):
             raise SemanticGateClosed(
                 "campaign achievement stars are absent or incomplete"
             )
         ordered_stars = tuple(sorted(stars, key=lambda item: item.bounds.left))
         left_values = tuple(item.bounds.left for item in ordered_stars)
-        if any(
-            not 250.0 <= later - earlier <= 320.0
-            for earlier, later in zip(left_values, left_values[1:])
-        ):
+        # The wider layout supplies three separate row backgrounds. Match
+        # each exact icon to one row, including an explicit unearned star.
+        owners = sorted((image for image in ui_state.images if image.path.endswith(achievement)
+                         and image.active_in_hierarchy and image.active_and_enabled),
+                        key=lambda image: image.bounds.left if image.bounds else -1)
+        if owners:
+            if (len(owners) != 3
+                    or any(owner.truncated or owner.sprite != "white_dot" or owner.bounds is None
+                           or owner.bounds.left > star.bounds.left or owner.bounds.right < star.bounds.right
+                           or owner.bounds.top > star.bounds.top or owner.bounds.bottom < star.bounds.bottom
+                           for owner, star in zip(owners, ordered_stars))
+                    or any(a.bounds.right > b.bounds.left for a, b in zip(owners, owners[1:]))):
+                raise SemanticGateClosed("campaign achievement row identity is ambiguous")
+        elif (any(item.name == "star_empty" for item in stars)
+              or any(not 250.0 <= later - earlier <= 320.0
+                     for earlier, later in zip(left_values, left_values[1:]))):
             raise SemanticGateClosed("campaign achievement star order is invalid")
         achieved = tuple(
-            all(channel >= 0.95 for channel in item.color) for item in ordered_stars
+            item.name == "star" and all(channel >= 0.95 for channel in item.color)
+            for item in ordered_stars
         )
         label = "".join(labels[0].text.split())
         threat_safe = bool(percentage_value == 100 and label.startswith("威胁排除"))
@@ -1914,6 +1942,18 @@ class CampaignPreparationOracle:
         self._campaign_dock_full_targets(state, stage_code)
         return True
 
+    def outgoing_dock_enhance_prompt(self, state, ui, receipt):
+        """The same three labelled buttons may linger for one or more new frames."""
+        from .en_dock import complete
+
+        if (not isinstance(receipt, DockEnhanceReceipt) or not receipt.prompt_owner
+                or state.generation <= receipt.generation or not complete(state, ui)):
+            return False
+        targets = self._campaign_dock_full_targets(state, "")
+        button = targets["enhance"]
+        return (receipt.prompt_owner == _dock_prompt_owner(state, targets)
+                and receipt.path == button.path and receipt.bounds == button.bounds)
+
     def click_campaign_dock_full_choice(
         self, stage_code: str, choice: str
     ) -> ActionReceipt:
@@ -1926,9 +1966,10 @@ class CampaignPreparationOracle:
             # Rebind both its opening Button frame and text, never retry a tap
             # or keep comparing against an obsolete opening signature.
             state = self.read_state()
-            return state, self._campaign_dock_full_targets(state, stage_code)[choice]
+            return state, self._campaign_dock_full_targets(state, stage_code)
 
-        state, target = self._retry_transition_read(read_target)
+        state, targets = self._retry_transition_read(read_target)
+        target = targets[choice]
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("foreground changed immediately before input")
         assert target.bounds is not None
@@ -1936,14 +1977,14 @@ class CampaignPreparationOracle:
             (target.bounds.left + target.bounds.right) / 2.0,
             (target.bounds.top + target.bounds.bottom) / 2.0,
         )
+        fields = dict(semantic_id="campaign/dock-full/" + choice, generation=state.generation,
+                      point=point, bounds=target.bounds, path=target.path)
+        if choice == "enhance" and self.fingerprint.package == "com.YoStarEN.AzurLane":
+            receipt = DockEnhanceReceipt(**fields, prompt_owner=_dock_prompt_owner(state, targets))
+        else:
+            receipt = ActionReceipt(**fields)
         self._tap(int(round(point.x)), int(round(point.y)))
-        return ActionReceipt(
-            semantic_id="campaign/dock-full/" + choice,
-            generation=state.generation,
-            point=point,
-            bounds=target.bounds,
-            path=target.path,
-        )
+        return receipt
 
     def inherited_event_map_preparation_state(self):
         """Identify a retained event detail for ALAS' generic cancel handler."""

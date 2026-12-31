@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Tuple
 import time
+from ...oracle.errors import PrecombatBackOffscreen
 from ...semantic_oracle import (
     ActionReceipt,
     MetaAssistState,
@@ -20,12 +21,47 @@ from .resources import REWARD_RESOURCE_FIELDS
 class MetaAdapterPorts:
     """Meta ports on the shared adapter context."""
 
+    def _remember_meta_reward_close(self, receipt):
+        self._meta_reward_close_receipt = receipt
+        self._meta_reward_close_count = getattr(self._live_oracle, 'input_dispatch_count', None)
+        self._meta_reward_close_until = time.monotonic() + 12
+
+    def _ack_meta_reward_return(self, reader, *, sync_only=False):
+        """Consume an existing close only on a newer, uncovered META destination."""
+        prior = self._meta_reward_close_receipt
+        if prior is None or not (self._meta_assist_active or self._meta_beacon_active):
+            return None
+        count = self._meta_reward_close_count
+        if count is not None and (self._live_oracle.input_dispatch_count != count
+                                  or time.monotonic() > self._meta_reward_close_until):
+            self._meta_reward_close_receipt = None
+            return None
+        if (reader.observation_target_present('reward/award-info/close')
+                or reader.observation_target_present('reward/award-info1/close')
+                or reader.read_state().generation <= prior.generation):
+            return None
+        if getattr(reader, 'meta_character_sync_page_visible', lambda: False)():
+            _, eligible, claimed = reader.meta_character_sync_rewards()
+            if sync_only and (not eligible or eligible != claimed):
+                return None
+        elif sync_only:
+            return None
+        elif not reader.meta_page_visible():
+            if (getattr(getattr(reader, 'fingerprint', None), 'package', None)
+                    != 'com.YoStarEN.AzurLane' or not reader.meta_character_page_visible()):
+                return None
+            reader.meta_character_pending_sync()
+        self._package_gate()
+        self._meta_reward_close_receipt = None
+        return prior
+
     def begin_meta_assist(self) -> None:
         self._package_gate()
         self._meta_assist_active = True
 
     def end_meta_assist(self) -> None:
         self._meta_assist_active = False
+        self._meta_assist_return_probe = None
         self._meta_reward_close_receipt = None
         self._operation_siren_combat_active = False
         self._meta_precombat_start_receipt = None
@@ -59,18 +95,59 @@ class MetaAdapterPorts:
             self._meta_assist_entry_until = time.monotonic() + 20.0
         return receipt
 
+    def _open_dossier_sync(self) -> ActionReceipt:
+        """An accepted navigation request cannot be another tap on the departing page."""
+        self._package_gate()
+        previous = self._meta_dossier_sync_open_receipt
+        if previous is None:
+            receipt, progress = self._fresh_input_oracle().open_meta_dossier_progress()
+            self._meta_dossier_sync_open_receipt = receipt
+            self._meta_sync_expected = (progress, self._live_oracle.input_dispatch_count,
+                                        time.monotonic() + 12)
+            return receipt
+
+        # DossierReward checks DOSSIER_LIST before checking arrival. The old
+        # list may still be present on the next ALAS frame, then unmount
+        # between that check and this input request. Only observe from here.
+        progress, sent, until = self._meta_sync_expected
+        while time.monotonic() <= until:
+            reader = self._fresh_input_oracle()
+            state, ui = reader._coherent_image_input_states()
+            if (self._live_oracle.input_dispatch_count != sent or not self._meta_beacon_active
+                    or state.generation <= previous.generation or state.generation != ui.generation
+                    or ui.skipped_count or ui.snapshot.get('text_truncated') is not False
+                    or reader._foreground_component() != reader.fingerprint.component):
+                raise SemanticGateClosed('META dossier sync request is stale or no longer owned')
+            blockers = {r.blocker_id for r in reader._blocking_rules(state, 'ui/absence-probe')}
+            if blockers and blockers != {'loading'}:
+                raise SemanticGateClosed('META dossier sync arrival is obstructed')
+            if not blockers:
+                if reader.observation_target_present('meta/dossier/sync/back'):
+                    if (reader.observation_target_present('meta/dossier/sync/open')
+                            or reader.meta_dossier_progress() != progress):
+                        raise SemanticGateClosed('META dossier sync selection changed during entry')
+                    self._package_gate()
+                    self._meta_dossier_sync_open_receipt = None
+                    return previous
+                _, button, current = reader.meta_dossier_sync_entry()
+                if (button.path != previous.path or button.bounds != previous.bounds
+                        or current != progress):
+                    raise SemanticGateClosed('META dossier entry changed after dispatch')
+            time.sleep(.12)
+        raise SemanticGateClosed('META dossier sync arrival not observed, entry was not repeated')
+
     def begin_meta_beacon(self) -> None:
         """Own one complete META beacon task until its explicit finally block."""
 
         self._package_gate()
         self._meta_beacon_active = True
-        self._meta_dossier_sync_open_receipt = None
+        self._meta_dossier_sync_open_receipt = self._meta_sync_expected = None
         self._meta_current_create_handoff = None
 
     def end_meta_beacon(self) -> None:
         self._meta_beacon_active = False
         self._meta_current_create_handoff = None
-        self._meta_dossier_sync_open_receipt = None
+        self._meta_dossier_sync_open_receipt = self._meta_sync_expected = None
         self._meta_reward_close_receipt = None
         self._meta_precombat_start_receipt = None
         self._meta_precombat_start_until = 0.0
@@ -194,6 +271,7 @@ class MetaAdapterPorts:
             operation = lambda: live_operation(input_frame=self._fresh_input_oracle)
         if self._meta_assist_active:
             receipt = self._dispatch_mutation('meta.assist', operation)
+            self._meta_assist_return_probe = None
         else:
             receipt = operation()
         if self._meta_assist_active or self._meta_beacon_active:
@@ -202,16 +280,151 @@ class MetaAdapterPorts:
         self._operation_siren_combat_active = True
         return receipt
 
+    def _click_assist_back_when_visible(self) -> ActionReceipt:
+        reader = self._fresh_input_oracle()
+        before = self.oracle.input_dispatch_count
+        try:
+            return reader.click_meta_assist_precombat_back()
+        except PrecombatBackOffscreen:
+            # An immutable reader cannot see the sliding bar move. Renew the
+            # whole frame, without resending a Back or starting another assist.
+            if self.oracle.input_dispatch_count != before:
+                raise
+            owner = reader.meta_assist_state()
+            generation = reader.read_state().generation
+            for _ in range(20):
+                time.sleep(.1)
+                reader = self._fresh_input_oracle()
+                state = reader.read_state()
+                if (self.oracle.input_dispatch_count != before or state.generation < generation
+                        or reader.meta_assist_state() != owner):
+                    raise SemanticGateClosed('META assist changed while waiting for the preparation bar')
+                if state.generation == generation:
+                    continue
+                generation = state.generation
+                try:
+                    return reader.click_meta_assist_precombat_back()
+                except PrecombatBackOffscreen:
+                    if self.oracle.input_dispatch_count != before:
+                        raise
+            raise
+
     def click_meta_precombat_back(self) -> ActionReceipt:
         self._package_gate()
-        receipt = (self._fresh_input_oracle().click_meta_assist_precombat_back()
+        receipt = (self._click_assist_back_when_visible()
                    if self._meta_assist_active else self.oracle.click_daily_precombat_back())
         if self._meta_assist_active:
             self._meta_precombat_back_receipt = receipt
             self._meta_precombat_back_until = time.monotonic() + 20.0
+        if self._meta_beacon_active or self._meta_assist_active:
+            # Both the dossier HP and the next assist candidate can appear
+            # under a departing preparation bar. Do not borrow that old start.
+            for _ in range(20):
+                state = self._live_oracle.read_state()
+                if (state.generation > receipt.generation
+                        and not any(b.active_in_hierarchy and '/PreCombatUI(Clone)/' in b.path
+                                    for b in state.buttons)):
+                    return receipt
+                time.sleep(.1)
+            raise SemanticGateClosed("META 返回后战斗准备页仍未退出，未重复点击")
         return receipt
 
+    def _assist_list_ready(self, name):
+        """META may flash the list before restoring the previous preparation overlay."""
+        reader = self.oracle
+        state = reader.read_state()
+        if any(b.active_in_hierarchy and ('/PreCombatUI(Clone)/' in b.path
+                or b.path == 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)') for b in state.buttons):
+            self._meta_assist_return_probe = None
+            return False
+        previous = self._meta_precombat_start_receipt
+        if previous is None or name not in ('BEACON_MY', 'ASH_START'):
+            return True
+        if (state.generation <= previous.generation or reader.daily_battle_result_visible()
+                or reader.daily_combat_visible() or reader._blocking_rules(state, 'meta/assist/start')):
+            self._meta_assist_return_probe = None
+            return False
+        try:
+            summary = reader.meta_assist_state()
+        except SemanticGateClosed:
+            if not getattr(reader, 'en_meta_empty_assist_list', lambda: False)():
+                self._meta_assist_return_probe = None
+                return False
+            summary = None
+        if (summary is not None and hasattr(previous, 'attempts_before')
+                and (summary.attempt_capacity != previous.attempt_capacity
+                     or summary.remaining_attempts != previous.attempts_before - 1)):
+            self._meta_assist_return_probe = None
+            return False
+        key = (state.scene_handle, self._live_oracle.input_dispatch_count, summary)
+        prior = self._meta_assist_return_probe
+        now = time.monotonic()
+        if prior is None or key != prior[0] or state.generation < prior[1]:
+            self._meta_assist_return_probe = (key, state.generation, now)
+            return False
+        # Only a second advancing list after the transition can finish
+        # expected_end. If PreCombatUI mounts, ALAS owns its BACK_ARROW.
+        if state.generation == prior[1] or now - prior[2] < 0.8:
+            return False
+        self._meta_assist_return_probe = None
+        self._meta_precombat_start_receipt = None
+        self._meta_precombat_start_until = 0.0
+        return True
+
+    def _departing_meta_landing(self, frame):
+        """Keep an accepted home transition out of the next task's popup probes."""
+        prior = self._meta_home_receipt
+        owner = getattr(prior, "landing_owner", ())
+        if (not owner or prior.semantic_id != "meta/home" or self._login_flow.active
+                or self._campaign_context is not None or frame.generation <= prior.generation
+                or self.oracle.input_dispatch_count != self._meta_home_input_count):
+            return False
+        from ...oracle.meta import landing_owner
+        from ...oracle.errors import SemanticNavigationPending
+
+        reader = self._require_frame_observation_oracle()
+        state = reader.read_state()
+        if (state.generation != frame.generation or landing_owner(state) != owner
+                or {b.blocker_id for b in reader._blocking_rules(state, "ui/absence-probe")} != {"meta-entrance"}
+                or reader._blocking_rules(state, "meta/home")):
+            return False
+        target = reader._unique(state, "meta/home")
+        ui = reader.read_ui_state()
+        if (target.path != prior.path or target.bounds != prior.bounds or target.point != prior.point
+                or target.raycast_top is not None or ui.generation != frame.generation
+                or ui.skipped_count or ui.image_truncated or ui.snapshot.get("text_truncated") is not False
+                or ui.snapshot.get("toggle_truncated") is not False or ui.snapshot.get("error_count") != 0):
+            return False
+        try:
+            reader.meta_entrance_state()
+        except SemanticGateClosed:
+            return False
+        if time.monotonic() > self._meta_home_until:
+            raise SemanticNavigationPending("meta/home", prior, state.generation,
+                                            "META entrance still present after Home; no repeated input")
+        return True
+
     def _appear_meta(self, name, semantic_id):
+        if (self._meta_assist_active and name in ('BEACON_MY', 'BEACON_LIST', 'ASH_SHOWDOWN', 'ASH_START')
+                and not self._assist_list_ready(name)):
+            return False
+        if (name in ('GET_ITEMS_1', 'GET_ITEMS_2', 'GOTO_MAIN')
+                and self._meta_home_receipt is not None
+                and self.oracle.input_dispatch_count == self._meta_home_input_count
+                and time.monotonic() <= self._meta_home_until):
+            # Native ui_additional can probe rewards while the departing
+            # dossier still owns Main's return animation. Only hide that
+            # exact source, never an overlaid reward or another page.
+            prior = self._meta_home_receipt
+            state = self.oracle.read_state()
+            sources = self.oracle._matches(state, 'meta/home')
+            if (state.generation > prior.generation and len(sources) == 1
+                    and sources[0].path == prior.path and self.oracle.meta_page_visible()
+                    and all(r.blocker_id == 'meta-current-detail' for r in
+                            self.oracle._blocking_rules(state, 'ui/absence-probe'))
+                    and not self.oracle.award_info_page_visible()
+                    and not self.oracle.new_ship_reward_page_visible()):
+                return False
         if ((self._meta_beacon_active or self._meta_assist_active)
                 and name in ('ASH_SHOWDOWN', 'BEACON_LIST', 'DOSSIER_LIST',
                              'HELP_ENTER', 'BEACON_REWARD', 'BATTLE_START',

@@ -196,12 +196,50 @@ class OpsiShopAdapterPorts:
         reader._cn_tuning_card(selected[0], state, ui, after_scroll=after_scroll)
         return reader
 
+    def _verify_archive_debit(self, catalog, item, receipt, evidence):
+        """Wait for both publications on newer frames. There is no input in this loop."""
+        previous = receipt.generation
+        count = self.oracle.input_dispatch_count
+        stable = None
+        for _ in range(32):
+            time.sleep(.2)
+            self._package_gate()
+            reader = self._fresh_input_oracle()
+            if self.oracle.input_dispatch_count != count:
+                raise SemanticGateClosed('another action interrupted archive voucher verification')
+            try:
+                current = reader.archive_voucher_catalog()
+            except SemanticGateClosed:
+                stable = None
+                continue
+            if current.owner != catalog.owner or current.generation < previous:
+                raise SemanticGateClosed('archive voucher owner or generation changed')
+            if current.generation == previous:
+                continue
+            previous = current.generation
+            complete = current.after_one(catalog, item)
+            if evidence is not None:
+                selected = current.selection(item.canonical_name, item.index)
+                evidence['last_observed'] = dict(generation=previous, balance=current.balance,
+                                                 remaining=selected.remaining, sold_out=selected.sold_out)
+            if not complete:
+                stable = None
+                continue
+            if stable is not None:
+                if evidence is not None:
+                    evidence['verified_generations'] = [stable, previous]
+                return
+            stable = previous
+        raise SemanticGateClosed('archive voucher debit and inventory did not settle together')
+
     def purchase_operation_siren_voucher_item_once(
         self,
         index: int,
         expected_name: str,
         expected_price: int,
         expected_currency: str = "Voucher",
+        *,
+        evidence=None,
     ) -> ActionReceipt:
         """Exchange exactly one proven Operation Siren voucher item."""
 
@@ -210,12 +248,15 @@ class OpsiShopAdapterPorts:
             raise SemanticGateClosed(
                 "Operation Siren voucher Oil exchange is not qualified"
             )
-        before_items = self.oracle._retry_transition_read(
-            self.oracle.operation_siren_voucher_items,
-            attempts=8,
-            interval_seconds=0.2,
-        )
-        before = next((item for item in before_items if item.index == index), None)
+        archive = expected_name.startswith('LoggerArchiveT')
+        if archive:
+            catalog = self.oracle._retry_transition_read(
+                lambda: self._fresh_input_oracle().archive_voucher_catalog(), attempts=8, interval_seconds=.2)
+            before = catalog.selection(expected_name, index)
+        else:
+            before_items = self.oracle._retry_transition_read(
+                self.oracle.operation_siren_voucher_items, attempts=8, interval_seconds=0.2)
+            before = next((item for item in before_items if item.index == index), None)
         if before is None:
             raise SemanticGateClosed("selected Operation Siren voucher item is absent")
         if (
@@ -228,7 +269,7 @@ class OpsiShopAdapterPorts:
             )
         if before.sold_out or before.remaining <= 0:
             raise SemanticGateClosed("selected Operation Siren voucher item is sold out")
-        before_currency = self.oracle._retry_transition_read(
+        before_currency = catalog.balance if archive else self.oracle._retry_transition_read(
             self.oracle.operation_siren_voucher_currency,
             attempts=8,
             interval_seconds=0.2,
@@ -241,10 +282,15 @@ class OpsiShopAdapterPorts:
         tuning = (expected_name in ("TuningOffenseT2", "TuningSurvivalT2")
                   and self.oracle.fingerprint.package == "com.bilibili.azurlane")
         reader = self._prepare_cn_tuning_card(before) if tuning else self.oracle
+        if archive and evidence is not None:
+            evidence['before'] = dict(generation=catalog.generation, balance=before_currency,
+                                      remaining=before.remaining, total=before.total, icon=before.icon_sprite)
         try:
-            reader.click_operation_siren_voucher_item(
+            opened = reader.click_operation_siren_voucher_item(
                 index, expected_name, expected_price, expected_currency
             )
+            if archive:
+                self._record_direct_action('opsi_archive', opened)
         except ObserverTransportError:
             if self.oracle.operation_siren_voucher_purchase_dialog_quantity(
                 before.display_name, before.icon_sprite
@@ -278,9 +324,22 @@ class OpsiShopAdapterPorts:
             if tuning:
                 return self._fresh_input_oracle().click_operation_siren_voucher_purchase_confirm(
                     before.display_name, before.icon_sprite, 1, tuning_offer=before, tuning_balance=before_currency)
+            if archive:
+                current = self._fresh_input_oracle()
+                state, ui = current.read_state(), current.read_ui_state()
+                if (state.generation != ui.generation or state.generation <= catalog.generation
+                        or state.snapshot['pid'] != catalog.owner[1] or ui.image_truncated or ui.skipped_count
+                        or ui.snapshot.get('text_truncated') is not False
+                        or current._blocking_rules(state, 'os/voucher/purchase/confirm')):
+                    raise SemanticGateClosed('archive voucher confirmation is not current or actionable')
+                return current.click_operation_siren_voucher_purchase_confirm(before.display_name, before.icon_sprite, 1)
             return self.oracle.click_operation_siren_voucher_purchase_confirm(before.display_name, before.icon_sprite, 1)
 
         receipt = self._dispatch_mutation("shop.purchase", confirm)
+        if archive:
+            self._record_direct_action('opsi_archive', receipt)
+            if evidence is not None:
+                evidence['confirmation_generation'] = receipt.generation
         deadline = time.monotonic() + 120.0
         while True:
             try:
@@ -298,6 +357,9 @@ class OpsiShopAdapterPorts:
                 if self.oracle.award_info_page_visible():
                     self.oracle.click_exercise_award_info_close()
                     time.sleep(0.5)
+                if archive:
+                    self._verify_archive_debit(catalog, before, receipt, evidence)
+                    return receipt
                 try:
                     after_items = self.oracle._retry_transition_read(
                         self.oracle.operation_siren_voucher_items,

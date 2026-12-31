@@ -14,5 +14,19 @@
 .diagnostics pre {font:12px/1.85 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;margin:0;padding:14px 16px;background:var(--surface-muted);border:1px solid var(--border);border-radius:9px;height:clamp(220px,34vh,460px)}
 .diagnostic-clean {border-top:1px solid var(--border);padding-top:16px;display:flex;align-items:flex-start;gap:12px;flex-direction:column}
 .diagnostic-clean .button {color:var(--red)}
+.recovery-replay {display:grid;gap:10px;min-width:0;padding:14px;border:1px solid var(--border);border-radius:10px}
+.recovery-choice {display:flex;flex-wrap:wrap;align-items:end;gap:10px}
+.recovery-choice label {display:grid;gap:7px;font-size:13px;flex:1 1 220px;min-width:0}
+.recovery-replay p {font-size:13px;line-height:1.6;margin:0}
+.recovery-replay [role="alert"],.recovery-events b {color:var(--red)}
+.recovery-summary {display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;font-weight:600}
+.recovery-events {padding:0;margin:0;list-style:none;max-height:240px;overflow:auto}
+.recovery-events li {display:flex;align-items:baseline;gap:12px;border-top:1px solid var(--border);padding:9px 0;font-size:13px}
+.recovery-events li>span {min-width:44px;font-variant-numeric:tabular-nums}
+.recovery-events span,.recovery-events p {color:var(--muted)}
+.recovery-events li strong {font-weight:600}
+.recovery-events details {margin-top:4px}
+.recovery-events summary {cursor:pointer;color:var(--accent);font-weight:500}
+.recovery-events details p {font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 @container (max-width:780px){.diagnostic-grid {grid-template-columns:minmax(0,1fr)}}
 @container (max-width:430px){.diagnostic-fields {grid-template-columns:minmax(0,1fr)}}

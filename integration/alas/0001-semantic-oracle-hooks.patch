@@ -9135,7 +9135,7 @@ index efde4241b65caf4ececd7bcba32c13f50860dd20..31a20c12849ac27184ce5e8686ffe83c
              config.update({name: code})
              config_yaml = yaml.safe_dump(config)
 diff --git a/module/storage/storage.py b/module/storage/storage.py
-index 62be757ff5a1f3b725064b665ed41b77c7d3a27d..13019f8cd38ae80d06c432f9f249993518418cf7 100644
+index 62be757ff5a1f3b725064b665ed41b77c7d3a27d..8f9058dd47914f6faf9f6386f3552e19da48d050 100644
 --- a/module/storage/storage.py
 +++ b/module/storage/storage.py
 @@ -55,6 +55,7 @@ class StorageHandler(StorageUI):
@@ -9197,7 +9197,7 @@ index 62be757ff5a1f3b725064b665ed41b77c7d3a27d..13019f8cd38ae80d06c432f9f2499935
                  logger.info('No more boxes on this page, stop')
                  break
  
-@@ -224,8 +232,19 @@ class StorageHandler(StorageUI):
+@@ -224,8 +232,21 @@ class StorageHandler(StorageUI):
              else:
                  self.device.screenshot()
  
@@ -9208,6 +9208,8 @@ index 62be757ff5a1f3b725064b665ed41b77c7d3a27d..13019f8cd38ae80d06c432f9f2499935
 +                from alas_headless.oracle.storage import StorageMaterialItemsPending
 +                try:
 +                    box_button = semantic_adapter.storage_box_candidate(rarity)
++                    if hasattr(box_button, 'for_requested_quantity'):
++                        box_button = box_button.for_requested_quantity(amount - used)
 +                except StorageMaterialItemsPending as exc:
 +                    pending_observation = exc
 +                    continue
@@ -9219,7 +9221,7 @@ index 62be757ff5a1f3b725064b665ed41b77c7d3a27d..13019f8cd38ae80d06c432f9f2499935
              if sim > 0.9:
                  used += self._storage_use_one_box(box_button, amount)
                  continue
-@@ -315,7 +334,13 @@ class StorageHandler(StorageUI):
+@@ -315,7 +336,13 @@ class StorageHandler(StorageUI):
          ])
          self.wait_until_stable(MATERIAL_STABLE_CHECK)
  
@@ -11075,7 +11077,7 @@ index eb70e603234ef6e29a5f9e2fc21b9d435733f077..fcabbdc23497c1411da49ba6115365e1
              self.ensure_no_zone_pinned()
              self.globe_update()
 diff --git a/module/os/globe_operation.py b/module/os/globe_operation.py
-index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82baaa7a152b 100644
+index a4642f6703aa6ccef9d272a852e284da0b518343..f937644852fd2295729bf7ede1aff0d6931630b2 100644
 --- a/module/os/globe_operation.py
 +++ b/module/os/globe_operation.py
 @@ -1,3 +1,5 @@
@@ -11147,7 +11149,7 @@ index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82ba
          confirm_timer = Timer(1, count=2).start()
          unpinned = 0
          for _ in self.loop():
-@@ -350,6 +387,94 @@ class GlobeOperation(ActionPointHandler):
+@@ -350,6 +387,143 @@ class GlobeOperation(ActionPointHandler):
              in: is_zone_pinned
              out: is_in_map
          """
@@ -11169,13 +11171,61 @@ index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82ba
 +                    from alas_headless.oracle.errors import SemanticStrongholdEntryLocked
 +                    raise SemanticStrongholdEntryLocked(zone.zone_id)
 +                raise OSExploreError
-+            semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
++            entry = semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
 +            from alas_headless.oracle.errors import SemanticSnapshotStale
 +            last_stale = None
++            observe_transfer = getattr(semantic_adapter, 'operation_siren_zone_transfer_with_dock', None)
++            if observe_transfer is None:
++                observe_transfer = getattr(semantic_adapter, 'operation_siren_zone_transfer', None)
++            auto_arrival = False
++            arrival_timer = Timer(600, count=1).start()
++            phase = None
++            dock_seen = False
 +            for attempt in range(80):
 +                self.device.sleep(0.25)
 +                try:
 +                    self.device.screenshot()
++                    # Entering a named zone can start an automatic battle before
++                    # the first unobstructed map. Observe the client until it
++                    # yields to ALAS' map or reward handlers. Never re-enter.
++                    while entry_name and observe_transfer is not None:
++                        activity = observe_transfer(entry, entry_name, previously_active=auto_arrival)
++                        if not activity:
++                            break
++                        if arrival_timer.reached():
++                            raise OSExploreError('Automatic battle did not settle during zone entrance')
++                        auto_arrival = True
++                        if activity != phase:
++                            phase = activity
++                            logger.info(f'Automatic activity during zone entrance: {phase}')
++                            self.device.stuck_record_clear()
++                        if phase == 'dock-full':
++                            # The map is already mounted behind the modal. Let
++                            # the same Retirement handler as auto search choose
++                            # the action. Never press the entrance a second time.
++                            if dock_seen:
++                                raise OSExploreError('Repeated dock prompt before zone arrival')
++                            dock_seen = True
++                            self.device.sleep(0.25)
++                            self.device.screenshot()
++                            self.handle_retirement()
++                            for _ in range(60):
++                                self.device.sleep(0.25)
++                                self.device.screenshot()
++                                if semantic_adapter.operation_siren_zone_dock_step(entry, entry_name):
++                                    if not self.handle_retirement():
++                                        raise OSExploreError('Dock visit was not completed')
++                                    self.device.screenshot()
++                                    semantic_adapter.operation_siren_zone_dock_step(
++                                        entry, entry_name, completed=True)
++                                    break
++                            else:
++                                raise OSExploreError('Dock visit did not open')
++                            continue
++                        if phase == 'PAUSE':
++                            self.device.stuck_record_add('PAUSE')
++                        self.device.sleep(1)
++                        self.device.screenshot()
 +                    map_visible = semantic_adapter.operation_siren_map_visible()
 +                except SemanticSnapshotStale as exc:
 +                    if exc.input_outcome_uncertain:
@@ -11188,7 +11238,7 @@ index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82ba
 +                last_stale = None
 +                if map_visible:
 +                    return
-+                if self.handle_action_point(zone=zone, pinned=pinned):
++                if not auto_arrival and self.handle_action_point(zone=zone, pinned=pinned):
 +                    if managed_hold:
 +                        raise OSExploreError('Unexpected AP panel during managed stronghold travel')
 +                    # The AP panel dismisses the selected-zone float panel.
@@ -11207,7 +11257,7 @@ index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82ba
 +                            except SemanticOracleError:
 +                                continue
 +                            if state.zone_type == special_types[pinned]:
-+                                semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
++                                entry = semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
 +                                break
 +                        else:
 +                            raise OSExploreError(
@@ -11217,7 +11267,7 @@ index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82ba
 +                    # Normal zones can be selected again through the modeled
 +                    # globe camera after the AP panel closes.
 +                    self.globe_focus_to(zone)
-+                    semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
++                    entry = semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
 +                    continue
 +                # Reuse the same native event/popup handlers as the pixel
 +                # branch. A first-visit story can cover an already-entered
@@ -11228,13 +11278,14 @@ index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82ba
 +                    continue
 +                if self.appear_then_click(AUTO_SEARCH_REWARD, offset=(50, 50), interval=3):
 +                    continue
-+                if not managed_hold and attempt and attempt % 20 == 0:
++                if (not managed_hold and not auto_arrival and attempt and attempt % 20 == 0
++                        and semantic_adapter.operation_siren_globe_visible()):
 +                    # The client can swallow the first exact entrance click
 +                    # while closing the previous special-zone transition.
 +                    # Match the bounded retry semantics of the legacy path,
 +                    # but re-prove the pinned typed control before every tap.
 +                    logger.info('Retry exact typed zone entrance')
-+                    semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
++                    entry = semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
 +            if last_stale is not None:
 +                raise last_stale
 +            raise OSExploreError(f'Unable to enter typed zone {zone}')
@@ -13400,7 +13451,7 @@ index 55851de59cc5d9c99cb08559b842f1677b62f08c..71985ddbe6980b3ba6d512f5f85fdd85
          self.view.predict()
          self.radar.predict(self.device.image)
 diff --git a/module/os/map.py b/module/os/map.py
-index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483704eff34 100644
+index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b350e5bfb666935158e99244c7adb9f1485b0557 100644
 --- a/module/os/map.py
 +++ b/module/os/map.py
 @@ -2,18 +2,20 @@ import time
@@ -13627,7 +13678,26 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
              logger.info('In zone 22, 44, 154, skip running first auto search')
              self.handle_ash_beacon_attack()
          else:
-@@ -116,16 +277,25 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -85,6 +246,18 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+         """
+         Get current zone from globe map. See OSMapOperation.get_current_zone()
+         """
++        # zone_init has waited for the local map to settle. A File Zones
++        # room has no ordinary zone number and its current pin is Back,
++        # not Enter. Use the same special-zone exit as os_init. map_exit
++        # initializes the returned map before handing it back to ALAS.
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if getattr(semantic_adapter, 'operation_siren_retained_archive', lambda: False)():
++            logger.warning('Exit retained File Zones before resolving the current zone')
++            self.map_exit()
++            if self.config.task.command == 'OpsiArchive':
++                from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                raise AlasSemanticActionDeferred('已退出遗留的档案海域，本次延后档案任务，未重新进入')
++            return self.zone
+         self.os_map_goto_globe(unpin=False)
+         self.globe_update()
+         self.zone = self.get_globe_pinned_zone()
+@@ -116,16 +289,25 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
          """
          zone = self.name_to_zone(zone)
          logger.hr(f'Globe goto: {zone}')
@@ -13654,7 +13724,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
          # MAP_EXIT
          if self.is_in_special_zone():
              self.map_exit()
-@@ -134,12 +304,33 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -134,12 +316,33 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
              self.os_map_goto_globe()
          # IN_GLOBE
          # self.ensure_no_zone_pinned()
@@ -13690,7 +13760,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                  return False
          self.zone_type_select(types=types)
          self.globe_enter(zone)
-@@ -225,25 +416,28 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -225,25 +428,28 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
          Returns:
              bool: If repaired.
          """
@@ -13723,7 +13793,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                          'continue OS exploration')
              self.hp_reset()
              return False
-@@ -297,18 +491,41 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -297,18 +503,41 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
                      'the low resolve debuff')
          return False
  
@@ -13767,7 +13837,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
              logger.info('Current fleet is afflicted with '
                          'the low resolve debuff')
              self.fleet_resolve(revert)
-@@ -426,7 +643,24 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -426,7 +655,24 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
          logger.hr('After auto search', level=2)
          solved = False
          solved |= self.handle_fleet_emp_debuff()
@@ -13793,7 +13863,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
          logger.info(f'Handle after auto search finished, solved={solved}')
          return solved
  
-@@ -530,14 +764,33 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -530,14 +776,33 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
                  continue
              if self.combat_appear():
                  self.on_auto_search_battle_count_add()
@@ -13829,7 +13899,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                          success = False
                          logger.warning('Fleet died, stop auto search')
                          continue
-@@ -566,11 +819,21 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -566,11 +831,21 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
                  logger.info('Auto search interrupted')
                  self.config.task_stop()
  
@@ -13852,7 +13922,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                  pause = self.is_combat_executing()
                  if pause:
                      self.device.click(pause)
-@@ -579,18 +842,28 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -579,18 +854,28 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
                      pause_interval.reset()
                      in_main_timer.reset()
                      continue
@@ -13884,7 +13954,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                  in_main_timer.reset()
                  continue
              if self.ui_additional():
-@@ -668,6 +941,81 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -668,6 +953,81 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
              bool: If cleared
          """
          logger.hr('Clear question', level=2)
@@ -13966,7 +14036,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
          for _ in range(3):
              grid = self.radar.predict_question(self.device.image, in_port=self.zone.is_port)
              if grid is None:
-@@ -726,7 +1074,10 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -726,7 +1086,10 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
              int: Number of finished combat
          """
          if rescan is None:
@@ -13978,7 +14048,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
          if rescan is True:
              rescan = 'full'
          self.handle_ash_beacon_attack()
-@@ -745,7 +1096,17 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -745,7 +1108,17 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
                  drop.add(self.device.image)
  
                  self.hp_reset()
@@ -13997,7 +14067,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                  if after_auto_search:
                      if self.is_in_task_explore and not self.zone.is_port:
                          prev = self.zone
-@@ -759,7 +1120,16 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -759,12 +1132,31 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
              self._solved_fleet_mechanism = False
              if question:
                  self.clear_question(drop=drop)
@@ -14015,7 +14085,22 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                  self.map_rescan(rescan_mode=rescan, drop=drop)
  
              if drop.count == 1:
-@@ -781,7 +1151,17 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+                 drop.clear()
+ 
++        # An archive puzzle with no searchable event keeps the same file
++        # selected. Another checkout would wait for a new destination forever.
++        if (semantic_empty and not finished_combat and not question and not rescan
++                and self.config.task.command == 'OpsiArchive'
++                and getattr(semantic_session, 'operation_siren_retained_archive', lambda: False)()):
++            from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++            logger.warning('File Zones auto search found no target. Exit before deferring this archive')
++            self.map_exit()
++            raise AlasSemanticActionDeferred('档案海域没有可自动搜索的目标，已退出并延后档案任务，未重复定位')
++
+         return finished_combat
+ 
+     _solved_map_event = set()
+@@ -781,7 +1173,17 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
          self._solved_map_event = set()
          self._solved_fleet_mechanism = False
          self.clear_question()
@@ -14034,7 +14119,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
  
      def map_rescan_current(self, drop=None):
          """
-@@ -823,6 +1203,14 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -823,6 +1225,14 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
          if 'is_akashi' not in self._solved_map_event and grids and grids[0].is_akashi:
              grid = grids[0]
              logger.info(f'Found Akashi on {grid}')
@@ -14642,60 +14727,34 @@ index 57cebef15affe76c13e8c87539b41fa87c9b09c4..be9eecc7bad46e23545ac6298067d5d3
 +            if semantic_adapter is not None:
 +                semantic_adapter.end_meta_assist()
 diff --git a/module/os_shop/port_shop.py b/module/os_shop/port_shop.py
-index 88db8530bfb1a864bd650f21636d0586bd2b2797..e69ce612aa8a1924946b20b6b7a53283525c094b 100644
+index 88db8530bfb1a864bd650f21636d0586bd2b2797..9b005d21ab1bd46bc76b2ef8cb57b80f906d54d5 100644
 --- a/module/os_shop/port_shop.py
 +++ b/module/os_shop/port_shop.py
-@@ -1,6 +1,6 @@
- from typing import List
+@@ -1,5 +1,6 @@
+-from typing import List
++from typing import List, Union
  
--from module.base.button import ButtonGrid
-+from module.base.button import Button, ButtonGrid
++from alas_headless.adapter.opsi_port_items import SemanticPortItem, port_items
+ from module.base.button import ButtonGrid
  from module.base.decorator import cached_property
  from module.base.template import Template
- from module.logger import logger
-@@ -14,6 +14,12 @@ from module.statistics.utils import load_folder
+@@ -119,11 +120,17 @@ class PortShop(OSStatus, OSShopUI, Selector, MapEventHandler):
  
+         return None
  
- class PortShop(OSStatus, OSShopUI, Selector, MapEventHandler):
-+    def _semantic_unified_os_shop(self):
+-    def scan_all(self) -> List[Item]:
+-        """
+-        Returns:
+-            list[Item]:
+-        """
++    def scan_all(self) -> List[Union[Item, SemanticPortItem]]:
++        """Return the original selector's rows for the current shop."""
 +        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
-+        if semantic_adapter is None:
-+            return None
-+        return semantic_adapter.operation_siren_shop_items()
-+
-     @cached_property
-     def TEMPLATES(self) -> List[Template]:
-         TEMPLATES = []
-@@ -124,6 +130,35 @@ class PortShop(OSStatus, OSShopUI, Selector, MapEventHandler):
-         Returns:
-             list[Item]:
-         """
-+        records = self._semantic_unified_os_shop()
-+        if records is not None:
-+            logger.info(f'Unified OpsiShop: {len(records)} items')
-+            items = []
-+            synthetic = __import__('numpy').zeros((720, 1280, 3), dtype=__import__('numpy').uint8)
-+            for record in records:
-+                bounds = record.bounds
-+                button = Button(
-+                    area=(int(bounds.left), int(bounds.top), int(bounds.right), int(bounds.bottom)),
-+                    color=(0, 0, 0),
-+                    button=(int(bounds.left), int(bounds.top), int(bounds.right), int(bounds.bottom)),
-+                    name=f'OS_SHOP_SEMANTIC_{record.index}',
-+                )
-+                item = Item(synthetic, button)
-+                item.is_valid = True
-+                item.name = record.canonical_name
-+                item.amount = record.amount
-+                item.count = record.remaining
-+                item.total_count = record.total
-+                item.cost = record.currency
-+                item.price = record.price
-+                item.shop_index = record.index // 5
-+                item.scroll_pos = float(record.index // 5)
-+                item.semantic_index = record.index
-+                items.append(item)
-+            logger.info(f'Unified OpsiShop currency: {getattr(self.device, "semantic_adapter").operation_siren_shop_currency()}')
++        if semantic_adapter is not None:
++            records = semantic_adapter.operation_siren_shop_items()
++            items = port_items(records)
++            logger.info(f'Unified OpsiShop: {len(items)} items')
++            logger.info(f'Unified OpsiShop currency: {semantic_adapter.operation_siren_shop_currency()}')
 +            logger.info(f'Unified OpsiShop items: {[str(item) for item in items]}')
 +            return items
 +
@@ -14903,7 +14962,7 @@ index 0a7d8dccea50a637d67d49512045ab11cb0a75f7..ec7e0839fb9a520676b5bf102d5308f5
                       offset=(200, 20), retry_wait=3, skip_first_screenshot=True)
          self.os_globe_goto_map()
 diff --git a/module/os/tasks/daily.py b/module/os/tasks/daily.py
-index 51f17b9a806e1690174e7106499eaecf55d98a3d..611329b98736e7bf0c6dd860f8c7f7399cc8bad3 100644
+index 51f17b9a806e1690174e7106499eaecf55d98a3d..28eead64368408338fedf8683536229589d0b9fa 100644
 --- a/module/os/tasks/daily.py
 +++ b/module/os/tasks/daily.py
 @@ -1,5 +1,7 @@
@@ -14914,7 +14973,29 @@ index 51f17b9a806e1690174e7106499eaecf55d98a3d..611329b98736e7bf0c6dd860f8c7f739
  from module.logger import logger
  from module.os.map import OSMap
  
-@@ -59,14 +61,23 @@ class OpsiDaily(OSMap):
+@@ -51,7 +53,20 @@ class OpsiDaily(OSMap):
+             self.os_order_execute(
+                 recon_scan=False,
+                 submarine_call=self.config.OpsiFleet_Submarine and result != 'pinned_at_archive_zone')
+-            self.run_auto_search(question, rescan)
++            finished_combat = self.run_auto_search(question, rescan)
++            # Daily can pin an existing File Mission even with Archive
++            # disabled. An empty search leaves that pin selected, so another
++            # checkout of the same row cannot produce a new destination.
++            session = getattr(self.device, 'semantic_adapter', None)
++            if (result == 'pinned_at_archive_zone' and session is not None
++                    and self.config.task.command == 'OpsiDaily'
++                    and type(finished_combat) is int and finished_combat == 0
++                    and session.operation_siren_auto_search_completed_empty()
++                    and session.operation_siren_retained_archive()):
++                from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                logger.warning('Daily File Mission has no searchable target. Exit before deferring')
++                self.map_exit()
++                raise AlasSemanticActionDeferred('日常任务进入的档案海域无可搜索目标，已退出并延后大世界日常，未重复定位')
+             self.handle_after_auto_search()
+             count += 1
+             self.config.check_task_switch()
+@@ -59,14 +74,23 @@ class OpsiDaily(OSMap):
          return count
  
      def os_daily(self):
@@ -14939,7 +15020,7 @@ index 51f17b9a806e1690174e7106499eaecf55d98a3d..611329b98736e7bf0c6dd860f8c7f739
          while True:
              # If unable to receive more dailies, finish them and try again.
              success = self.os_mission_overview_accept()
-@@ -75,11 +86,20 @@ class OpsiDaily(OSMap):
+@@ -75,11 +99,20 @@ class OpsiDaily(OSMap):
              # need to confirm that the animation has ended,
              # or it will click on MAP_GOTO_GLOBE
              self.zone_init()

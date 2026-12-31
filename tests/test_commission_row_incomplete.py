@@ -64,6 +64,34 @@ def test_tab_click_refreshes_window_only_after_accepted_input(monkeypatch):
     assert adapter._commission_context.passive_transition_until == 62.
 
 
+@pytest.mark.parametrize('case', ['ok', 'other_tab', 'stale', 'ambiguous', 'expired'])
+def test_session_waits_only_for_newly_selected_tab_rows(monkeypatch, case):
+    from types import SimpleNamespace as NS
+    from alas_headless.adapter.semantic import session_tasks
+    from alas_headless.oracle.errors import SemanticCommissionViewportPending, SemanticNavigationPending
+    adapter = Mock()
+    receipt = NS(semantic_id='commission/nav/urgent', generation=10)
+    adapter._commission_context = NS(tab_receipt=receipt, passive_transition_until=0 if case == 'expired' else 20)
+    oracle = adapter._require_frame_observation_oracle.return_value
+    oracle.read_state.side_effect = [NS(generation=g) for g in ([10] if case == 'stale' else [11, 12, 13, 14])]
+    oracle.image_selected.return_value = case != 'other_tab'
+    err = SemanticGateClosed('ambiguous') if case == 'ambiguous' else SemanticCommissionViewportPending()
+    def row(name):
+        return NS(index=3, name=name, level=15, status='pending', type_sprite='daily', button=NS(bounds=None))
+    adapter.commission_rows.side_effect = [err, (row('IV'),), (row('III'),), (row('III'),)]
+    session = NS(open=lambda: adapter, refresh_frame=Mock())
+    monkeypatch.setattr(session_tasks.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(session_tasks.time, 'monotonic', lambda: 10.)
+    if case == 'ok':
+        assert session_tasks.SessionTasksPorts.commission_rows(session)[0].name == 'III'
+        assert session.refresh_frame.call_count == 3
+    else:
+        with pytest.raises(SemanticNavigationPending if case == 'expired' else SemanticGateClosed):
+            session_tasks.SessionTasksPorts.commission_rows(session)
+        session.refresh_frame.assert_not_called()
+    assert adapter._commission_context.tab_receipt is None
+
+
 def test_unclassified_row_failure_is_not_retried(monkeypatch):
     oracle = Mock()
     oracle.commission_rows.side_effect = SemanticGateClosed('ambiguous')

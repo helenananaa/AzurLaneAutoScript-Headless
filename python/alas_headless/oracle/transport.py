@@ -11,7 +11,8 @@ import time
 from typing import Any, Callable, Mapping, Optional, Sequence, Tuple
 from ..runtime_trace import RuntimeTraceRecorder
 from .contracts import AndroidPackageFingerprint, OBSERVER_SCHEMA
-from .errors import ObserverConnectionInterrupted, ObserverResponseTimeout, ObserverTransportError, SemanticGateClosed
+from .errors import (ObserverConnectionInterrupted, ObserverForwardRestored, ObserverPidOverlap,
+                     ObserverResponseTimeout, ObserverTransportError, SemanticGateClosed)
 
 _PLAIN_OBSERVER_READ_REQUESTS = (
     "GET /v1/snapshot\n", "GET /v1/buttons\n", "GET /v1/ui\n", "GET /v1/state\n",
@@ -287,6 +288,7 @@ class AdbObserverBridge:
         self.adb_server_port = adb_server_port
         self.command_timeout_seconds = command_timeout_seconds
         self.trace = trace
+        self.prefer_top_resumed = False
         self.pid: Optional[int] = None
         self.port: Optional[int] = None
         self.transport: Optional[TcpObserverTransport] = None
@@ -373,7 +375,7 @@ class AdbObserverBridge:
             return "forward-remove"
         if parts[:1] == ("forward",):
             return "forward-add"
-        if parts[:4] == ("shell", "dumpsys", "activity", "activities"):
+        if parts[:3] == ("shell", "dumpsys", "activity") and parts[3:4] in (("activities",), ("top-resumed",)):
             return "foreground-activity"
         if parts[:3] == ("shell", "dumpsys", "package"):
             return "package-metadata"
@@ -543,11 +545,13 @@ class AdbObserverBridge:
                 raise
             return self.transport.request(request_line)
 
-    def _restore_missing_observer_forward(self) -> bool:
+    def _restore_missing_observer_forward(self, *, require_missing_peer=False) -> bool:
         if self.pid is None or self.port is None or self.transport is None:
             return False
         old_local = "tcp:{0}".format(self.port)
         forwards = self._run(("forward", "--list"))
+        if require_missing_peer and any(len(row.split()) != 3 for row in forwards.splitlines() if row.strip()):
+            return False
         if any(
             len(parts) == 3 and parts[1] == old_local
             for parts in (line.split() for line in forwards.splitlines())
@@ -562,12 +566,14 @@ class AdbObserverBridge:
                 raise
             reconnected = True
             current_pid = self._run(("shell", "pidof", self.package))
+        if require_missing_peer and not reconnected:
+            return False
         if current_pid != str(self.pid):
             raise ObserverTransportError("game PID changed while restoring observer forward")
         port_text = self._run((
             "forward", "tcp:0", self._SOCKET_PREFIX + str(self.pid),
         ))
-        if not port_text.isdigit():
+        if not re.fullmatch(r"[1-9][0-9]{0,4}", port_text) or int(port_text) > 65535:
             raise ObserverTransportError("ADB did not return a forwarding port")
         previous = self.transport
         self.port = int(port_text)
@@ -585,8 +591,7 @@ class AdbObserverBridge:
             self.trace.emit("adb.observer-forward-restored", fields={"pid": self.pid})
         return True
 
-    def _reconnect_proven_missing_tcp_device(self, error: ObserverTransportError) -> bool:
-        """Reconnect only a missing configured TCP peer before a read retry."""
+    def _missing_tcp_device_error(self, error: ObserverTransportError) -> bool:
         address = re.fullmatch(r"(?:[^\s:/]+|\[[0-9a-fA-F:]+\]):([0-9]+)", self.serial)
         if address is None or not 1 <= int(address[1]) <= 65535:
             return False
@@ -596,8 +601,12 @@ class AdbObserverBridge:
         stderr = cause.stderr or ""
         if isinstance(stderr, bytes):
             stderr = stderr.decode("utf-8", errors="replace")
-        if re.search(r"\bdevice\s+['\"]?" + re.escape(self.serial)
-                     + r"['\"]?\s+not found\b", stderr) is None:
+        return re.search(r"\bdevice\s+['\"]?" + re.escape(self.serial)
+                         + r"['\"]?\s+not found\b", stderr) is not None
+
+    def _reconnect_proven_missing_tcp_device(self, error: ObserverTransportError) -> bool:
+        """Reconnect only a missing configured TCP peer before a read retry."""
+        if not self._missing_tcp_device_error(error):
             return False
         lines = self._run(("devices", "-l")).splitlines()
         headers = [i for i, line in enumerate(lines)
@@ -615,14 +624,13 @@ class AdbObserverBridge:
         # restart, device discovery/rebinding or game input is repeated here.
         return True
 
-    def foreground_component(self) -> str:
+    def _activity_dump(self, scope: str) -> str:
         for attempt in range(2):
             try:
-                output = self._run(
-                    ("shell", "dumpsys", "activity", "activities"),
+                return self._run(
+                    ("shell", "dumpsys", "activity", scope),
                     timeout_seconds=max(self.command_timeout_seconds, 30.0),
                 )
-                break
             except ObserverTransportError as exc:
                 cause = exc.__cause__
                 stderr = getattr(cause, 'stderr', b'') or b''
@@ -637,19 +645,70 @@ class AdbObserverBridge:
                 # same device/server after transient daemon recovery, keeping
                 # the failed command trace and every final foreground gate.
                 time.sleep(0.25)
+        raise ObserverTransportError("foreground activity query failed")
+
+    def foreground_component(self) -> str:
+        if self.prefer_top_resumed:
+            # MuMu 15 can crash system_server while walking the full TaskFragment
+            # tree. Request only the current ActivityRecord, never a cached one.
+            try:
+                output = self._activity_dump("top-resumed")
+            except ObserverTransportError as exc:
+                if not self._missing_tcp_device_error(exc):
+                    raise
+                self._recover_missing_local_peer()
+                raise
+            if not output:
+                self._recover_missing_local_peer()
+                return ""
+            if output.startswith("ACTIVITY MANAGER TOP-RESUMED"):
+                components = re.findall(r"(?m)^\s*mActivityComponent=([^\s/]+/[^\s/]+)\s*$", output)
+                states = re.findall(r"(?m)^\s*state=(\S+)", output)
+                if len(components) != 1 or states != ["RESUMED"]:
+                    return ""
+                component = components[0]
+                if self.pid is not None and component.startswith(self.package + "/"):
+                    processes = re.findall(r"(?m)^\s*app=ProcessRecord\{\S+\s+(\d+):([^/\s]+)/", output)
+                    if processes != [(str(self.pid), self.package)]:
+                        return ""
+                return component
+            # Older Android versions treat the argument as a component filter.
+            if not output.startswith("No activities match: top-resumed"):
+                return ""
+            self.prefer_top_resumed = False
+        output = self._activity_dump("activities")
         match = self._FOREGROUND_PATTERN.search(output)
         return match.group(1) if match else ""
+
+    def _recover_missing_local_peer(self) -> None:
+        # A daemon restart during dumpsys can produce an empty stdout before
+        # the next observer read has a chance to detect its lost forward.
+        # Neither an empty dump nor an old activity is evidence for input.
+        if (re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", self.serial)
+                and self._restore_missing_observer_forward(require_missing_peer=True)):
+            raise ObserverForwardRestored("ADB 已重连原实例，需要重新获取游戏状态")
 
     def package_pid(self) -> Optional[int]:
         """Return the exact package PID, or ``None`` when it is not running."""
 
-        pid_text = self._run(
-            ("shell", "pidof", self.package),
-            timeout_seconds=self._PACKAGE_PROCESS_TIMEOUT_SECONDS,
-        )
+        try:
+            pid_text = self._run(
+                ("shell", "pidof", self.package),
+                timeout_seconds=self._PACKAGE_PROCESS_TIMEOUT_SECONDS,
+            )
+        except ObserverTransportError as exc:
+            if self.prefer_top_resumed and self._missing_tcp_device_error(exc):
+                self._recover_missing_local_peer()
+            raise
         if not pid_text:
             return None
-        if not pid_text.isdigit():
+        # A cold login can briefly expose two processes with this exact
+        # package name. Neither PID authorizes input until the result is unique.
+        if re.fullmatch(r"[1-9][0-9]{0,9} [1-9][0-9]{0,9}", pid_text):
+            candidates = set(pid_text.split(" "))
+            if len(candidates) == 2 and str(self.pid) in candidates:
+                raise ObserverPidOverlap(self.pid)
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", pid_text):
             raise ObserverTransportError("expected exactly one numeric game PID")
         return int(pid_text)
 

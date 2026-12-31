@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Optional, Tuple
 from .contracts import (
     ActionReceipt,
@@ -15,29 +16,94 @@ from .contracts import (
 from .errors import SemanticGateClosed, SemanticOracleError
 
 
+@dataclass(frozen=True, kw_only=True)
+class MissionOverflowReceipt(ActionReceipt):
+    """Rows shown as unavailable by the game, preserving duplicates and short titles."""
+
+    overflow_items: Tuple[Tuple[str, int], ...]
+    dismissed_generation: int
+
+
+class MissionOverflowUnconfirmed(SemanticGateClosed):
+    """The game may have processed the tap. Preserve its notice, never replay it."""
+
+    def __init__(self, generation, items):
+        self.generation = generation
+        self.overflow_items = items
+        self.input_outcome_uncertain = True
+        super().__init__('mission overflow confirmation did not dismiss')
+
+
 class MissionOracle:
     """Mission operations sharing the oracle frame and input boundary."""
 
-    def _mission_overflow_prompt(self):
+    def inherited_mission_award(self, state, ui):
+        """Read-only identity of a mission award. Never grant a claim or dismissal."""
+        root = 'OverlayCamera/Overlay/UIMain/AwardInfoUI(Clone)'
+        page = 'UICamera/Canvas/UIMain/TaskScene(Clone)/'
+        if (state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('text_truncated') is not False
+                or ui.snapshot.get('toggle_truncated') is not False
+                or state.snapshot.get('pid') != self.fingerprint.expected_pid
+                or state.snapshot.get('package') != self.fingerprint.package
+                or not self.award_info_page_visible()):
+            raise SemanticGateClosed('mission award is incomplete')
+        close = self._unique(state, 'reward/award-info/close')
+        back = self._unique(state, 'task/page/back')
+        controls = [b for b in state.buttons if b.active_in_hierarchy]
+        prefix = root + '/items/items_scroll/content/'
+        names = [t for t in ui.texts if t.active_in_hierarchy and t.path.startswith(prefix)
+                 and t.path.endswith('/bg/name_mask/name')]
+        counts = [t for t in ui.texts if t.active_in_hierarchy and t.path.startswith(prefix)
+                  and t.path.endswith('/bg/icon_bg/count')]
+        icons = [i for i in ui.images if i.active_in_hierarchy and i.path.startswith(prefix)
+                 and i.path.endswith('/bg/icon_bg/icon')]
+        if (not close.actionable or close.path != root + '/items/close'
+                or not back.active_in_hierarchy or not back.path.startswith(page) or back.raycast_top is not False
+                or not close.raw.get('instance_id') or not back.raw.get('instance_id')
+                or self._blocking_rules(state, 'reward/award-info/close')
+                or any(b is not close and b.actionable for b in controls)
+                or not all(b.path == root or b.path.startswith((root + '/', page)) for b in controls)
+                or not names or len(names) != len(counts) or len(counts) != len(icons)
+                or not all(v.active_and_enabled and v.bounds and not v.truncated for v in names + counts + icons)
+                or not all(t.text.strip() for t in names) or not all(i.sprite for i in icons)
+                or not all(re.fullmatch(r'[1-9][0-9]*', t.text.strip()) for t in counts)):
+            raise SemanticGateClosed('mission award or owner changed')
+        return (state.scene_handle, close.raw['instance_id'], back.raw['instance_id'],
+                sorted(t.text for t in names), sorted(t.text for t in counts), sorted(i.sprite for i in icons))
+
+    def _mission_overflow_prompt(self, *, for_input=False):
         state = self.read_state()
         root = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/'
         if not any(b.active_in_hierarchy and b.path == root+'button_container/custom_button_1(Clone)'
                    for b in state.buttons):
             return None
         ui = self._stable_msgbox_ui_state(state)
+        if for_input and (
+            state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+            or ui.snapshot.get('text_truncated') is not False or ui.snapshot.get('toggle_truncated') is not False
+            or not self.fingerprint.expected_pid or state.snapshot.get('pid') != self.fingerprint.expected_pid
+            or self.fingerprint.package not in ('com.bilibili.azurlane', 'com.YoStarEN.AzurLane')
+        ):
+            raise SemanticGateClosed('mission overflow requires a complete current frame')
 
         def text(path):
-            values = [t.text for t in ui.texts if t.path == root+path
-                      and t.active_in_hierarchy and t.active_and_enabled and not t.truncated]
-            if len(values) > 1:
+            values = [t for t in ui.texts if t.path == root+path and t.active_in_hierarchy]
+            if len(values) > 1 or any(t.truncated or not t.active_and_enabled for t in values):
                 raise SemanticGateClosed('mission overflow text is ambiguous')
-            return re.sub(r'<[^>]*>', '', values[0]).strip() if values else None
+            return re.sub(r'<[^>]*>', '', values[0].text).strip() if values else None
 
-        message = text('item_panel/Text')
-        if message != '以下奖励因超出上限而无法获得，是否仍要领取？':
+        if self.fingerprint.package == 'com.YoStarEN.AzurLane':
+            expected = ('Resources or items that exceed the maximum limit will be lost. '
+                        'Do you still wish to continue?')
+            confirm, cancel = 'Confirm', 'Cancel'
+        else:
+            expected = '以下奖励因超出上限而无法获得，是否仍要领取？'
+            confirm, cancel = '确定', '取消'
+        if text('item_panel/Text') != expected:
             return None
-        if (''.join((text('button_container/custom_button_1(Clone)/pic') or '').split()) != '确定'
-                or ''.join((text('button_container/custom_button_2(Clone)/pic') or '').split()) != '取消'):
+        if (''.join((text('button_container/custom_button_1(Clone)/pic') or '').split()) != confirm
+                or ''.join((text('button_container/custom_button_2(Clone)/pic') or '').split()) != cancel):
             raise SemanticGateClosed('mission overflow choice labels are unsupported')
         # The modal must belong to the existing mission page. A similarly
         # worded mail or shop dialog does not acquire this task's authority.
@@ -57,19 +123,24 @@ class MissionOracle:
                 count = text(item_root[len(root):]+'icon_bg/count')
                 if count is None or re.fullmatch(r'[1-9][0-9]*', count) is None:
                     raise SemanticGateClosed('mission overflow item count is unsupported')
-                items.append((t.text.strip(), int(count)))
-        if not items:
-            raise SemanticGateClosed('mission overflow items are absent')
+                title = ' '.join(re.sub(r'<[^>]*>', '', t.text).split())
+                if not title:
+                    raise SemanticGateClosed('mission overflow item name is missing')
+                items.append((title, int(count)))
+        counts = {t.path for t in ui.texts if t.active_in_hierarchy and t.path.startswith(prefix)
+                  and t.path.endswith('/IconTpl/icon_bg/count')}
+        if not items or counts != {p[:-len('name')] + 'icon_bg/count' for p in item_paths}:
+            raise SemanticGateClosed('mission overflow item list is incomplete')
         return state, tuple(items)
 
     def mission_overflow_prompt_visible(self) -> bool:
         return self._mission_overflow_prompt() is not None
 
-    def click_mission_overflow_confirm(self) -> ActionReceipt:
-        prompt = self._mission_overflow_prompt()
+    def click_mission_overflow_confirm(self, *, observe=None, retry_read=None) -> MissionOverflowReceipt:
+        prompt = self._mission_overflow_prompt(for_input=True)
         if prompt is None:
             raise SemanticGateClosed('mission overflow prompt is absent')
-        state, _ = prompt
+        state, items = prompt
         path = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/button_container/custom_button_1(Clone)'
         choices = [b for b in state.buttons if b.path == path]
         if len(choices) != 1 or not choices[0].actionable:
@@ -77,6 +148,12 @@ class MissionOracle:
         target = choices[0]
         if target.point is None or target.bounds is None or not target.bounds.contains(target.point):
             raise SemanticGateClosed('mission overflow confirm point is not proven')
+        group = path.rsplit('/', 1)[0] + '/'
+        others = [b for b in state.buttons if b.active_in_hierarchy and b.path.startswith(group)
+                  and b is not target]
+        if (len(others) != 1 or others[0].path != group + 'custom_button_2(Clone)'
+                or not others[0].actionable or others[0].bounds.contains(target.point)):
+            raise SemanticGateClosed('mission overflow has unexpected choices')
         if not (0 <= round(target.point.x) < self.fingerprint.width
                 and 0 <= round(target.point.y) < self.fingerprint.height):
             raise SemanticGateClosed('mission overflow confirm is outside the screen')
@@ -86,17 +163,46 @@ class MissionOracle:
             raise SemanticGateClosed('mission overflow confirm is blocked')
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed('foreground changed before mission overflow confirm')
-        self._tap(round(target.point.x), round(target.point.y))
-        receipt = ActionReceipt('task/overflow/confirm', state.generation,
-                                target.point, target.bounds, target.path)
+        # The input lease was invalidated by the tap. Only fresh live
+        # observations may wait for the animation. The frozen reader cannot
+        # poll its own screenshot and must never dispatch the tap again.
+        read = self.read_state if observe is None else observe
+        wait = self._retry_transition_read if retry_read is None else retry_read
+        previous = state.generation
+        before = self.input_dispatch_count
+
         def completed():
-            after = self.read_state()
-            if after.generation <= state.generation or any(
-                    b.active_in_hierarchy and '/Msgbox(Clone)/' in b.path for b in after.buttons):
+            nonlocal previous
+            after = read()
+            if (after.snapshot.get('pid') != state.snapshot['pid']
+                    or after.snapshot.get('package') != state.snapshot['package']
+                    or after.scene_handle != state.scene_handle or after.generation < previous
+                    or self.input_dispatch_count != before + 1):
+                return None
+            previous = after.generation
+            active = [b for b in after.buttons if b.active_in_hierarchy]
+            if any(b.path == target.path and b.raw.get('instance_id') != target.raw.get('instance_id')
+                   for b in active):
+                return None
+            if (after.generation <= state.generation
+                    or any('/Msgbox(Clone)/' in b.path for b in active)):
                 raise SemanticGateClosed('mission overflow confirmation did not dismiss')
-            return True
-        self._retry_transition_read(completed, attempts=20, interval_seconds=0.25)
-        return receipt
+            if not any('/TaskScene(Clone)/' in b.path for b in active):
+                return None
+            return after.generation
+
+        try:
+            self._tap(round(target.point.x), round(target.point.y))
+            dismissed = wait(completed, attempts=20, interval_seconds=0.25)
+        except Exception as exc:
+            if self.input_dispatch_count == before:
+                raise
+            raise MissionOverflowUnconfirmed(state.generation, items) from exc
+        if dismissed is None:
+            raise MissionOverflowUnconfirmed(state.generation, items)
+        return MissionOverflowReceipt('task/overflow/confirm', state.generation,
+                                      target.point, target.bounds, target.path,
+                                      overflow_items=items, dismissed_generation=dismissed)
 
     @staticmethod
     def _mission_rows(state: OracleState, button_name: str) -> Tuple[ButtonState, ...]:

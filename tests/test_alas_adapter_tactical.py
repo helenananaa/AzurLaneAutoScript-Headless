@@ -68,13 +68,31 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
         receipt = adapter.click(NamedButton("POPUP_CONFIRM"))
         oracle.enabled_values['tactical/course/confirm'] = False
         oracle.tactical_slot_values = [SimpleNamespace(
-            slot=1, ship_id=818014, status=SimpleNamespace(value='running'))]
+            slot=1, ship_id=818014, status=SimpleNamespace(value='running'), remaining_seconds=7200)]
         self.assertEqual(adapter.click(NamedButton("POPUP_CONFIRM")), receipt)
         self.assertEqual(oracle.click_calls, ['tactical/course/confirm'])
 
         oracle.tactical_slot_values = []
         with self.assertRaises(SemanticGateClosed):
             adapter.click(NamedButton("POPUP_CONFIRM"))
+
+    def test_same_visible_confirmation_cannot_start_a_second_course(self):
+        from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+        oracle = FakeOracle()
+        adapter = AlasSemanticAdapter(oracle, lambda: None, tactical_assign_budget=2)
+        adapter.begin_tactical()
+        oracle.enabled_values['tactical/course/confirm'] = True
+        adapter.click(NamedButton('POPUP_CONFIRM_TACTICAL'))
+        adapter._commission_context.tactical_confirmed_at -= 13
+        with self.assertRaises(AlasSemanticActionDeferred):
+            adapter.click(NamedButton('POPUP_CONFIRM'))
+        self.assertEqual(oracle.click_calls, ['tactical/course/confirm'])
+        self.assertEqual(adapter._action_ledger.remaining('tactical.assign'), 1)
+        oracle.tactical_book_values = [SimpleNamespace(position=1, selected=True, count=6)]
+        adapter.click(NamedButton('TACTICAL_CLASS_START'))
+        adapter.click(NamedButton('POPUP_CONFIRM_TACTICAL'))
+        self.assertEqual(oracle.click_calls, ['tactical/course/confirm', 'tactical/book/start',
+                                              'tactical/course/confirm'])
 
     def test_tactical_assignment_budget_is_spent_only_on_course_confirm(self):
         oracle = FakeOracle()

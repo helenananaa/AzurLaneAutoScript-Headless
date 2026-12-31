@@ -79,3 +79,55 @@ def test_unknown_mount_or_changed_input_does_not_acknowledge_an_exit(damage):
     with pytest.raises(SemanticGateClosed):
         session.click('GOTO_MAIN')
     assert not backend.taps
+
+
+@pytest.mark.parametrize('change', ['same-menu', 'home', 'loading', 'expired', 'popup', 'duplicate',
+                                    'fresh-input', 'new-task', 'no-exit'])
+def test_os_exit_and_menu_links_do_not_double_press_the_departing_menu(change):
+    from tests.test_campaign_back_native_navigation import advance
+
+    backend, session = exit_session()
+    adapter = session.open()
+    if change == 'same-menu':
+        # Let the real page resolver identify both GOTO_MAIN edges.
+        del adapter._goto_main_target
+    if change == 'no-exit':
+        adapter._operation_siren_exit_handoff = None
+    back = next(b for b in backend.buttons['buttons'] if b['name'] == 'back_button')
+    back['raycast_top'] = True
+    advance(backend)
+    session.refresh_frame()
+    backend.on_tap = lambda: advance(backend, arrived=change == 'home')
+    try:
+        first = session.click('GOTO_MAIN')
+        assert first.semantic_id == 'campaign-menu/page/back' and len(backend.taps) == 1
+        lease = adapter._main_navigation_pending
+        if change == 'expired':
+            adapter._main_navigation_pending = (first, lease[1], time.monotonic() - 1)
+        elif change == 'fresh-input':
+            adapter._live_oracle._mark_input_dispatched()
+        elif change == 'new-task':
+            adapter.reset_task_state()
+        elif change in ('popup', 'loading', 'duplicate'):
+            extra = {
+                'popup': make_button('confirm', 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/button_container/confirm'),
+                'loading': make_button('Loading(Clone)', 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)'),
+                'duplicate': dict(back),
+            }[change]
+            backend.buttons['buttons'].append(extra)
+            backend.buttons['button_count'] += 1
+        for part in backend.snapshot, backend.buttons, backend.ui:
+            part['generation'] += 4
+        session.refresh_frame()
+        if change in ('fresh-input', 'no-exit', 'new-task'):
+            assert session.click('GOTO_MAIN').generation > first.generation
+            assert len(backend.taps) == 2
+        elif change in ('same-menu', 'home', 'loading'):
+            assert session.click('GOTO_MAIN') is first
+            assert len(backend.taps) == 1 and adapter._main_navigation_pending == lease
+        else:
+            with pytest.raises(SemanticGateClosed):
+                session.click('GOTO_MAIN')
+            assert len(backend.taps) == 1
+    finally:
+        session.close()

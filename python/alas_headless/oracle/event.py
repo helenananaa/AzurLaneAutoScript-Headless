@@ -20,6 +20,47 @@ from .errors import SemanticGateClosed, SemanticTargetMissing
 class EventOracle:
     """Event operations sharing the oracle frame and input boundary."""
 
+    def _black_sun_home_proven(self, state: OracleState) -> bool:
+        """The CN activity summary can open immediately after the login bulletin."""
+        target = 'event/black-sun/home'
+        root = 'UICamera/Canvas/UIMain/BlackSunCoreActivityUI(Clone)/'
+        top = root + 'adapt/TopPage/top/'
+        main = root + 'page_list/BlackSunMainPage(Clone)/bg/'
+        buttons = self._matches(state, target)
+        if self.fingerprint.package != 'com.bilibili.azurlane' or len(buttons) != 1:
+            return False
+        home = buttons[0]
+        bounds = home.bounds
+        if (home.path != top + 'btn_home' or not bounds or not home.point
+                or not home.active_in_hierarchy or not home.active_and_enabled or not home.interactable
+                or home.raycast_top is False or not bounds.contains(home.point)
+                or not 0 <= bounds.left < bounds.right <= self.fingerprint.width
+                or not 0 <= bounds.top < bounds.bottom <= self.fingerprint.height
+                or self._blocking_rules(state, target)):
+            return False
+        middle = Point((bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2)
+        active = [b for b in state.buttons if b.active_in_hierarchy and b.active_and_enabled]
+        if (any(not b.path.startswith(root) or (b != home and b.bounds and b.bounds.contains(middle))
+                for b in active)
+                or any(sum(b.path == path for b in active) != 1
+                       for path in (top + 'btn_back', main + 'Manualbtn', main + 'list/fightbtn'))):
+            return False
+        ui = self.read_ui_state(check_foreground=False)
+        if (ui.generation != state.generation or ui.image_truncated or ui.skipped_count
+                or ui.snapshot.get('text_truncated') is not False):
+            return False
+        for path, label in ((top + 'deco/Text', '活动汇总'), (top + 'deco/Text/Text_1', 'ACTIVITY'),
+                            (main + 'Manualbtn/Manual', '纪念手册')):
+            labels = [t for t in ui.texts if t.active_in_hierarchy and t.path == path]
+            if (len(labels) != 1 or not labels[0].active_and_enabled or labels[0].truncated
+                    or not labels[0].bounds or labels[0].text != label):
+                return False
+        images = [i for i in ui.images if i.active_in_hierarchy and i.path == home.path]
+        return bool(len(images) == 1 and images[0].active_and_enabled and not images[0].truncated
+                    and images[0].sprite == 'btn_home' and images[0].bounds == bounds
+                    and images[0].raycast_target and images[0].raycast_top is not False
+                    and images[0].color[3] > 0)
+
     def _player_profile_back_proven(self, state: OracleState) -> bool:
         buttons = self._matches(state, 'player/profile/back')
         if len(buttons) > 1:

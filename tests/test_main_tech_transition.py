@@ -115,7 +115,7 @@ def test_tech_transition_race_is_rechecked_only_before_input(dispatched):
     (True, False, True), (True, False, False),
     (False, False, True), (True, True, True),
 ])
-@pytest.mark.parametrize('target',['main/tech','main/more','main/live'])
+@pytest.mark.parametrize('target',['main/tech','main/more','main/live','main/shop'])
 def test_tech_home_return_waits_for_actionability_without_dispatch(monkeypatch, main, dispatched, ready,target):
     from alas_headless.adapter.semantic import dispatch_actions
     clock = [0.0]

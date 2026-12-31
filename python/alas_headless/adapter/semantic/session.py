@@ -34,7 +34,7 @@ from ...adapter import (
 )
 from ...alas_combat_observer import AlasCombatObserverManifest
 from ...alas_package_process_lease import AlasPackageProcessLease
-from ...oracle.errors import SemanticSnapshotStale
+from ...oracle.errors import ObserverForwardRestored, SemanticSnapshotStale
 from ...runtime_trace import RuntimeTraceRecorder
 from ...semantic_oracle import (
     ActionReceipt,
@@ -592,6 +592,7 @@ class AlasSemanticSession(SessionRetirementPorts, SessionTasksPorts, SessionComb
                 tactical_input_frame_refresher=self.refresh_tactical_input_frame,
                 action_ledger=self.action_ledger,
             )
+            oracle._mission_input_frame = self.adapter._fresh_input_oracle
             if self._meta_beacon_active:
                 self.adapter.begin_meta_beacon()
             if self._meta_assist_active:
@@ -622,6 +623,8 @@ class AlasSemanticSession(SessionRetirementPorts, SessionTasksPorts, SessionComb
             self.trace.emit("semantic.session.close")
 
     def refresh_frame(self, *, include_ui: bool = True) -> SemanticFrame:
+        from ..managed_recovery import active_recovery
+        recovery = active_recovery(self)
         self.open()
         if self._frame_clock is None:
             raise StaleFrameError()
@@ -630,7 +633,8 @@ class AlasSemanticSession(SessionRetirementPorts, SessionTasksPorts, SessionComb
         # Waiting for a genuinely fresh frame is observation I/O, independent
         # of which task owns that page. Keep the existing 30s bound; retries
         # never accept old data or renew their own acquisition deadline.
-        stale_observation_deadline = time.monotonic() + 30.0
+        acquisition_started = time.monotonic()
+        stale_observation_deadline = acquisition_started + 30.0
         # A running native OS or META combat can enter a Unity loading gap
         # without another adapter click. Use the last proven CombatUI probe
         # to cover that handoff with the existing 30s OS observation window.
@@ -646,6 +650,7 @@ class AlasSemanticSession(SessionRetirementPorts, SessionTasksPorts, SessionComb
         # are polling boundaries, so retry only this explicit cross-generation
         # condition and still fail closed for every other semantic error.
         attempt = 0
+        restored_forward = False
         while True:
             # The official SDK may take the foreground *after* Unity first responds.
             factory = getattr(self, "_runtime_handle_factory", None)
@@ -653,12 +658,33 @@ class AlasSemanticSession(SessionRetirementPorts, SessionTasksPorts, SessionComb
                 factory.poll_startup()
             try:
                 frame = self._frame_clock.acquire(include_ui=include_ui)
+                if include_ui and (
+                        (getattr(self.adapter, "_meta_home_receipt", None) is not None
+                         and self.adapter._departing_meta_landing(frame))
+                        or (getattr(self.adapter, "_opsi_dock_transition", None) is not None
+                            and self.adapter._entering_opsi_dock(frame))):
+                    # The old landing or the new dock may still be transitioning.
+                    # Do not offer a partial surface to the native popup sweep.
+                    if recovery is not None:
+                        recovery.remember(frame)
+                    time.sleep(.15)
+                    continue
                 break
+            except ObserverForwardRestored:
+                if restored_forward:
+                    raise
+                # Only repeat acquisition. No output from the former forward
+                # or input from the previous frame can survive this boundary.
+                restored_forward = True
+                continue
             except (
                 SemanticGateClosed,
                 StaleFrameError,
                 ObserverTransportError,
             ) as exc:
+                if recovery is not None and recovery.retry_read(exc, attempt, acquisition_started):
+                    attempt += 1
+                    continue
                 message = str(exc)
                 passive_stale_retry = bool(
                     isinstance(exc, SemanticSnapshotStale)
@@ -672,6 +698,18 @@ class AlasSemanticSession(SessionRetirementPorts, SessionTasksPorts, SessionComb
                     isinstance(exc, StaleFrameError)
                     and getattr(self._frame_clock, "_invalidated_generation", None) is not None
                     and attempt < 20
+                )
+                # Network reconnect can block the Unity thread for several
+                # seconds. Keep polling the invalidated generation only inside
+                # this exact confirmation's existing, non-renewable window.
+                reconnect_count = getattr(self.adapter, "_network_reconnect_input_count", None)
+                reconnect_generation_retry = bool(
+                    isinstance(exc, StaleFrameError)
+                    and reconnect_count is not None
+                    and getattr(self._frame_clock, "_invalidated_generation", None) is not None
+                    and self.adapter.oracle.input_dispatch_count == reconnect_count
+                    and time.monotonic() <= self.adapter._network_reconnect_transition_until
+                    and attempt < 134
                 )
                 retryable = isinstance(exc, StaleFrameError) or message in (
                     "semantic frame mixes UI and state generations",
@@ -856,6 +894,7 @@ class AlasSemanticSession(SessionRetirementPorts, SessionTasksPorts, SessionComb
                 if not retryable or (
                     attempt >= 2
                     and not input_generation_retry
+                    and not reconnect_generation_retry
                     and not passive_stale_retry
                     and not initial_game_startup_retry
                     and not extended_login_retry
@@ -869,6 +908,8 @@ class AlasSemanticSession(SessionRetirementPorts, SessionTasksPorts, SessionComb
                     raise
                 attempt += 1
                 time.sleep(0.15)
+        if recovery is not None:
+            recovery.remember(frame)
         # Keep an exact result-action transition lease until its short deadline.
         # META and other multi-page result stacks can expose one coherent page
         # between two transient hierarchy rebuilds; clearing on that first page

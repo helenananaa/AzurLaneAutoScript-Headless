@@ -99,7 +99,7 @@ def build(ndk: Path, output: Path):
                         "-static-libstdc++", "-Wl,-z,max-page-size=16384", "-Wl,-soname,libEGL.so",
                         "-Wl,--no-undefined", "-Wl,--build-id=sha1", "-Wl,-s", "-I", source, "-I", root,
                         "GuestEgl.cpp", observer / "Il2CppNamespaceProbe.cpp", "ObserverServer.cpp",
-                        "-llog", "-ldl", "-o", "libEGL.so"], cwd=root, check=True)
+                        "-llog", "-ldl", "-landroid", "-o", "libEGL.so"], cwd=root, check=True)
         binary = (root / "libEGL.so").read_bytes()
         if binary[:5] != b"\x7fELF\x02" or binary[18:20] != b"\xb7\x00" or b"alas.g3.arm64." not in binary:
             raise ValueError("Unexpected guest library")

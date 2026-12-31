@@ -5,7 +5,7 @@ import pytest
 
 from alas_headless import AlasSemanticAdapter, SemanticGateClosed
 from alas_headless.adapter.frame import _FrameBoundSemanticOracle
-from tests.semantic_support.observer_fixtures import make_button
+from tests.semantic_support.observer_fixtures import FakeBackend, make_button, make_image, make_oracle, make_text, make_ui
 from tests.test_game_tips_loading_presence import host
 
 
@@ -16,6 +16,91 @@ def frozen_host(drift=False):
     adapter = AlasSemanticAdapter(live, lambda: None, frame_observation_oracle=lambda: oracle,
                                   input_frame_refresher=lambda: None)
     return backend, live, adapter
+
+
+def _activity_summary():
+    root = 'UICamera/Canvas/UIMain/BlackSunCoreActivityUI(Clone)/'
+    top = root + 'adapt/TopPage/top/'
+    page = root + 'page_list/BlackSunMainPage(Clone)/bg/'
+    home = make_button('btn_home', top + 'btn_home', 1260, 52,
+                       dict(left=1200, top=26, right=1260, bottom=78), raycast_top=None)
+    b = FakeBackend([home, make_button('btn_back', top + 'btn_back', 35, 52),
+                     make_button('Manualbtn', page + 'Manualbtn', 1000, 42),
+                     make_button('fightbtn', page + 'list/fightbtn', 960, 615)])
+    icon = make_image(home['path'], 'btn_home', dict(home['adb_bounds']))
+    icon['raycast_target'] = True
+    b.ui = make_ui([make_text('活动汇总', top + 'deco/Text'),
+                    make_text('ACTIVITY', top + 'deco/Text/Text_1'),
+                    make_text('纪念手册', page + 'Manualbtn/Manual')], images=[icon])
+    live = make_oracle(b)
+    reader = _FrameBoundSemanticOracle(b.request, b.foreground_component, b.tap, live.fingerprint,
+                                        frame_guard=lambda: None)
+    return b, reader, AlasSemanticAdapter(live, lambda: None, frame_observation_oracle=lambda: reader,
+                                         input_frame_refresher=lambda: None)
+
+
+@pytest.mark.parametrize('flow', ['commission', 'tactical', 'idle'])
+def test_activity_summary_only_offers_original_return_to_home(flow):
+    b, reader, adapter = _activity_summary()
+    if flow == 'commission':
+        adapter.begin_commission()
+    if flow == 'tactical':
+        adapter.begin_tactical()
+    assert not adapter.appear('CAMPAIGN_WITHDRAW_CONFIRM')
+    assert not adapter.appear('EVENT_LIST_CHECK')
+    assert adapter.appear('GOTO_MAIN')
+    b.buttons['buttons'].reverse()
+    result = adapter.click('GOTO_MAIN')
+    assert result.semantic_id == 'event/black-sun/home'
+    assert adapter.click('GOTO_MAIN') == result
+    assert b.taps == [(1230, 52)]
+
+
+@pytest.mark.parametrize('case', ['duplicate', 'cover', 'title', 'button', 'bad_icon', 'moved', 'disabled',
+                                  'blocked', 'skipped', 'truncated', 'stale', 'unsynced', 'foreign', 'other_page'])
+def test_activity_summary_requires_the_same_unique_header_button_on_the_input_frame(case):
+    b, reader, adapter = _activity_summary()
+    assert adapter.appear('GOTO_MAIN')
+    home = b.buttons['buttons'][0]
+    if case == 'duplicate':
+        b.buttons['buttons'].append(dict(home))
+    if case == 'cover':
+        b.buttons['buttons'].append(make_button('overlay', home['path'] + '/overlay', 1230, 52))
+    if case == 'title':
+        b.ui['texts'][0]['text'] = '其他活动'
+    if case == 'button':
+        home['raycast_top'] = False
+    if case == 'bad_icon':
+        home['raycast_top'] = True
+        b.ui['images'][0]['sprite'] = 'buy'
+    if case == 'moved':
+        b.ui['images'][0]['adb_bounds']['left'] -= 2
+    if case == 'disabled':
+        home['interactable'] = False
+    if case == 'blocked':
+        b.buttons['buttons'].append(make_button('overlay', 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/x'))
+    if case == 'skipped':
+        b.ui['skipped_count'] = 1
+    if case == 'truncated':
+        b.ui['image_truncated'] = True
+    if case == 'stale':
+        b.snapshot['age_ms'] = 50000
+    if case == 'unsynced':
+        b.ui['generation'] += 1
+    if case == 'foreign':
+        b.foreground = 'other/.Activity'
+    if case == 'other_page':
+        b.buttons['buttons'].pop()
+    b.buttons['button_count'] = len(b.buttons['buttons'])
+    # The observation lease is frozen. Publish the change on the next
+    # generation, just as the session does when preparing a real click.
+    for projection in (b.snapshot, b.ui, b.buttons):
+        projection['generation'] += 1
+    current = _FrameBoundSemanticOracle(b.request, b.foreground_component, b.tap, reader.fingerprint,
+                                        frame_guard=lambda: None)
+    with adapter.prepared_input_frame(lambda: current), pytest.raises(SemanticGateClosed):
+        adapter.click('GOTO_MAIN')
+    assert not b.taps
 
 
 @pytest.mark.parametrize('drift', [False, True])

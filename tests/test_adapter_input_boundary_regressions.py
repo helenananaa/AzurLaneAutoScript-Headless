@@ -5,6 +5,7 @@ from unittest import mock
 import pytest
 
 from alas_headless.adapter import AdbRuntimeHandle, SemanticFrameReader, StaleFrameError
+from alas_headless.oracle.errors import ObserverPidOverlap, ObserverTransportError, SemanticTargetNotActionable
 from alas_headless.oracle.targets import TargetsOracle
 from alas_headless.semantic_oracle import AdbObserverBridge, SemanticGateClosed
 from tests.test_adapter_frame import make_clock
@@ -101,6 +102,75 @@ def test_slow_current_pid_check_cannot_extend_the_frame_input_lease():
     assert adapter._action_ledger.remaining("mission.claim") == 1
     assert oracle.input_dispatch_count == 0
     assert backend.taps == []
+
+
+@pytest.mark.parametrize("overlap", ["4242 3216", "3216 4242"])
+def test_login_rejects_overlapping_pids_then_requires_a_new_frame_and_unique_pid(overlap):
+    backend, bridge, session, adapter = adb_session()
+    del bridge.package_pid
+    bridge._run = mock.Mock(side_effect=[overlap, overlap, "4242"])
+    session.begin_login()
+    for generation in (10, 11):
+        backend.generation = generation
+        with pytest.raises(SemanticTargetNotActionable) as refused:
+            session.click("LOGIN_CHECK")
+        assert refused.value.semantic_id == "login/enter"
+        assert refused.value.generation == generation
+        assert isinstance(refused.value.__cause__, ObserverPidOverlap)
+        assert session._frame_clock.current_frame_id is None
+        assert adapter._login_flow.snapshot().entry_receipt is None
+        assert adapter.oracle.input_dispatch_count == 0 and not backend.taps
+        with pytest.raises(StaleFrameError):
+            session._frame_clock.acquire()
+    backend.generation = 12
+    receipt = session.click("LOGIN_CHECK")
+    assert receipt.generation == 12 and adapter._login_flow.snapshot().entry_receipt is receipt
+    assert backend.taps == [(640, 360)] and bridge._run.call_count == 3
+
+
+@pytest.mark.parametrize("observed", ["1234 5678", "4242 4242", "4242 0", "4242 3216 9876",
+                                     "4242 3216 error", "04242", "4242\n3216"])
+def test_login_cannot_treat_invalid_pid_data_or_unrelated_pids_as_a_transition(observed):
+    backend, bridge, session, adapter = adb_session()
+    del bridge.package_pid
+    bridge._run = mock.Mock(return_value=observed)
+    session.begin_login()
+    with pytest.raises(ObserverTransportError) as refused:
+        session.click("LOGIN_CHECK")
+    assert type(refused.value) is ObserverTransportError
+    assert not backend.taps and adapter.oracle.input_dispatch_count == 0
+
+
+def test_overlap_never_hides_a_replacement_process_or_retries_the_click_itself():
+    backend, bridge, session, adapter = adb_session()
+    del bridge.package_pid
+    bridge._run = mock.Mock(side_effect=["4242 3216", "3216"])
+    session.begin_login()
+    with pytest.raises(SemanticTargetNotActionable):
+        session.click("LOGIN_CHECK")
+    backend.generation += 1
+    with pytest.raises(SemanticGateClosed, match="PID changed"):
+        session.click("LOGIN_CHECK")
+    assert not backend.taps and adapter.oracle.input_dispatch_count == 0
+
+
+def test_overlap_outside_native_login_is_still_a_transport_failure():
+    backend, bridge, session, adapter = adb_session()
+    del bridge.package_pid
+    bridge._run = mock.Mock(return_value="4242 3216")
+    with pytest.raises(ObserverPidOverlap):
+        session.click("LOGIN_CHECK")
+    assert not backend.taps and adapter.oracle.input_dispatch_count == 0
+
+
+def test_overlap_reported_after_input_is_never_a_readiness_retry():
+    backend, bridge, session, adapter = adb_session()
+    session.begin_login()
+    bridge.tap = mock.Mock(side_effect=ObserverPidOverlap(backend.pid))
+    with pytest.raises(ObserverPidOverlap):
+        session.click("LOGIN_CHECK")
+    assert adapter.oracle.input_dispatch_count == 1
+    bridge.tap.assert_called_once()
 
 
 def weekly_session():

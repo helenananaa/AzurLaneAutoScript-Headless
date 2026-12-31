@@ -242,9 +242,10 @@ class Document:
             return None
         return {"path": task_isolation.SETTING, "arg": "IsolateFailedTask", "title": "报错自动停用单个任务",
                 "type": "checkbox", "editable": self.writable, "native": False, "options": [],
-                "value": task_isolation.enabled(self.data), "defaultValue": False, "evidence": "",
-                "help": "需开启 ALAS 错误处理。连续失败 3 次后自动关闭该任务，固定任务仅暂停到本轮结束。"
-                        "30 分钟内第 3 个不同任务达到阈值时停止全部调度。"}
+                "value": task_isolation.enabled(self.data), "defaultValue": True, "evidence": "",
+                "help": "需开启 ALAS 错误处理。任务脚本、界面识别等异常经核实可安全延后时，也计入连续失败次数。"
+                        "连续失败 3 次后自动关闭该任务，固定任务仅暂停到本轮结束。"
+                        "30 分钟内第 3 个不同任务达到阈值时停止当前模板。断连或操作结果不明时不会自动禁用任务。"}
 
     def apply(self, changes: list[dict]):
         """Validate the complete patch before changing any value in the fresh in-memory copy."""

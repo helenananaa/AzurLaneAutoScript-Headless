@@ -463,6 +463,12 @@ def validate_alas_opsi_fleet_filter(
     allow_empty: bool = False,
 ) -> str:
     """Validate fleet selector text against the pinned ALAS grammar."""
+    # Filter.load ignores a final blank selector in imported ALAS profiles.
+    # Strip just that delimiter for the parser, without writing the setting.
+    # A leading/interior gap, another delimiter or an empty list still fails.
+    if isinstance(value, str) and re.search(r"[>＞﹥›˃ᐳ❯][ \t\r\n]*\Z", value):
+        value = value.rstrip(" \t\r\n")[:-1].rstrip(" \t\r\n")
+        allow_empty = False
     return _validate_alas_opsi_filter_tokens(
         filter_,
         value,

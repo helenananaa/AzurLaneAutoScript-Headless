@@ -17,6 +17,41 @@ def example(pkg=EN):
                 observer=dict(revision="a"*40, sha256=mu.HOST_SHA))
 
 
+def test_restart_only_closes_verified_background_service(monkeypatch):
+    b = NS(package=EN)
+    close = Mock()
+    monkeypatch.setattr(operations, "_close", close)
+    monkeypatch.setattr(device, "current_pid", Mock(side_effect=[42, 42, 42, None]))
+    listing = "ACTIVITY MANAGER ACTIVITIES\nActivityRecord app.lawnchair/.Launcher"
+    values = {"dumpsys window | grep mCurrentFocus | head -1": "app.lawnchair/.Launcher",
+              "dumpsys activity activities": listing + " ActivityRecord " + EN + "/Main",
+              "cat /proc/42/cmdline": "other.process"}
+    monkeypatch.setattr(mu, "_shell", lambda _, cmd: "" if cmd.startswith("pidof ") else values[cmd])
+    with pytest.raises(ConsoleError, match="退出游戏"):
+        mu._idle(b)
+    values["dumpsys activity activities"] = listing
+    with pytest.raises(ConsoleError, match="进程已变化"):
+        mu._idle(b)
+    close.assert_not_called()
+    values["cat /proc/42/cmdline"] = EN + "\0\0"
+    mu._idle(b)
+    close.assert_called_once_with(b, 42)
+
+
+def test_cold_probe_allows_mumu_resource_update_but_requires_fresh_samples(monkeypatch):
+    b = NS(package=EN, component=EN + "/Main")
+    now = [0]
+    monkeypatch.setattr(operations, "time", NS(monotonic=lambda: now[0], sleep=lambda _: now.__setitem__(0, now[0]+1)))
+    monkeypatch.setattr(device, "current_pid", lambda _: 42)
+    monkeypatch.setattr(operations, "_foreground", lambda _: b.component)
+    monkeypatch.setattr(operations, "_driver_refused", lambda *_: False)
+    monkeypatch.setattr(device, "measure", lambda *a, **kw: None if now[0]<64 else dict(samples=3, latency=12))
+    assert operations._probe(example(), b, wait=True)[0] == "ready"
+    now[0] = 0
+    assert operations._probe(example(), b)[0] == "waiting"
+    assert now[0] == 4
+
+
 def test_only_verified_system_location_is_a_driver():
     def path(value, package=ANGLE):
         response = NS(succeeded=True, stdout="package:" + value)
@@ -27,6 +62,15 @@ def test_only_verified_system_location_is_a_driver():
                            (mu.APK + "\npackage:/data/app/x/base.apk", ANGLE)]:
         with pytest.raises(ConsoleError):
             path(value, package)
+
+
+def test_adb_diagnostic_names_failed_step_without_command_or_local_path():
+    b = Mock()
+    b._adb.return_value = NS(succeeded=False, stdout="", returncode=1,
+                             stderr="private/example.so: Read-only file system")
+    with pytest.raises(ConsoleError, match="push.*只读") as error:
+        mu._adb(b, "push", "private/example.so", "/system/test", write=True)
+    assert "private" not in str(error.value) and "example.so" not in str(error.value)
 
 
 def test_system_guest_identity_is_not_a_redroid_image():
@@ -105,6 +149,24 @@ def test_restore_does_not_switch_disk_out_from_under_second_client(system, monke
     mu.restore(item, b, Mock(), Mock())
     assert changes == ["stock"]
     assert routes.entries(selected) == {CN:"angle"} and item["systemAngle"]["clients"] == [CN]
+
+
+def test_previous_guest_is_accepted_only_for_restoration(monkeypatch):
+    files = {mu.EGL: mu.RESTORE_ONLY_SHA, mu.PLATFORM: mu.PLATFORM_SHA,
+             "/system/lib64/libnb.so": mu.BRIDGE_SHA}
+    monkeypatch.setattr(mu, "_root", lambda *a: nullcontext())
+    monkeypatch.setattr(mu, "_exists", lambda _, path: path in files)
+    monkeypatch.setattr(mu, "_sha", lambda _, path: files[path])
+    def shell(b, cmd, write=False):
+        if write:
+            assert cmd.startswith(f"mv -f {mu.PLATFORM} {mu.EGL} &&")
+            files[mu.EGL] = files.pop(mu.PLATFORM)
+        return cmd.split()[-1]
+    monkeypatch.setattr(mu, "_shell", shell)
+    with pytest.raises(ConsoleError, match="重新启用"):
+        mu.verify_guest(Mock())
+    mu._guest(example(), Mock())
+    assert files[mu.EGL] == mu.PLATFORM_SHA
 
 
 def test_bad_platform_backup_has_no_write(monkeypatch):

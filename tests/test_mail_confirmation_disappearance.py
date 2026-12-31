@@ -94,3 +94,62 @@ def test_retained_native_info_handler_continues_after_no_input_disappearance():
     assert names['POPUP_CONFIRM'].name == 'POPUP_CONFIRM'
     assert not o.click_calls
     assert messages and 'without input' in messages[-1]
+
+
+@pytest.mark.parametrize('kind', ['claim', 'empty'])
+def test_mail_confirmation_cannot_repeat_or_become_an_inherited_batch(kind):
+    o = FakeOracle()
+    o.enabled_values['mail/manage/claim'] = True
+    a = AlasSemanticAdapter(o, lambda: None, allow_mail_mutations=True)
+    a.begin_mail()
+    a.click('MAIL_BATCH_CLAIM')
+    o.mail_confirmation_kind_value = kind
+    assert a.appear('POPUP_CONFIRM')
+    receipt = a.click('POPUP_CONFIRM_MAIL_CLAIM')
+    assert receipt.semantic_id == 'mail/confirm/' + kind
+    # The exact same panel persists on screen after dispatch.
+    assert not a.appear('POPUP_CONFIRM')
+    with pytest.raises(SemanticTargetMissing):
+        a.click('POPUP_CONFIRM')
+    assert o.click_calls.count('mail/confirm/claim') == 1
+    assert not a._mail_context.recovered_confirmation
+
+
+@pytest.mark.parametrize('outcome', ['empty', 'delete', 'changed', 'transport'])
+@pytest.mark.parametrize('package', ['com.bilibili.azurlane', 'com.YoStarEN.AzurLane'])
+def test_both_servers_require_current_protected_deletion(package, outcome):
+    from unittest.mock import Mock
+    o = FakeOracle()
+    o.fingerprint = SimpleNamespace(package=package)
+    o.enabled_values['mail/manage/delete'] = True
+    status = 'empty' if outcome == 'empty' else 'collected-only'
+    o.mail_confirmation_kind = lambda *, inspect_only=False: status if inspect_only or status == 'empty' else None
+    a = AlasSemanticAdapter(o, lambda: None, allow_mail_mutations=True)
+    a.begin_mail()
+    assert not a._mail_context.collected_delete_request
+    request = a.click('MAIL_BATCH_DELETE')
+    assert a.appear('POPUP_CONFIRM')
+    reply = SimpleNamespace(generation=request.generation + 1, semantic_id='mail/confirm/delete-collected')
+    o.read_state = lambda: SimpleNamespace(buttons=(), generation=reply.generation + 1)
+    o.click_collected_mail_confirm = Mock(return_value=reply)
+    if outcome == 'transport':
+        o.click_collected_mail_confirm.side_effect = ConnectionError
+        with pytest.raises(ConnectionError):
+            a.click('POPUP_CONFIRM')
+    elif outcome == 'changed':
+        status = 'claim'
+        with pytest.raises(SemanticGateClosed, match='identity changed'):
+            a.click('POPUP_CONFIRM')
+        o.click_collected_mail_confirm.assert_not_called()
+        return
+    else:
+        result = a.click('POPUP_CONFIRM')
+        assert result.semantic_id == ('mail/confirm/empty' if outcome == 'empty'
+                                      else 'mail/confirm/delete-collected')
+    assert a._mail_context.collected_delete_request is None
+    assert not a.appear('POPUP_CONFIRM')
+    if outcome == 'empty':
+        o.click_collected_mail_confirm.assert_not_called()
+    else:
+        o.click_collected_mail_confirm.assert_called_once_with(request)
+        assert o.click_calls == ['mail/manage/delete']

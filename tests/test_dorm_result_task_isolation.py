@@ -35,6 +35,10 @@ def test_accepted_food_with_complete_but_inconsistent_result_stops_only_dorm(mon
     assert isinstance(cause,AlasSemanticDormFeedResultUnproven)
     assert cause.observed_consumed==2 and cause.requested_count==1
     assert cause.receipt.semantic_id=='dorm/feed/item/50001'
+    assert session.last_task_error['feed_requested']==1
+    assert session.last_task_error['feed_verified']==0
+    assert session.last_task_error['inventory_debit']==2
+    assert session.last_task_error['feed_generation']==cause.receipt.generation
     assert session.last_task_outcome=={'task':'dorm','outcome':'result-unproven'}
     assert adapter._dorm_context is None
     assert oracle.click_calls==['dorm/feed/item/50001']

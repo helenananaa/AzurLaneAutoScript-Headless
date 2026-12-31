@@ -49,6 +49,21 @@ def test_urgent_notice_is_not_hidden_by_dorm_underlay():
         a._appear_once(SimpleNamespace(name='GET_MISSION'))
     assert not b.taps
 
+
+@pytest.mark.parametrize('name', ['WITHDRAW', 'CAMPAIGN_WITHDRAW_CONFIRM', 'MAP_PREPARATION'])
+def test_loading_after_quick_collect_defers_campaign_probes_without_back_input(name):
+    b = backend()
+    for button in b.buttons['buttons']:
+        button['raycast_top'] = False
+    b.buttons['buttons'].append(make_button('Loading(Clone)', 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)'))
+    b.buttons['button_count'] += 1
+    oracle = make_oracle(b)
+    adapter = AlasSemanticAdapter(oracle, lambda: None)
+    assert adapter._appear_once(SimpleNamespace(name=name)) is False
+    with pytest.raises(SemanticGateClosed):
+        oracle.click('dorm/page/back')
+    assert not b.taps
+
 def test_exact_retained_r214_dorm_frame():
     path=Path(__file__).resolve().parents[1]/'artifacts/semantic-cn-r214-probe-failures.jsonl'
     if not path.exists():pytest.skip('retained frame unavailable')

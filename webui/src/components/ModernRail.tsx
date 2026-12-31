@@ -6,11 +6,11 @@ import { SchedulerWidget } from './SchedulerWidget'
 import type { Controls } from './useSchedulerControls'
 import type { Mode, Overview } from '../api/types'
 
-export function ModernRail({ data, controls, mode, taskCenter }: { taskCenter?: boolean; data: Overview; controls: Controls; mode: Mode }) {
+export function ModernRail({ data, controls, mode }: { data: Overview; controls: Controls; mode: Mode }) {
   const [expanded, setExpanded] = useState(false)
   return (
     <div className="instance-page-rail">
-      <SchedulerWidget data={data} controls={controls} mode={mode} taskCenter={taskCenter} />
+      <SchedulerWidget data={data} controls={controls} mode={mode} />
       <button
         type="button"
         className="plan-toggle mobile-only"

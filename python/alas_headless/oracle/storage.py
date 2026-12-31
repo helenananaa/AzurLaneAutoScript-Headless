@@ -162,6 +162,7 @@ class StorageBoxDetailState:
     icon_sprite: str
     use_button: ButtonState
     back_button: ButtonState
+    proof: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -176,6 +177,7 @@ class StorageBoxAmountState:
     cancel_button: ButtonState
     minus: ImageState
     plus: ImageState
+    proof: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -273,10 +275,14 @@ class StorageOracle:
             if len(matches) != 1:
                 raise SemanticGateClosed('storage equipment confirmation identity is incomplete')
             return matches[0]
-        if (one(ui.texts, 'got/title').text.strip() != '将获得以下材料:'
-                or one(ui.texts, 'actions/destroy_button/Image').text.replace(' ', '').strip() != '确定'
-                or one(ui.texts, 'actions/cancel_button/Image').text.replace(' ', '').strip() != '取消'
-                or self._blocking_rules(state, 'storage/box/equipment/confirm')):
+        if self.fingerprint.package == en_inventory.EN:
+            from .en_tech_pack import gear_confirmation
+            reviewed = gear_confirmation(self, state, ui)
+        else:
+            reviewed = (one(ui.texts, 'got/title').text.strip() == '将获得以下材料:'
+                        and one(ui.texts, 'actions/destroy_button/Image').text.replace(' ', '').strip() == '确定'
+                        and one(ui.texts, 'actions/cancel_button/Image').text.replace(' ', '').strip() == '取消')
+        if not reviewed or self._blocking_rules(state, 'storage/box/equipment/confirm'):
             raise SemanticGateClosed('storage equipment confirmation is not reviewed or is covered')
         return StorageBoxEquipmentConfirmation(state.generation,
             one(state.buttons, 'actions/destroy_button'), one(state.buttons, 'actions/cancel_button'))
@@ -294,6 +300,13 @@ class StorageOracle:
     def storage_box_amount(self) -> StorageBoxAmountState:
         state = self.read_state()
         ui = self.read_ui_state(check_foreground=False)
+        if self.fingerprint.package == en_inventory.EN:
+            from .en_tech_pack import quantity
+            choice = quantity(self, state, ui)
+            if choice is None:
+                raise SemanticGateClosed('EN Tech Pack quantity or equipment preview is not proven')
+            return StorageBoxAmountState(state.generation, choice.name, 1, choice.quantity, choice.remaining,
+                '30001', choice.confirm, choice.cancel, choice.minus, choice.plus, choice.key(state))
         root = 'OverlayCamera/Overlay/UIMain/ItemInfoUI(Clone)/operate/'
         if ui.image_truncated or not state.generation <= ui.generation <= state.generation + 2:
             raise SemanticGateClosed('storage box amount snapshots are incomplete or incoherent')
@@ -328,8 +341,10 @@ class StorageOracle:
             one(ui.images, 'count/number_panel/left'), one(ui.images, 'count/number_panel/right'))
 
     def click_storage_box_amount(self, action: str, *, expected_name: str,
-                                 expected_rarity: int, expected_quantity: int) -> ActionReceipt:
+                                 expected_rarity: int, expected_quantity: int, inspected=None) -> ActionReceipt:
         amount = self.storage_box_amount()
+        if self.fingerprint.package == en_inventory.EN and (not inspected or inspected != amount.proof):
+            raise SemanticGateClosed('EN Tech Pack amount is not the inspected quantity panel')
         if (amount.name != expected_name or amount.rarity != expected_rarity
                 or amount.quantity != expected_quantity):
             raise SemanticGateClosed('storage box amount changed before input')
@@ -359,6 +374,13 @@ class StorageOracle:
     def storage_box_detail(self) -> StorageBoxDetailState:
         state = self.read_state()
         ui = self.read_ui_state(check_foreground=False)
+        if self.fingerprint.package == en_inventory.EN:
+            from .en_tech_pack import information
+            info = information(self, state, ui)
+            if info is None:
+                raise SemanticGateClosed('EN T1 Tech Pack details do not match the material inventory')
+            return StorageBoxDetailState(state.generation, info.name, 1, info.quantity, '30001',
+                                         info.use, info.back, info.key(state))
         root = 'OverlayCamera/Overlay/UIMain/ItemInfoUI(Clone)/window/'
         if ui.image_truncated or not state.generation <= ui.generation <= state.generation + 2:
             raise SemanticGateClosed('storage box detail snapshots are incomplete or incoherent')
@@ -385,10 +407,17 @@ class StorageOracle:
                                      one(state.buttons, 'top/btnBack'))
 
     def click_storage_box_detail(self, action: str, *, expected_name: str,
-                                 expected_rarity: int) -> ActionReceipt:
+                                 expected_rarity: int, inspected=None) -> ActionReceipt:
         if action not in ('use', 'back'):
             raise SemanticGateClosed('unsupported storage box detail action')
         detail = self.storage_box_detail()
+        if self.fingerprint.package == en_inventory.EN:
+            from .en_tech_pack import information
+            state = self.read_state()
+            page = information(self, state, self.read_ui_state())
+            if (page is None or state.generation != detail.generation or page.key(state) != inspected
+                    or page.quantity <= 1):
+                raise SemanticGateClosed('EN Tech Pack needs the verified unsubmitted inspection')
         if detail.name != expected_name or detail.rarity != expected_rarity:
             raise SemanticGateClosed('storage equipment box identity changed before input')
         target = detail.use_button if action == 'use' else detail.back_button

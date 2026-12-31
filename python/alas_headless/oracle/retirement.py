@@ -699,8 +699,8 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
             identity_text=content[0].text,
         )
 
-    def _retirement_reward_state(self) -> RetirementRewardState:
-        state, ui_state = self._retirement_records()
+    def _retirement_reward_state(self, records=None) -> RetirementRewardState:
+        state, ui_state = records if records is not None else self._retirement_records()
         close = self._active_retirement_buttons(state, "AwardInfoUI(Clone)/items/close")
         prefix = "AwardInfoUI(Clone)/items/items_scroll/content/item_tpl(Clone)/bg/"
         names = tuple(
@@ -825,6 +825,8 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
         actions, rewards = [], []
         quantities = None
         selection = destruction = None
+        reward_close = None
+        expected_rewards = None
         toggle = None
         clean_samples = 0
         prefix = owner + '/equipment/'
@@ -873,12 +875,30 @@ class RetirementOracle(RetirementScrollOracle, RetirementCvOracle):
             if any(path.endswith('AwardInfoUI(Clone)/items/close') for path in paths):
                 if destruction is None or state.generation <= destruction.generation:
                     raise SemanticGateClosed('equipment reward has no owned disassembly')
-                reward = self._retirement_reward_state()
-                rewards.extend(reward.rewards)
-                actions.append(self._click_retirement_button(
+                reward = self._retirement_reward_state((state, ui))
+                if expected_rewards is None:
+                    expected_rewards = reward.rewards
+                if reward.rewards != expected_rewards:
+                    raise SemanticGateClosed('equipment reward changed before return')
+                # The controls can mount before the reward accepts raycasts.
+                # Only poll this already-confirmed result, never re-submit
+                # selection, disassembly, or a previously accepted close.
+                close, = self._active_retirement_buttons(state, 'AwardInfoUI(Clone)/items/close')
+                if reward_close is not None or close.raycast_top is not True:
+                    self._sleep(.2)
+                    continue
+
+                def validate_reward(current, current_ui):
+                    if (current.generation < state.generation
+                            or self._retirement_reward_state((current, current_ui)).rewards != expected_rewards):
+                        raise SemanticGateClosed('equipment reward changed before close')
+
+                reward_close = self._click_retirement_button(
                     prefix + 'reward/close', 'AwardInfoUI(Clone)/items/close',
                     identity_text_suffix='AwardInfoUI(Clone)/items/items_scroll/content/item_tpl(Clone)/bg/name_mask/name',
-                    identity_text=reward.rewards[0][0]))
+                    identity_text=reward.rewards[0][0], validate_records=validate_reward)
+                actions.append(reward_close)
+                rewards.extend(reward.rewards)
                 self._sleep(.2)
                 continue
             if any(path.endswith(panel + 'main/cancel_btn') for path in paths):

@@ -106,7 +106,7 @@ index 0a7d8dccea50a637d67d49512045ab11cb0a75f7..ec7e0839fb9a520676b5bf102d5308f5
                       offset=(200, 20), retry_wait=3, skip_first_screenshot=True)
          self.os_globe_goto_map()
 diff --git a/module/os/tasks/daily.py b/module/os/tasks/daily.py
-index 51f17b9a806e1690174e7106499eaecf55d98a3d..611329b98736e7bf0c6dd860f8c7f7399cc8bad3 100644
+index 51f17b9a806e1690174e7106499eaecf55d98a3d..28eead64368408338fedf8683536229589d0b9fa 100644
 --- a/module/os/tasks/daily.py
 +++ b/module/os/tasks/daily.py
 @@ -1,5 +1,7 @@
@@ -117,7 +117,29 @@ index 51f17b9a806e1690174e7106499eaecf55d98a3d..611329b98736e7bf0c6dd860f8c7f739
  from module.logger import logger
  from module.os.map import OSMap
  
-@@ -59,14 +61,23 @@ class OpsiDaily(OSMap):
+@@ -51,7 +53,20 @@ class OpsiDaily(OSMap):
+             self.os_order_execute(
+                 recon_scan=False,
+                 submarine_call=self.config.OpsiFleet_Submarine and result != 'pinned_at_archive_zone')
+-            self.run_auto_search(question, rescan)
++            finished_combat = self.run_auto_search(question, rescan)
++            # Daily can pin an existing File Mission even with Archive
++            # disabled. An empty search leaves that pin selected, so another
++            # checkout of the same row cannot produce a new destination.
++            session = getattr(self.device, 'semantic_adapter', None)
++            if (result == 'pinned_at_archive_zone' and session is not None
++                    and self.config.task.command == 'OpsiDaily'
++                    and type(finished_combat) is int and finished_combat == 0
++                    and session.operation_siren_auto_search_completed_empty()
++                    and session.operation_siren_retained_archive()):
++                from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                logger.warning('Daily File Mission has no searchable target. Exit before deferring')
++                self.map_exit()
++                raise AlasSemanticActionDeferred('日常任务进入的档案海域无可搜索目标，已退出并延后大世界日常，未重复定位')
+             self.handle_after_auto_search()
+             count += 1
+             self.config.check_task_switch()
+@@ -59,14 +74,23 @@ class OpsiDaily(OSMap):
          return count
  
      def os_daily(self):
@@ -142,7 +164,7 @@ index 51f17b9a806e1690174e7106499eaecf55d98a3d..611329b98736e7bf0c6dd860f8c7f739
          while True:
              # If unable to receive more dailies, finish them and try again.
              success = self.os_mission_overview_accept()
-@@ -75,11 +86,20 @@ class OpsiDaily(OSMap):
+@@ -75,11 +99,20 @@ class OpsiDaily(OSMap):
              # need to confirm that the animation has ended,
              # or it will click on MAP_GOTO_GLOBE
              self.zone_init()

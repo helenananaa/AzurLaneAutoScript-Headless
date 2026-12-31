@@ -26,6 +26,10 @@ class NativeMultiSelect:
  def _enhancement_dock_records(self):return self._retirement_records()
  def _wait_enhancement_filter_option(self,group,option,label):
   state,ui=self._retirement_records();return state,ui,EnhancementOracle._enhancement_filter_option(ui,group,option,label)
+ def _stable_dock_filter_control(self,semantic_id,choice=None):
+  if choice is not None:return self._wait_enhancement_filter_option(*choice)
+  state,ui=self._retirement_records()
+  return state,ui,next(i for i in ui.images if i.path==ROOT+'btns/ok')
  def _blocking_rules(self,*args):return ()
  def _sleep(self,*args):pass
  def _retry_transition_read(self,reader,**kwargs):return reader()

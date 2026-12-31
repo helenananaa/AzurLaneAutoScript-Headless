@@ -225,13 +225,18 @@ class ActionLedger:
                     usage[capability] -= units
                 else:
                     self._remaining[capability] += units
-            raise marker.cause.with_traceback(marker.cause.__traceback__) from None
-        return ActionGrantDispatch(
-            capability=capability,
-            policy_sha256=self.policy_sha256,
-            remaining_after_dispatch=remaining,
-            value=value,
-        )
+            refusal = marker.cause
+        else:
+            return ActionGrantDispatch(
+                capability=capability,
+                policy_sha256=self.policy_sha256,
+                remaining_after_dispatch=remaining,
+                value=value,
+            )
+        # Leave the marker's except block before propagating the real
+        # refusal. Preserve its original cause (especially transport errors)
+        # without inserting the bookkeeping marker into its context.
+        raise refusal
 
     def close(self) -> None:
         with self._lock:

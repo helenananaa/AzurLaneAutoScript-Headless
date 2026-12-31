@@ -8,8 +8,8 @@ export type Activation = ProfileView & {groups:Group[];offline?:boolean}
 export const ActivateProfile=createContext<((host:string,path:string,view:Activation)=>void)|undefined>(undefined)
 
 type Host = {id:string;name:string;ready:boolean}
-export type Profile = {id:string;name:string;host:string;label:string;online:boolean}
-export type Group = Host & {profiles:Setup['profiles'];session?:string;revision?:string}
+export type Profile = {id:string;name:string;host:string;label:string;online:boolean;run?:Pick<Packet['instances'][number],'status'|'currentTask'>}
+export type Group = Host & {profiles:Setup['profiles'];session?:string;revision?:string;profileStates?:Setup['profileStates']}
 type Book = {windows:boolean;hosts:Group[]}
 type Job = {id:string;busy:boolean;success:boolean;message:string;profile?:string}
 
@@ -50,7 +50,7 @@ export function useProfileDirectory(data:Setup|undefined,hostId:string,session:s
             const rows=info.profiles??(await atHost<Setup>(h.id,'setup')).profiles
             if(stopped||!Array.isArray(rows))return
             setGroups(old=>old.map(g=>g.id===h.id?{...g,profiles:rows,session:info.profileView?info.session:undefined,
-              revision:info.revision}:g))
+              revision:info.revision,profileStates:info.profileStates}:g))
           }catch{
             if(!stopped)setGroups(old=>old.map(g=>g.id===h.id?{...g,ready:false}:g))
           }
@@ -59,15 +59,15 @@ export function useProfileDirectory(data:Setup|undefined,hostId:string,session:s
       finally{reading=false}
     }
     void refresh()
-    const timer=window.setInterval(refresh,15000)
+    const timer=window.setInterval(refresh,5000)
     window.addEventListener('focus',refresh)
     return ()=>{stopped=true;clearInterval(timer);window.removeEventListener('focus',refresh)}
   },[enabled,revision,hostRevision])
   const current={id:hostId,name:data?.remoteName||localName,ready:!!session,profiles:data?.profiles||[],
-    session:data?.profileView?session:undefined,revision:data?.revision}
+    session:data?.profileView?session:undefined,revision:data?.revision,profileStates:data?.profileStates}
   const hosts=groups.some(g=>g.id===hostId)?groups.map(g=>g.id===hostId?current:g):[...groups,current]
   const profiles:Profile[]=hosts.flatMap(g=>(g.id===hostId?current.profiles:g.profiles)
-    .map(p=>({id:p.id,name:p.name,host:g.id,label:g.name,online:g.ready})))
+    .map(p=>({id:p.id,name:p.name,host:g.id,label:g.name,online:g.ready,run:g.ready?g.profileStates?.[p.id]:undefined})))
   return {profiles,hosts}
 }
 
@@ -110,12 +110,31 @@ export async function loadProfile(profile:Profile,groups:Group[],path:string){
 
 async function liveProfile(profile:Profile,groups:Group[],path:string){
   const host=groups.find(g=>g.id===profile.host)
-  const info=host?.session&&host.revision?host:await atHost<Bootstrap>(profile.host,'bootstrap')
+  const cached=host?.session&&host.revision
+  const info=cached?host:await atHost<Bootstrap>(profile.host,'bootstrap')
   if(!info.session||!info.revision)return
-  const result=await atHost<ProfileView>(profile.host,'profile-view',info.session,{
-    action:'switch',id:profile.id,name:profile.name,revision:info.revision,
+  const show=(revision:string)=>atHost<ProfileView>(profile.host,'profile-view',info.session,{
+    action:'switch',id:profile.id,name:profile.name,revision,
     settings:!path.endsWith('/device')&&!path.endsWith('/settings')
   })
+  let result:ProfileView
+  try{result=await show(info.revision)}
+  catch(error){
+    // Inventory can finish after leaving the device page. Retry only a
+    // rejected selection, never an action or a request of unknown outcome.
+    if(!(error instanceof Error)||!['此页面的实例信息已变化，请刷新后重试。','已有操作正在进行。'].includes(error.message))throw error
+    let pending=await atHost<Setup>(profile.host,'setup')
+    const until=Date.now()+25000
+    while(pending.job?.busy){
+      if(!['inventory','scan'].includes(pending.job.action)||Date.now()>=until)throw error
+      await new Promise(resolve=>setTimeout(resolve,450))
+      pending=await atHost<Setup>(profile.host,'setup')
+    }
+    const fresh=await atHost<Bootstrap>(profile.host,'bootstrap')
+    if(fresh.session!==info.session||!fresh.revision||fresh.revision!==pending.revision||
+       !fresh.profiles?.some(p=>p.id===profile.id&&p.name===profile.name))throw error
+    result=await show(fresh.revision)
+  }
   if(result.setup.active!==profile.id||result.bootstrap.active!==profile.id||
      result.bootstrap.session!==info.session||result.packet.view.id!==0||
      (result.settings&&result.settings.revision!==result.packet.view.revision))

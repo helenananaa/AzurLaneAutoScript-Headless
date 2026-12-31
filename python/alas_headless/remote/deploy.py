@@ -162,13 +162,14 @@ def start(link, progress):
             time.sleep(.5)
 
 
-def application(target):
+def application_files(*, include_core=True):
     """No device data, .git, local profiles, keys, account logs or build trees."""
     install.checked_patch()
     files = [ROOT / name for name in (
         "requirements-runtime.txt", "requirements-webui.txt", "requirements-core.txt",
         "LICENSE", "THIRD_PARTY_NOTICES.md", "ALAS-Linux.sh", "scripts/wsl/manage-redroid-local-dev.sh",
         "integration/alas/upstream-lock.json", "integration/alas/support-matrix-ledger.json",
+        "integration/alas/combat-observer-manifest.json",
         "integration/alas/0001-semantic-oracle-hooks.patch", "integration/alas/series/series.json",
     )]
     manifest = json.loads((ROOT / "integration/alas/series/series.json").read_text(encoding="utf8"))
@@ -185,9 +186,16 @@ def application(target):
         ("python/alas_headless", {".py", ".tcss"}), ("python/autoscript_core", {".py"}),
         ("webui/dist", {".css", ".js", ".svg", ".woff2", ".html", ".png", ".ico"}),
     ):
-        files.extend(f for f in (ROOT / directory).rglob("*") if f.suffix in extensions and f.is_file())
-    check(ROOT / "webui/dist/index.html" in files and ROOT / "python/autoscript_core/runtime_command.py" in files,
+        if directory != "python/autoscript_core" or include_core:
+            files.extend(f for f in (ROOT / directory).rglob("*") if f.suffix in extensions and f.is_file())
+    check(ROOT / "webui/dist/index.html" in files and
+          (not include_core or ROOT / "python/autoscript_core/runtime_command.py" in files),
           "请先在本机运行 ALAS-Web.cmd 准备运行库和前端。")
+    return files
+
+
+def application(target):
+    files = application_files()
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=3) as archive:
         for path in sorted(files, key=lambda member: member.relative_to(ROOT).as_posix()):
             check(path.is_file() and path.resolve() == path, "安装文件缺失或已重定向。")

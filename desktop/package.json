@@ -1,0 +1,70 @@
+{
+  "name": "alas-headless-desktop",
+  "version": "0.1.53",
+  "description": "ALAS Headless 本地控制台",
+  "author": "helenananaa",
+  "license": "GPL-3.0-only",
+  "private": true,
+  "main": "main.cjs",
+  "repository": "https://github.com/helenananaa/AzurLaneAutoScript-Headless.git",
+  "scripts": {
+    "test": "node --test test/*.test.cjs",
+    "build": "node build.cjs",
+    "smoke": "node test/smoke.cjs"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "js-yaml": "4.3.3"
+  },
+  "build": {
+    "appId": "io.github.helenananaa.alas-headless",
+    "productName": "ALAS Headless",
+    "artifactName": "ALAS-Headless-${version}-${arch}.${ext}",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "titlebar.css",
+      "service.cjs",
+      "updates.cjs"
+    ],
+    "extraResources": [
+      {
+        "from": "stage",
+        "to": "controller"
+      }
+    ],
+    "asar": true,
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "../webui/public/favicon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "ALAS Headless"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "helenananaa",
+      "repo": "AzurLaneAutoScript-Headless",
+      "releaseType": "release"
+    }
+  }
+}

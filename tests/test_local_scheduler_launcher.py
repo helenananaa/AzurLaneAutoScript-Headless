@@ -173,6 +173,7 @@ def test_en_profile_only_for_explicit_managed_bundle(managed, mode, verify):
     assert args[args.index('--en-restart-profile') + 1] == str(managed / 'en.json')
     assert ('--verify-en-restart' in args) == verify
     assert '--restart-before-loop' in args
+    assert ('if-missing' in args) == ('-Continuous' in mode)
     assert '--budget' not in args
 
 
@@ -207,7 +208,7 @@ def test_managed_plan_is_read_only_and_explicit_deadline_wins(managed):
         assert result.returncode == 0, result.stderr
         plan = json.loads(result.stdout.lstrip('\ufeff'))
         args = plan['arguments']
-        assert plan['managed'] and '--restart-before-loop' in args
+        assert plan['managed'] and args[args.index('--restart-before-loop') + 1] == 'if-missing'
         assert args[args.index('--runtime-config') + 1] == str(managed / 'runtime-config.json')
         assert args[args.index('--stop-file') + 1] == plan['output'] + '.stop'
         assert plan['schedule'] == [{'task': 'Research', 'next_run': '2026-12-18 01:32:21'}]

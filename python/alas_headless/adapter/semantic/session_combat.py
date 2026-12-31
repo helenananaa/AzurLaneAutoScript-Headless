@@ -642,18 +642,61 @@ class SessionCombatPorts:
     def daily_precombat_visible(self) -> bool:
         return self.open().daily_precombat_visible()
 
-    def click_daily_precombat_start(self) -> ActionReceipt:
-        self.refresh_tactical_input_frame()
+    def _assist_automation_info(self) -> bool:
+        reader = self.open()._require_frame_observation_oracle()
+        return reader.meta_assist_automation_info_key() is not None
+
+    def click_daily_precombat_start(self) -> Optional[ActionReceipt]:
+        from ...oracle.errors import PrecombatMessagePending
+
         adapter = self.open()
-        if getattr(self, '_meta_assist_active', False):
-            if not adapter._meta_assist_active:
-                adapter.begin_meta_assist()
-            return adapter.click_meta_precombat_start()
+        assist = getattr(self, '_meta_assist_active', False)
+        if assist and not adapter._meta_assist_active:
+            # A rebound adapter has no pending sortie. Check its grant
+            # before acquiring a new frame or handing off a help dialog.
+            adapter.begin_meta_assist()
+            adapter._require_action_grant('meta.assist')
+        if adapter.daily_execution_active() or assist:
+            self.refresh_frame()  # The automation help identity includes its exact text.
+        else:
+            self.refresh_tactical_input_frame()
+        if assist:
+            # ALAS checks AUTOMATION_CONFIRM on a timer. A notice may have
+            # mounted in the gap. Hand it back to the same native handler.
+            if self._assist_automation_info():
+                return None
+            before = adapter.oracle.input_dispatch_count
+            try:
+                return adapter.click_meta_precombat_start()
+            except PrecombatMessagePending:
+                if adapter.oracle.input_dispatch_count != before:
+                    raise
+                self.refresh_frame()
+                if self._assist_automation_info() and adapter.oracle.input_dispatch_count == before:
+                    return None
+                raise
         if self._meta_beacon_active:
             if not adapter.meta_beacon_active():
                 adapter.begin_meta_beacon()
             return adapter.click_meta_precombat_start()
-        return adapter.click_daily_precombat_start()
+        if not adapter.daily_execution_active():
+            return adapter.click_daily_precombat_start()
+        # The auto-combat help can mount between ALAS' periodic popup
+        # check and its Start. Leave the one-choice dismissal to ALAS'
+        # existing handler on the next frame. No battle input was sent.
+        if adapter._require_frame_observation_oracle().inherited_daily_automation_info_visible():
+            return None
+        before = adapter.oracle.input_dispatch_count
+        try:
+            return adapter.click_daily_precombat_start()
+        except SemanticGateClosed as exc:
+            if (str(exc) != 'daily precombat start is blocked: tactical-continue'
+                    or adapter.oracle.input_dispatch_count != before):
+                raise
+            self.refresh_frame()
+            if not adapter._require_frame_observation_oracle().inherited_daily_automation_info_visible():
+                raise
+            return None
 
     def orphan_combat_result_visible(self) -> bool:
         """Detect an exact result stack that has no surviving task owner."""

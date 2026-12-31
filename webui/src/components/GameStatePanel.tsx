@@ -2,13 +2,14 @@ import { useState } from 'react'
 import { Activity, ChartNoAxesColumn, CircleDot, Radio, Timer } from 'lucide-react'
 import type { GameState, Overview } from '../api/types'
 import { resourceKeys, resourceLabels, useCards, type ResourceKey } from '../app/monitorPreferences'
-import { statusLabel } from '../api/session'
+import { commandTitle, outcomeCounts, statusLabel } from '../api/session'
 
-const pages: Record<string, string> = {
+export const pages: Record<string, string> = {
   loading: '载入中', login: '游戏登录', dialog: '提示窗口', result: '战斗结算', combat: '战斗中',
   formation: '舰队选择', prepare: '出击准备', dock: '船坞', research: '科研', commission: '委托',
+  shipyard: '开发船坞', research_menu: '科研菜单', meta_sync: 'META 同步', return_summary: '回归手册',
   build: '建造', shop: '商店', dorm: '后宅', guild: '大舰队', academy: '学院', tactical: '战术课堂',
-  missions: '任务', exercise: '演习', storage: '仓库', opsi: '大世界', map: '关卡地图', campaign: '出击',
+  missions: '任务', battle_pass: '世界巡游', game_room: '游戏屋', exercise: '演习', storage: '仓库', opsi: '大世界', map: '关卡地图', campaign: '出击',
   home: '游戏主页', daily: '每日挑战', event: '活动', mail: '邮件', meta: 'META', cat: '指挥喵',
 }
 const number = new Intl.NumberFormat('zh-CN')
@@ -34,10 +35,6 @@ function countdown(game: GameState | null | undefined, name: string, now: string
   const remaining = Math.max(0, point.value - Math.max(0, Math.floor(+new Date(now) / 1000 - point.at)))
   if (!remaining) return '倒计时已到，等待复查'
   return [Math.floor(remaining/3600), Math.floor(remaining%3600/60), remaining%60].map(n => String(n).padStart(2,'0')).join(':')
-}
-
-function title(data: Overview, command: string) {
-  return data.tasks.find(t => t.name.toLowerCase() === command.replaceAll('_','').toLowerCase())?.title || command
 }
 
 export function GameStatePanel({ data }: { data: Overview }) {
@@ -96,30 +93,33 @@ export function GameStatePanel({ data }: { data: Overview }) {
     <p className="muted">{game.source === 'check'
       ? '来自最近一次连接检测。启动调度后将跟随 ALAS 更新。'
       : '仅统计本次调度观测到的出击和战斗切换。倒计时按客户端最近显示的剩余时间估算。'}</p>
-    <p className="muted">调度器 · {statusLabel[report.state]}{report.current_task && ' · ' + title(data,report.current_task)}</p>
+    <p className="muted">调度器 · {statusLabel[report.state]}{report.current_task && ' · ' + commandTitle(data, report.current_task)}</p>
     </>}
   </div>
 }
 
 export function RunStatistics({ data }: { data: Overview }) {
-  const [sort, setSort] = useState<'returned' | 'failed' | 'duration'>('duration')
+  const [sort, setSort] = useState<'returned' | 'deferred' | 'failed' | 'duration'>('duration')
   const r = data.report
-  const rows = [...(r.statistics ?? [])].sort((a,b) => b[sort]-a[sort])
+  const counts = outcomeCounts(r)
+  const rows = (r.statistics ?? []).map(row => ({...row, ...outcomeCounts(row)})).sort((a,b) => b[sort]-a[sort])
   const total = rows.reduce((n, item) => n + item.duration, 0)
   return <div className="game-facts run-statistics">
     <header><h3><ChartNoAxesColumn size={17}/>运行统计</h3><span className="muted">{statusLabel[r.state]}</span></header>
     <p className="muted">按当前或最近一次调度的已结束调用汇总。正常返回包括无需执行的情况。</p>
     <dl><div><dt>原生调用</dt><dd>{r.total}</dd></div>
-      <div><dt>未成功</dt><dd>{r.failed}</dd></div>
+      <div><dt>已延后</dt><dd>{r.deferred == null ? '—' : counts.deferred}</dd></div>
+      <div><dt>未成功</dt><dd>{counts.failed}</dd></div>
       <div><dt>已记录耗时</dt><dd>{total ? total.toFixed(1) + ' 秒' : '暂无数据'}</dd></div>
       <div><dt>命令种类</dt><dd>{rows.length || '暂无数据'}</dd></div></dl>
     {rows.length ? <div className="stats-list">
-      <div><span>命令</span>{(['returned','failed','duration'] as const).map((key,i) =>
+      <div><span>命令</span>{(['returned','deferred','failed','duration'] as const).map((key,i) =>
         <button type="button" key={key} aria-pressed={sort === key} onClick={() => setSort(key)}>
-          {['已返回','未成功','耗时'][i]}{sort === key && ' ↓'}</button>)}</div>
+          {['已返回','已延后','未成功','耗时'][i]}{sort === key && ' ↓'}</button>)}</div>
       {rows.map(row => <div key={row.command}>
-        <span title={row.command}>{title(data,row.command)}<i style={{width: total ? row.duration * 100 / total + '%' : 0}}/></span>
-        <span>{row.returned}</span><span>{row.failed}</span><span>{row.timed ? row.duration.toFixed(1) + 's' : '—'}</span>
+        <span title={row.command}>{commandTitle(data, row.command)}<i style={{width: total ? row.duration * 100 / total + '%' : 0}}/></span>
+        <span>{row.returned}</span><span>{r.deferred == null ? '—' : row.deferred}</span>
+        <span>{row.failed}</span><span>{row.timed ? row.duration.toFixed(1) + 's' : '—'}</span>
       </div>)}
     </div> : <p className="empty">暂无已结束的原生调用</p>}
   </div>

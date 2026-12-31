@@ -87,3 +87,53 @@ def test_tab_expiry_after_dispatch_is_not_a_no_input_transition():
     with pytest.raises(ExpiredFrameError):
         session.click('COMMISSION_URGENT')
     assert live.input_dispatch_count == 1
+
+
+@pytest.mark.parametrize('mode', ['daily', 'urgent'])
+@pytest.mark.parametrize('case', ['ready', 'old', 'blocked', 'missing', 'duplicate', 'wrong-tab',
+                                  'obscured', 'previous-input', 'intervening'])
+def test_tab_mount_handoff_rechecks_identity_and_defers_to_native_switch(monkeypatch, mode, case):
+    from types import SimpleNamespace
+    from alas_headless.adapter.semantic import commission
+    backend, session, _ = host('combat', False)
+    tab(backend, mode=mode, blocked=True)
+    session.refresh_frame()
+    session.begin_commission()
+    adapter = session.open()
+    key = 'COMMISSION_' + mode.upper()
+    old = SimpleNamespace(generation=8) if case == 'previous-input' else None
+    adapter._commission_context.tab_receipt = old
+
+    def mount(_):
+        assert not backend.taps
+        tab(backend, mode=mode, generation=11 if case == 'old' else 12, blocked=case == 'blocked')
+        if case == 'intervening':
+            adapter._live_oracle._mark_input_dispatched()
+        if case != 'missing':
+            other = 'urgency_btn' if mode == 'daily' else 'daily_btn'
+            part = 'jinji' if mode == 'daily' else 'meiri'
+            suffix = '/Image' if case == 'wrong-tab' else '/selected/Image'
+            sprite = 'toggle_' + part + ('_unsel 1' if case == 'wrong-tab' else '_sel 1')
+            prefix = 'root/UICamera/Canvas/UIMain/EventUI(Clone)/blur_panel/adapt/left_length/frame/scroll_rect/tagRoot/'
+            image = make_image(prefix + other + suffix, sprite)
+            image.update(raycast_target=True, raycast_top=True)
+            backend.ui['images'].append(image)
+            if case == 'duplicate':
+                backend.ui['images'].append(dict(image))
+            backend.ui['image_count'] = len(backend.ui['images'])
+        if case == 'obscured':
+            backend.buttons['buttons'].append(make_button('Loading(Clone)', 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)'))
+            backend.buttons['button_count'] += 1
+
+    monkeypatch.setattr(commission, 'time', SimpleNamespace(sleep=mount, monotonic=lambda: 0.0))
+    if case == 'ready':
+        assert session.click(key) is None
+        assert adapter._commission_context.tab_receipt is None and not backend.taps
+        session.refresh_frame()
+        assert session.click(key).generation == 12
+        assert len(backend.taps) == 1
+    else:
+        with pytest.raises(SemanticGateClosed):
+            session.click(key)
+        assert not backend.taps
+        assert adapter._commission_context.tab_receipt is old

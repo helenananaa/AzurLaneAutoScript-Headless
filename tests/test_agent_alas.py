@@ -252,7 +252,7 @@ def project_backend(path):
 def run_scheduler(owner):
     sys.path.insert(0, str(ROOT / "python"))
     parser, args = parse_args()
-    assert args.continuous and args.restart_before_loop and args.stop_at
+    assert args.continuous and not args.restart_before_loop and args.stop_at
     assert args.native_task_settings and not args.budget and args.opsi_limits is None
     backend = project_backend(args.runtime_config)
     owner.enter_context(scheduler_owner(args.alas_root, backend.serial))

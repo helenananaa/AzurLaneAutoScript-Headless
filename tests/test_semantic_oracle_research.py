@@ -18,6 +18,26 @@ from unittest import mock
 
 
 class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
+    def test_en_costs_require_complete_unique_items_and_english_controls(self):
+        oracle = make_oracle(FakeBackend([]))
+        prefix = "The following resources or items will be spent to commence research: "
+        body = "Coinsx5000、T3 Main Gun Partx20"
+        def read(text, cancel="Cancel", confirm="Confirm"):
+            with mock.patch.object(oracle, "_msgbox_prompt_parts", return_value=(prefix + text, cancel, confirm)):
+                return oracle._research_start_prompt_costs(None)
+        self.assertIsNone(read(body))
+        oracle.fingerprint = replace(oracle.fingerprint, package="com.YoStarEN.AzurLane")
+        self.assertEqual(read(body), (("17013", 20), ("gold", 5000)))
+        self.assertEqual(read("Coinsx1500"), (("gold", 1500),))
+        self.assertEqual(read("Coinsx5000、T3 Torpedo Partx20"), (("17023", 20), ("gold", 5000)))
+        self.assertEqual(read("T3 General Partx2、T2 Anti-Air Gun Partx20、T1 Aircraft Partx1"),
+                         (("17003", 2), ("17032", 20), ("research_part_t1", 1)))
+        self.assertEqual(read("Wisdom Cubex3"), (("20001", 3),))
+        for invalid in (body + "、Gemsx2", body + "、Coinsx5", "Coinsx0", "Coinsx05", body + "、",
+                        "Coinsx5000、T3 Main Gun Part", "Coinsx5000 + 1", "Diamondsx1", ""):
+            self.assertIsNone(read(invalid))
+        self.assertIsNone(read(body, "Confirm", "Cancel"))
+
     def test_en_status_and_reset_are_exact_and_package_specific(self):
         page = "UICamera/Canvas/UIMain/TechnologyUI(Clone)"
         path = page + "/main/base_page/adapt/refresh_btn"

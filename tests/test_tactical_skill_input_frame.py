@@ -85,8 +85,12 @@ def test_skill_selection_and_final_tap_use_fresh_coherent_frames():
     adapter.oracle.tactical_skills = Mock(side_effect=AssertionError('split live read'))
     adapter.oracle.click_tactical_skill = Mock(side_effect=AssertionError('split live input proof'))
     before = session._frame_clock._ordinal
+    actions = []
+    adapter._direct_action_sink = lambda command, receipt: actions.append((command, receipt))
     with pytest.raises(SkillAccepted):
         session.tactical_select_first_trainable_skill()
+    assert len(actions) == 1 and actions[0][0] == 'tactical'
+    assert actions[0][1].semantic_id.startswith('tactical/skill/')
     assert session._frame_clock._ordinal == before + 2
     assert len(backend.taps) == 1
     assert session.action_ledger.remaining('tactical.assign') == 1

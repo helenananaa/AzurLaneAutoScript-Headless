@@ -24,6 +24,23 @@ def backend():
     return b
 
 
+@pytest.mark.parametrize('count,oil', [('>100', '200'), ('>100', '>200'), ('>99', '200'), ('100+', '200')])
+def test_estimated_count_bound_never_relaxes_oil_quote(count, oil):
+    b = backend()
+    b.ui['texts'][6]['text'] = oil
+    b.ui['texts'][7]['text'] = count
+    for field, label in (('battle_cnt', '作战次数'), ('oil', '累计油耗'), ('time', '所需时间')):
+        b.ui['texts'].append(make_text(label, PROMPT+'msg_panel/'+field+'/label'))
+    b.ui['text_count'] = len(b.ui['texts'])
+    o = make_oracle(b)
+    if count == '>100' and oil == '200':
+        assert o.meta_dossier_auto_prompt() == dict(minutes=15, oil=200, battle_count=count, highest_damage=352834)
+        b.ui['texts'][-2]['text'] = '其他'
+    with pytest.raises(SemanticGateClosed):
+        o.meta_dossier_auto_prompt()
+    assert not b.taps
+
+
 def test_prompt_original_auto_branch_and_confirm_single_input():
     b = backend()
     o = make_oracle(b)

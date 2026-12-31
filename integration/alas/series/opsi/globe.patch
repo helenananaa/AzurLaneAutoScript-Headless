@@ -278,7 +278,7 @@ index eb70e603234ef6e29a5f9e2fc21b9d435733f077..fcabbdc23497c1411da49ba6115365e1
              self.ensure_no_zone_pinned()
              self.globe_update()
 diff --git a/module/os/globe_operation.py b/module/os/globe_operation.py
-index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82baaa7a152b 100644
+index a4642f6703aa6ccef9d272a852e284da0b518343..f937644852fd2295729bf7ede1aff0d6931630b2 100644
 --- a/module/os/globe_operation.py
 +++ b/module/os/globe_operation.py
 @@ -1,3 +1,5 @@
@@ -350,7 +350,7 @@ index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82ba
          confirm_timer = Timer(1, count=2).start()
          unpinned = 0
          for _ in self.loop():
-@@ -350,6 +387,94 @@ class GlobeOperation(ActionPointHandler):
+@@ -350,6 +387,143 @@ class GlobeOperation(ActionPointHandler):
              in: is_zone_pinned
              out: is_in_map
          """
@@ -372,13 +372,61 @@ index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82ba
 +                    from alas_headless.oracle.errors import SemanticStrongholdEntryLocked
 +                    raise SemanticStrongholdEntryLocked(zone.zone_id)
 +                raise OSExploreError
-+            semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
++            entry = semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
 +            from alas_headless.oracle.errors import SemanticSnapshotStale
 +            last_stale = None
++            observe_transfer = getattr(semantic_adapter, 'operation_siren_zone_transfer_with_dock', None)
++            if observe_transfer is None:
++                observe_transfer = getattr(semantic_adapter, 'operation_siren_zone_transfer', None)
++            auto_arrival = False
++            arrival_timer = Timer(600, count=1).start()
++            phase = None
++            dock_seen = False
 +            for attempt in range(80):
 +                self.device.sleep(0.25)
 +                try:
 +                    self.device.screenshot()
++                    # Entering a named zone can start an automatic battle before
++                    # the first unobstructed map. Observe the client until it
++                    # yields to ALAS' map or reward handlers. Never re-enter.
++                    while entry_name and observe_transfer is not None:
++                        activity = observe_transfer(entry, entry_name, previously_active=auto_arrival)
++                        if not activity:
++                            break
++                        if arrival_timer.reached():
++                            raise OSExploreError('Automatic battle did not settle during zone entrance')
++                        auto_arrival = True
++                        if activity != phase:
++                            phase = activity
++                            logger.info(f'Automatic activity during zone entrance: {phase}')
++                            self.device.stuck_record_clear()
++                        if phase == 'dock-full':
++                            # The map is already mounted behind the modal. Let
++                            # the same Retirement handler as auto search choose
++                            # the action. Never press the entrance a second time.
++                            if dock_seen:
++                                raise OSExploreError('Repeated dock prompt before zone arrival')
++                            dock_seen = True
++                            self.device.sleep(0.25)
++                            self.device.screenshot()
++                            self.handle_retirement()
++                            for _ in range(60):
++                                self.device.sleep(0.25)
++                                self.device.screenshot()
++                                if semantic_adapter.operation_siren_zone_dock_step(entry, entry_name):
++                                    if not self.handle_retirement():
++                                        raise OSExploreError('Dock visit was not completed')
++                                    self.device.screenshot()
++                                    semantic_adapter.operation_siren_zone_dock_step(
++                                        entry, entry_name, completed=True)
++                                    break
++                            else:
++                                raise OSExploreError('Dock visit did not open')
++                            continue
++                        if phase == 'PAUSE':
++                            self.device.stuck_record_add('PAUSE')
++                        self.device.sleep(1)
++                        self.device.screenshot()
 +                    map_visible = semantic_adapter.operation_siren_map_visible()
 +                except SemanticSnapshotStale as exc:
 +                    if exc.input_outcome_uncertain:
@@ -391,7 +439,7 @@ index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82ba
 +                last_stale = None
 +                if map_visible:
 +                    return
-+                if self.handle_action_point(zone=zone, pinned=pinned):
++                if not auto_arrival and self.handle_action_point(zone=zone, pinned=pinned):
 +                    if managed_hold:
 +                        raise OSExploreError('Unexpected AP panel during managed stronghold travel')
 +                    # The AP panel dismisses the selected-zone float panel.
@@ -410,7 +458,7 @@ index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82ba
 +                            except SemanticOracleError:
 +                                continue
 +                            if state.zone_type == special_types[pinned]:
-+                                semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
++                                entry = semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
 +                                break
 +                        else:
 +                            raise OSExploreError(
@@ -420,7 +468,7 @@ index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82ba
 +                    # Normal zones can be selected again through the modeled
 +                    # globe camera after the AP panel closes.
 +                    self.globe_focus_to(zone)
-+                    semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
++                    entry = semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
 +                    continue
 +                # Reuse the same native event/popup handlers as the pixel
 +                # branch. A first-visit story can cover an already-entered
@@ -431,13 +479,14 @@ index a4642f6703aa6ccef9d272a852e284da0b518343..a6be349bcb6e8c980c0d9cd4f47f82ba
 +                    continue
 +                if self.appear_then_click(AUTO_SEARCH_REWARD, offset=(50, 50), interval=3):
 +                    continue
-+                if not managed_hold and attempt and attempt % 20 == 0:
++                if (not managed_hold and not auto_arrival and attempt and attempt % 20 == 0
++                        and semantic_adapter.operation_siren_globe_visible()):
 +                    # The client can swallow the first exact entrance click
 +                    # while closing the previous special-zone transition.
 +                    # Match the bounded retry semantics of the legacy path,
 +                    # but re-prove the pinned typed control before every tap.
 +                    logger.info('Retry exact typed zone entrance')
-+                    semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
++                    entry = semantic_adapter.click_operation_siren_globe_zone_enter(expected_zone_name=entry_name)
 +            if last_stale is not None:
 +                raise last_stale
 +            raise OSExploreError(f'Unable to enter typed zone {zone}')

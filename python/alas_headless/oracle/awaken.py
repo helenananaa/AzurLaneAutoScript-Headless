@@ -18,6 +18,7 @@ from .contracts import (
     UiState,
 )
 from .errors import SemanticGateClosed
+from . import en_awaken, en_inventory
 
 
 class AwakenOracle:
@@ -99,7 +100,7 @@ class AwakenOracle:
             item
             for item in ui_state.texts
             if item.path == confirm_path + "/Image"
-            and item.text == "确 定"
+            and item.text == ("Confirm" if en_inventory.english(ui_state) else "确 定")
             and item.active_in_hierarchy
             and item.active_and_enabled
             and not item.truncated
@@ -330,20 +331,8 @@ class AwakenOracle:
         )
         return detail, tuple(receipts)
 
-    def open_awaken_confirmation(
-        self, detail: AwakenDetailState
-    ) -> Tuple[AwakenCostState, ActionReceipt]:
-        """Open and parse the official modal without committing resources."""
-
-        if not isinstance(detail, AwakenDetailState):
-            raise TypeError("awaken detail state is not typed")
-        verified = self._awaken_detail_state(
-            detail.ship_id,
-            detail.ship_name,
-            expected_level=detail.level,
-        )
-        state = self.read_state()
-        ui_state = self.read_ui_state(check_foreground=False)
+    def _awaken_entry(self, state, ui_state):
+        """An active icon may still be sliding into the viewport."""
         if not state.generation <= ui_state.generation <= state.generation + 2:
             raise SemanticGateClosed('awaken entry snapshots are not coherent')
         tip_path = "/ShipDetailView(Clone)/attrs/attrs/property/level_bg/tip"
@@ -379,11 +368,59 @@ class AwakenOracle:
         )
         if not parent.bounds.contains(point):
             raise SemanticGateClosed("awaken entry point escaped its parent")
-        if self._blocking_rules(state, "awaken/detail/open"):
+        if (parent.raycast_top is False or self._blocking_rules(state, "awaken/detail/open")
+                or any(b.active_in_hierarchy and any(owner in b.path for owner in (
+                    '/ShipCustomMsgBox(Clone)', '/AwakenCompleteWindows(Clone)', '/Msgbox(Clone)'))
+                       for b in state.buttons)):
             raise SemanticGateClosed("awaken detail input is blocked")
+        if not all(0 <= rect.left < rect.right <= self.fingerprint.width
+                   and 0 <= rect.top < rect.bottom <= self.fingerprint.height
+                   for rect in (tip.bounds, parent.bounds)):
+            return None
+        key = (state.snapshot['pid'], state.scene_handle, parent.raw.get('instance_id'),
+               parent.path, parent.bounds, tip.path, tip.bounds)
+        return key, point, tip
+
+    def open_awaken_confirmation(
+        self, detail: AwakenDetailState, *, fresh=None
+    ) -> Tuple[AwakenCostState, ActionReceipt]:
+        """Open and parse the official modal without committing resources."""
+
+        if not isinstance(detail, AwakenDetailState):
+            raise TypeError("awaken detail state is not typed")
+        english = self.fingerprint.package == en_inventory.EN
+        if english:
+            self._en_awaken_offer = None
+            if not fresh:
+                raise SemanticGateClosed('EN awakening requires a fresh detail frame')
+        previous, generation = None, detail.generation
+        count = self.input_dispatch_count
+        for _ in range(40):
+            reader = fresh() if fresh else self
+            verified = reader._awaken_detail_state(detail.ship_id, detail.ship_name, expected_level=detail.level)
+            state = reader.read_state()
+            ui_state = reader.read_ui_state(check_foreground=False)
+            if (self.input_dispatch_count != count or state.generation < generation
+                    or verified.ship_name != detail.ship_name or not verified.exp_maxed):
+                raise SemanticGateClosed('awakening detail is no longer eligible')
+            if fresh and (verified.generation != state.generation or state.generation != ui_state.generation
+                          or (english and not en_awaken.complete_pair(state, ui_state))):
+                raise SemanticGateClosed('awakening detail frame changed')
+            entry = reader._awaken_entry(state, ui_state)
+            if entry:
+                key, point, tip = entry
+                if previous and key[:4] != previous[:4]:
+                    raise SemanticGateClosed('awakening entry owner changed')
+                if not fresh or (key == previous and state.generation > generation):
+                    break
+            previous = entry[0] if entry else None
+            generation = state.generation
+            self._sleep(.12)
+        else:
+            raise SemanticGateClosed('awakening entry did not settle on screen')
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("game activity changed before awaken entry")
-        self._tap(int(round(point.x)), int(round(point.y)))
+        reader._tap(int(round(point.x)), int(round(point.y)))
         receipt = ActionReceipt(
             semantic_id="awaken/detail/open",
             generation=verified.generation,
@@ -391,15 +428,22 @@ class AwakenOracle:
             bounds=tip.bounds,
             path=tip.path,
         )
-        cost = self._retry_transition_read(
-            lambda: self.awaken_cost_state(
-                detail.ship_id, detail.ship_name
-            ),
-            attempts=40,
-            interval_seconds=0.1,
-        )
+
+        def read_offer():
+            if not english:
+                return self.awaken_cost_state(detail.ship_id, detail.ship_name), None
+            current = fresh()
+            frame = current.read_state()
+            if frame.generation <= receipt.generation or frame.snapshot['pid'] != state.snapshot['pid']:
+                raise SemanticGateClosed('EN awakening offer did not follow this detail')
+            quote = en_awaken.quote(current, frame, current.read_ui_state())
+            return quote.cost(detail.ship_id, detail.ship_name, frame.generation), quote
+
+        cost, quote = self._retry_transition_read(read_offer, attempts=40, interval_seconds=0.1)
         if cost.current_level != detail.level or cost.use_array != detail.use_array:
             raise SemanticGateClosed("awaken modal changed the requested mode")
+        if english:
+            self._en_awaken_offer = (cost, quote, self.input_dispatch_count)
         return cost, receipt
 
     def awaken_cost_state(self, ship_id: int, ship_name: str) -> AwakenCostState:
@@ -414,6 +458,9 @@ class AwakenOracle:
 
         state = self.read_state()
         ui_state = self.read_ui_state(check_foreground=False)
+        if self.fingerprint.package == en_inventory.EN:
+            quote = en_awaken.quote(self, state, ui_state)
+            return quote.cost(ship_id, ship_name, state.generation)
         if not state.generation <= ui_state.generation <= state.generation + 2:
             raise SemanticGateClosed("awaken modal snapshots are not coherent")
         root = "OverlayCamera/Overlay/UIMain/ShipCustomMsgBox(Clone)"
@@ -574,45 +621,80 @@ class AwakenOracle:
             right.arrays_required,
         )
 
+    def _select_en_awaken_offer(self, cost, fresh, *, confirm, report):
+        offer = getattr(self, '_en_awaken_offer', None)
+        if not offer or offer[0] is not cost or not fresh:
+            raise SemanticGateClosed('EN awakening requires the original quote from this task')
+        self._en_awaken_offer = None
+        for _ in range(8):
+            reader = fresh()
+            state = reader.read_state()
+            if (en_awaken.quote(reader, state, reader.read_ui_state()) != offer[1]
+                    or self.input_dispatch_count != offer[2] or state.generation < cost.generation):
+                raise SemanticGateClosed('EN awakening identity or cost changed')
+            if state.generation > cost.generation:
+                break
+            self._sleep(.15)
+        else:
+            raise SemanticGateClosed('EN awakening quote did not advance')
+        if confirm and not cost.sufficient:
+            raise SemanticGateClosed('awaken resources are insufficient')
+        args = (('awaken/confirm/commit', 'confirm_btn', 'Confirm') if confirm else
+                ('awaken/confirm/cancel', 'cancel_btn', 'Cancel'))
+        receipt = reader._awaken_modal_button(*args)
+        if report:
+            report(receipt)
+        return receipt
+
     def cancel_awaken_confirmation(
-        self, cost: AwakenCostState
+        self, cost: AwakenCostState, *, fresh=None, report=None
     ) -> ActionReceipt:
         if not isinstance(cost, AwakenCostState):
             raise TypeError("awaken cost state is not typed")
-        current = self.awaken_cost_state(cost.ship_id, cost.ship_name)
-        if not self._same_awaken_cost(current, cost):
-            raise SemanticGateClosed("awaken cost changed before cancellation")
-        receipt = self._awaken_modal_button(
-            "awaken/confirm/cancel", "cancel_btn", "取 消"
-        )
-        self._retry_transition_read(
-            lambda: self._awaken_detail_state(
-                cost.ship_id,
-                cost.ship_name,
-                expected_level=cost.current_level,
-            ),
-            attempts=30,
-            interval_seconds=0.1,
-        )
+        if self.fingerprint.package == en_inventory.EN:
+            receipt = self._select_en_awaken_offer(cost, fresh, confirm=False, report=report)
+        else:
+            current = self.awaken_cost_state(cost.ship_id, cost.ship_name)
+            if not self._same_awaken_cost(current, cost):
+                raise SemanticGateClosed("awaken cost changed before cancellation")
+            receipt = self._awaken_modal_button(
+                "awaken/confirm/cancel", "cancel_btn", "取 消"
+            )
+
+        def cancelled():
+            reader = fresh() if self.fingerprint.package == en_inventory.EN else self
+            detail = reader._awaken_detail_state(cost.ship_id, cost.ship_name, expected_level=cost.current_level)
+            if self.fingerprint.package == en_inventory.EN:
+                state, ui = reader.read_state(), reader.read_ui_state()
+                if (not en_awaken.complete_pair(state, ui) or state.generation <= receipt.generation
+                        or detail.generation != state.generation or detail.ship_name != cost.ship_name
+                        or any(b.path.startswith(en_awaken.ROOT) and b.active_in_hierarchy for b in state.buttons)
+                        or en_awaken.text_value(ui, en_awaken.GOLD) != str(cost.coins_available)):
+                    raise SemanticGateClosed('EN awakening cancellation is unverified')
+            return detail
+
+        self._retry_transition_read(cancelled, attempts=30, interval_seconds=0.1)
         return receipt
 
     def commit_awaken_confirmation(
-        self, cost: AwakenCostState
+        self, cost: AwakenCostState, *, fresh=None, report=None
     ) -> AwakenExecutionReceipt:
         """Commit one sufficient modal and prove the target level afterward."""
 
         if not isinstance(cost, AwakenCostState):
             raise TypeError("awaken cost state is not typed")
-        current = self.awaken_cost_state(cost.ship_id, cost.ship_name)
-        if not self._same_awaken_cost(current, cost):
-            raise SemanticGateClosed("awaken cost changed before confirmation")
-        if not current.sufficient:
-            raise SemanticGateClosed("awaken resources are insufficient")
-        actions = [
-            self._awaken_modal_button(
-                "awaken/confirm/commit", "confirm_btn", "确 定"
-            )
-        ]
+        english = self.fingerprint.package == en_inventory.EN
+        if english:
+            offer = getattr(self, '_en_awaken_offer', None)
+            expected_pid = offer[1].pid if offer else None
+            actions = [self._select_en_awaken_offer(cost, fresh, confirm=True, report=report)]
+        else:
+            current = self.awaken_cost_state(cost.ship_id, cost.ship_name)
+            if not self._same_awaken_cost(current, cost):
+                raise SemanticGateClosed("awaken cost changed before confirmation")
+            if not current.sufficient:
+                raise SemanticGateClosed("awaken resources are insufficient")
+            actions = [self._awaken_modal_button("awaken/confirm/commit", "confirm_btn", "确 定")]
         completion_state: Optional[OracleState] = None
         completion_button: Optional[ButtonState] = None
         deadline = time.monotonic() + 35.0
@@ -620,9 +702,24 @@ class AwakenOracle:
             "认知觉醒完成\n等级上限提升为"
             "<color=#92fc63FF>{0}</color>".format(cost.target_level)
         )
+        previous_result = None
         while time.monotonic() < deadline:
-            state = self.read_state()
-            ui_state = self.read_ui_state(check_foreground=False)
+            result_reader = fresh() if english else self
+            state = result_reader.read_state()
+            ui_state = result_reader.read_ui_state(check_foreground=False)
+            if english:
+                if state.snapshot['pid'] != expected_pid or state.generation < actions[0].generation:
+                    raise SemanticGateClosed('EN awakening result identity changed')
+                result = en_awaken.completion(result_reader, state, ui_state, cost=cost)
+                if result and state.generation > actions[0].generation:
+                    if previous_result and result[0] == previous_result[0] and state.generation > previous_result[1]:
+                        completion_state, completion_button = state, result[1]
+                        break
+                    previous_result = result[0], state.generation
+                else:
+                    previous_result = None
+                self._sleep(.1)
+                continue
             if not state.generation <= ui_state.generation <= state.generation + 2:
                 self._sleep(0.1)
                 continue
@@ -658,7 +755,7 @@ class AwakenOracle:
         assert completion_button.bounds is not None
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("game activity changed before awaken completion")
-        self._tap(
+        result_reader._tap(
             int(round(completion_button.point.x)),
             int(round(completion_button.point.y)),
         )
@@ -671,12 +768,24 @@ class AwakenOracle:
                 path=completion_button.path,
             )
         )
+        if report:
+            report(actions[-1])
+
+        def restored():
+            reader = fresh() if english else self
+            detail = reader._awaken_detail_state(cost.ship_id, cost.ship_name, require_entry=False)
+            if english:
+                state, ui = reader.read_state(), reader.read_ui_state()
+                if (not en_awaken.complete_pair(state, ui) or state.snapshot['pid'] != expected_pid
+                        or detail.generation <= actions[-1].generation or detail.generation != state.generation
+                        or detail.ship_name != cost.ship_name or (detail.level == cost.current_level and detail.exp_maxed)
+                        or any('AwakenCompleteWindows(Clone)' in b.path and b.active_in_hierarchy for b in state.buttons)
+                        or en_awaken.text_value(ui, en_awaken.GOLD) != str(cost.coins_available - cost.coins_required)):
+                    raise SemanticGateClosed('EN awakening balance or returned detail is unverified')
+            return detail
+
         after = self._retry_transition_read(
-            lambda: self._awaken_detail_state(
-                cost.ship_id,
-                cost.ship_name,
-                require_entry=False,
-            ),
+            restored,
             attempts=50,
             interval_seconds=0.1,
         )

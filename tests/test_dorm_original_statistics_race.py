@@ -53,7 +53,15 @@ def test_original_loop_recovers_only_classified_feed_refusal_with_fresh_statisti
     run=original_feed_enter()
     if case=='statistics':
         run(host)
-        host.ui_additional.assert_called_once_with()
+        # Newer ALAS explicitly suppresses ship acquisition on this page.
+        # Keep the exact invocation required by the installed UI signature.
+        ui = ast.parse((patched_alas_root() / 'module/ui/ui.py').read_text(encoding='utf-8-sig'))
+        owner = next(n for n in ui.body if isinstance(n, ast.ClassDef) and n.name == 'UI')
+        fn = next(n for n in owner.body if isinstance(n, ast.FunctionDef) and n.name == 'ui_additional')
+        if 'get_ship' in {arg.arg for arg in fn.args.args + fn.args.kwonlyargs}:
+            host.ui_additional.assert_called_once_with(get_ship=False)
+        else:
+            host.ui_additional.assert_called_once_with()
         assert state['inputs']==['DORM_FEED_ENTER'] and state['panel']
     else:
         with pytest.raises(SemanticGateClosed):run(host)

@@ -17,6 +17,37 @@ def response(component=COMPONENT):
     return SimpleNamespace(stdout=('topResumedActivity: ActivityRecord{abc u0 '+component+' t7}').encode('utf-8'))
 
 
+@pytest.mark.parametrize('damage', ['none', 'other_pid', 'duplicate', 'paused', 'missing', 'wrong_process'])
+def test_mumu_queries_one_resumed_record_and_never_trusts_the_intent(damage):
+    bridge = AdbObserverBridge('127.0.0.1:16544', PACKAGE)
+    bridge.pid = 42
+    bridge.prefer_top_resumed = True
+    record = (f'ACTIVITY MANAGER TOP-RESUMED (dumpsys activity top-resumed)\n'
+              f'app=ProcessRecord{{abc 42:{PACKAGE}/u0a1}}\nIntent {{ cmp={COMPONENT} }}\n'
+              f'mActivityComponent={COMPONENT}\nstate=RESUMED delayedResume=false finishing=false')
+    if damage == 'other_pid':
+        record = record.replace('42:', '142:')
+    elif damage == 'duplicate':
+        record += '\nmActivityComponent=other/.Activity'
+    elif damage == 'paused':
+        record = record.replace('state=RESUMED', 'state=PAUSED')
+    elif damage == 'missing':
+        record = record.replace('mActivityComponent=', 'unrelated=')
+    elif damage == 'wrong_process':
+        record = record.replace('42:' + PACKAGE, '42:unrelated')
+    bridge._run = Mock(return_value=record)
+    assert bridge.foreground_component() == (COMPONENT if damage == 'none' else '')
+    bridge._run.assert_called_once_with(('shell', 'dumpsys', 'activity', 'top-resumed'), timeout_seconds=30)
+
+
+def test_explicit_unsupported_top_resumed_uses_legacy_query_on_older_android():
+    bridge = AdbObserverBridge('127.0.0.1:16544', PACKAGE)
+    bridge.prefer_top_resumed = True
+    bridge._run = Mock(side_effect=['No activities match: top-resumed', response().stdout.decode()])
+    assert bridge.foreground_component() == COMPONENT
+    assert not bridge.prefer_top_resumed
+
+
 @pytest.mark.parametrize('error', [daemon_error(), subprocess.TimeoutExpired(['adb'], 30)])
 def test_retry_only_read_query_on_same_configured_server_and_device(monkeypatch, error):
     run = Mock(side_effect=[error, response()])

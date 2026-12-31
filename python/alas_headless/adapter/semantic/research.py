@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import replace
 from typing import Callable, List, Optional, Tuple, Union
 from ...semantic_oracle import (
     ActionReceipt,
@@ -15,7 +16,7 @@ from ...semantic_oracle import (
     SemanticOracleError,
     ShipyardState,
 )
-from .contracts import _ResearchFlowContext, _research_detail_costs
+from .contracts import AlasSemanticActionDeferred, AlasSemanticUnmapped, _ResearchFlowContext, _research_detail_costs
 from .dispatch_result import UNHANDLED
 from .resources import RESEARCH_CLICK_RESOURCES, RESEARCH_VIRTUAL_RESOURCES
 from ...oracle.input_outcome import input_result_scope
@@ -104,7 +105,7 @@ class ResearchAdapterPorts:
             # Preserve page discovery and independent scheduled tasks. An
             # unknown card status cannot borrow an older card snapshot or
             # authorize resource input; ALAS owns its task-local retry.
-            from .contracts import AlasSemanticUnmapped
+            self._research_context.last_projects = None
             raise AlasSemanticUnmapped(str(exc)) from exc
         except SemanticGateClosed:
             if (
@@ -114,9 +115,16 @@ class ResearchAdapterPorts:
                 > 5.0
             ):
                 raise
-            return self._research_context.last_projects
-        self._research_context.last_projects = projects
-        self._research_context.last_projects_observed_at = time.monotonic()
+            projects = self._research_context.last_projects
+        else:
+            self._research_context.last_projects = projects
+            self._research_context.last_projects_observed_at = time.monotonic()
+        if getattr(getattr(self.oracle, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane":
+            # ALAS' sixth-project branch selects an existing E card with
+            # resume_only. Keep the exact status on the input side and never
+            # authorize Start, Stop, Queue or dismantling from the card.
+            return tuple(replace(p, status=ResearchProjectStatus.RUNNING)
+                         if p.status is ResearchProjectStatus.REQUIREMENTS_UNMET else p for p in projects)
         return projects
 
     def research_projects_for_alas(
@@ -230,6 +238,7 @@ class ResearchAdapterPorts:
         if resolved_series is not None:
             identity["expected_series"] = resolved_series
         receipt = input_oracle.click_research_project(project.slot, **identity)
+        self._record_direct_action('research', receipt)
         context = self._research_context
         # Selecting a card proves the previous navigation reached the list.
         # Queue exit and leaving Research for Storage share a Back control.
@@ -288,6 +297,12 @@ class ResearchAdapterPorts:
         if detail.code != context.selected_code:
             raise SemanticGateClosed("selected research project identity changed")
         self._require_selected_research_identity(detail=detail)
+        if (context.selected_status is ResearchProjectStatus.REQUIREMENTS_UNMET
+                and getattr(getattr(self.oracle, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane"):
+            if (not resume_only or not detail.is_running or detail.can_start or detail.is_finished
+                    or not detail.code.startswith("E-") or detail.series != context.selected_series):
+                raise AlasSemanticActionDeferred("美服科研项目尚未核实为已开始，未重复启动")
+            context.selected_status = ResearchProjectStatus.RUNNING
         # The original Research command also selects an already-running sixth
         # project when a queue slot becomes free, then sends it through the
         # ordinary queue-add branch. It is not a new start and must not open a
@@ -301,13 +316,13 @@ class ResearchAdapterPorts:
         # A return from Storage must find the original running project.
         # A startable card with the same code is not a second authorization.
         if resume_only or not detail.can_start:
-            self.oracle.click("research/detail/root")
+            self._record_direct_action('research', self.oracle.click("research/detail/root"))
             return False
         self._require_action_grant("research.start")
 
         detail_costs = _research_detail_costs(detail)
         if not _research_start_allowed(detail, detail_costs):
-            self.oracle.click("research/detail/root")
+            self._record_direct_action('research', self.oracle.click("research/detail/root"))
             return False
         expected_costs = tuple(
             (resource_id, required)
@@ -328,11 +343,13 @@ class ResearchAdapterPorts:
                 "research.start",
                 lambda: self._click_selected_research_target("research/detail/start"),
             )
+            self._record_direct_action('research', receipt)
             context.start_receipt = receipt
             context.start_confirm_receipt = receipt
             context.last_projects = None
         else:
             start_receipt = self._click_selected_research_target("research/detail/start")
+            self._record_direct_action('research', start_receipt)
             context.start_receipt = start_receipt
             context.start_confirm_receipt = None
             expected_cost = tuple(sorted(expected_costs))
@@ -351,6 +368,7 @@ class ResearchAdapterPorts:
                     continue
                 if prompt_cost == expected_cost:
                     receipt = self._confirm_research_start(expected_cost)
+                    self._record_direct_action('research', receipt)
                     context.start_confirm_receipt = receipt
                     context.last_projects = None
                     break
@@ -443,22 +461,62 @@ class ResearchAdapterPorts:
                 "research filter contains invalid token(s): " + ", ".join(invalid)
             )
 
+    def _open_shipyard_series(self) -> ActionReceipt:
+        # The page and its back button can appear before version_btn acquires
+        # its hit area. Wait on the same shipyard, never retry a dispatched tap.
+        count = self._live_oracle.input_dispatch_count
+        previous = initial = pending_owner = None
+        for attempt in range(16):
+            if attempt:
+                time.sleep(.15)
+            reader = self._fresh_input_oracle()
+            state = reader.read_state()
+            generation = state.generation
+            if previous is not None and generation < previous:
+                raise SemanticGateClosed('shipyard series observation moved backwards')
+            if generation == previous:
+                continue
+            previous = generation
+            current, ready = reader.shipyard_series_entry()
+            if current is None or pending_owner is not None:
+                button = reader._unique(state, 'shipyard/series/open')
+                owner = (state.snapshot['pid'], state.scene_handle, button.raw.get('instance_id'))
+                if (type(owner[2]) is not int or (pending_owner is not None and pending_owner != owner)
+                        or current is None and (ready or initial is not None)):
+                    raise SemanticGateClosed('shipyard series owner changed while loading')
+                pending_owner = owner
+            if initial is None:
+                initial = current
+            if current != initial or self._live_oracle.input_dispatch_count != count:
+                raise SemanticGateClosed('shipyard series changed before opening')
+            if ready:
+                return self._record_direct_action('shipyard', reader.click('shipyard/series/open'))
+        raise AlasSemanticActionDeferred('开发船坞的期数按钮尚不可用，未打开选择页')
+
     def shipyard_select_series(self, series: int) -> ActionReceipt:
         self._package_gate()
         if type(series) is not int or series < 1:
             raise ValueError("shipyard series must be positive")
-        self.oracle.click("shipyard/series/open")
+        self._shipyard_focus = None
+        self._shipyard_selected_series = series
+        opened = self._open_shipyard_series()
         deadline = time.monotonic() + 8.0
-        while not self.oracle.shipyard_series_choice_available(series):
+        while True:
+            reader = self._fresh_input_oracle()
+            if (reader.read_state().generation > opened.generation
+                    and reader.shipyard_series_choice_available(series)):
+                receipt = self._record_direct_action('shipyard', reader.click_shipyard_series(series))
+                break
             if time.monotonic() >= deadline:
                 raise SemanticGateClosed("shipyard series choices did not become actionable")
             time.sleep(0.25)
-        receipt = self.oracle.click_shipyard_series(series)
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
-            if self._shipyard_page_visible() and not self.oracle.shipyard_series_choices_visible():
+            reader = self._fresh_input_oracle()
+            if (reader.read_state().generation > receipt.generation
+                    and reader.shipyard_page_visible() and not reader.shipyard_series_choices_visible()):
                 try:
-                    if self.oracle.shipyard_series() == series:
+                    if reader.shipyard_series() == series:
                         return receipt
                 except SemanticGateClosed:
                     pass
@@ -467,9 +525,14 @@ class ResearchAdapterPorts:
 
     def shipyard_select_ship(self, index: int) -> ShipyardState:
         self._package_gate()
+        self._shipyard_focus = None
+        series = self._shipyard_selected_series
         for attempt in range(3):
             try:
-                receipt = self.oracle.click_shipyard_ship(index)
+                reader = self._fresh_input_oracle()
+                if series is not None and reader.shipyard_series() != series:
+                    raise SemanticGateClosed('shipyard series changed before ship selection')
+                receipt = reader.click_shipyard_ship(index)
                 break
             except SemanticGateClosed as exc:
                 # This exact failure is raised before any tap. Reacquire the
@@ -477,6 +540,7 @@ class ResearchAdapterPorts:
                 if str(exc) != "shipyard input snapshots are not coherent" or attempt == 2:
                     raise
                 time.sleep(0.1)
+        self._record_direct_action('shipyard', receipt)
         if not receipt.semantic_id.endswith('/already'):
             # Preserve original ShipyardUI's 1.5-second detail transition
             # delay: the checked toggle can precede the new title/DEV pane.
@@ -485,7 +549,14 @@ class ResearchAdapterPorts:
         last_error: Optional[SemanticOracleError] = None
         while time.monotonic() < deadline:
             try:
-                return self.oracle.shipyard_state(index)
+                reader = self._fresh_input_oracle()
+                ship = reader.shipyard_state(index)
+                if series is not None:
+                    if (reader.shipyard_series() != series or ship.ship_index != index
+                            or (not receipt.semantic_id.endswith('/already') and ship.generation <= receipt.generation)):
+                        raise SemanticGateClosed('shipyard focus does not match the selected ship')
+                    self._shipyard_focus = (series, index, ship.ship_name)
+                return ship
             except SemanticOracleError as exc:
                 last_error = exc
                 time.sleep(0.25)
@@ -513,12 +584,20 @@ class ResearchAdapterPorts:
 
     def shipyard_enter_fate(self, index):
         self._package_gate()
-        return self.oracle.click_shipyard_fate(index)
+        return self._record_direct_action('shipyard', self.oracle.click_shipyard_fate(index))
 
     def shipyard_change_quantity(self, index, delta):
         self._package_gate()
-        _receipt, advanced = self.oracle.click_shipyard_quantity(index, delta)
+        receipt, advanced = self.oracle.click_shipyard_quantity(index, delta)
+        self._record_direct_action('shipyard', receipt)
         return advanced
+
+    def _require_shipyard_focus(self, panel):
+        # The same navbar position can be a different ship after a series
+        # change. Retain ALAS' confirmed selection across DEV/FATE transitions.
+        if (self._shipyard_selected_series is not None
+                and self._shipyard_focus != (panel.series, panel.ship_index, panel.ship_name)):
+            raise SemanticGateClosed('shipyard offer does not match the selected ship')
 
     def begin_shipyard_purchase(self, index, rarity, quantity, maximum_cost):
         """Bind the quantity and ordinary-coin budget selected by original ALAS."""
@@ -526,7 +605,8 @@ class ResearchAdapterPorts:
         if (type(quantity) is not int or quantity <= 0 or type(maximum_cost) is not int
                 or maximum_cost < 0 or rarity not in ('PR', 'DR')):
             raise ValueError('shipyard purchase request is malformed')
-        before = self.oracle.shipyard_purchase_state(index)
+        before = self._fresh_input_oracle().shipyard_purchase_state(index)
+        self._require_shipyard_focus(before.panel)
         if (before.rarity != rarity.lower() or before.panel.quantity != quantity
                 or before.panel.total_price is None
                 or not 0 <= before.panel.total_price <= maximum_cost
@@ -546,7 +626,8 @@ class ResearchAdapterPorts:
         self._package_gate()
         if type(quantity) is not int or quantity <= 0:
             raise ValueError('shipyard inventory use quantity must be positive')
-        before = self.oracle.shipyard_blueprint_use_state(index)
+        before = self._fresh_input_oracle().shipyard_blueprint_use_state(index)
+        self._require_shipyard_focus(before.panel)
         if before.panel.quantity != quantity:
             raise SemanticGateClosed('shipyard inventory selection differs from original ALAS request')
         self._shipyard_blueprint_use_context = dict(before=before, submit=None)
@@ -566,7 +647,7 @@ class ResearchAdapterPorts:
         context = self._shipyard_blueprint_use_context_required()
         if context['submit'] is not None:
             return False
-        context['submit'] = self.oracle.click_shipyard_blueprint_use(context['before'])
+        context['submit'] = self._fresh_input_oracle().click_shipyard_blueprint_use(context['before'])
         return True
 
     def shipyard_blueprint_use_completed(self):
@@ -580,6 +661,7 @@ class ResearchAdapterPorts:
             if after is None or after.blueprint_count == before.panel.blueprint_count:
                 return False
             self.oracle.verify_shipyard_blueprint_use(before, after)
+        context.setdefault('after', after)
         context['completed'] = True
         return True
 
@@ -599,7 +681,7 @@ class ResearchAdapterPorts:
         if context['submit'] is not None:
             return False
         self._require_action_grant('shop.purchase')
-        context['submit'] = self.oracle.click_shipyard_purchase_submit(context['before'])
+        context['submit'] = self._fresh_input_oracle().click_shipyard_purchase_submit(context['before'])
         return True
 
     def shipyard_purchase_confirm(self, text):
@@ -610,12 +692,13 @@ class ResearchAdapterPorts:
         if context['confirm'] is not None:
             return False
         with input_result_scope(dispatched=context['submit'] is not None):
-            if not self.oracle.shipyard_purchase_prompt(context['before']):
+            reader = self._fresh_input_oracle()
+            if not reader.shipyard_purchase_prompt(context['before']):
                 return False
         if context['submit'] is None:
             raise SemanticGateClosed('shipyard purchase prompt has no matching submit')
         context['confirm'] = self._dispatch_mutation(
-            'shop.purchase', lambda: self.oracle.click_shipyard_purchase_confirm(context['before']))
+            'shop.purchase', lambda: reader.click_shipyard_purchase_confirm(context['before']))
         return True
 
     def shipyard_purchase_completed(self):
@@ -628,6 +711,7 @@ class ResearchAdapterPorts:
             if after is None or after.purchased == context['before'].purchased:
                 return False
             self.oracle.verify_shipyard_purchase(context['before'], after)
+        context.setdefault('after', after)
         context['completed'] = True
         return True
 
@@ -805,6 +889,11 @@ class ResearchAdapterPorts:
                     return
                 previous = signature
                 last_error = None
+            except SemanticResearchStatusUnavailable as exc:
+                # Unknown labels remain a task-local capability gap even
+                # immediately after ALAS has collected queue rewards.
+                self._research_context.last_projects = None
+                raise AlasSemanticUnmapped(str(exc)) from exc
             except SemanticGateClosed as exc:
                 last_error = exc
                 previous = None

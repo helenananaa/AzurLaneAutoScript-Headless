@@ -65,7 +65,7 @@ export function InstanceTabs({ instances, standalone, pending, hideCreate }: { i
   const [deleting,setDeleting] = useState<Profile>()
   const [problem,setProblem] = useState('')
   const profiles=store?.directory.profiles||[]
-  const blocked = !store || store.busy || pending || store.data.running
+  const blocked = !store || (!store.offline && store.busy) || pending
   const navigate = useNavigate()
   const { instance } = useParams()
   const { pathname } = useLocation()
@@ -132,23 +132,30 @@ export function InstanceTabs({ instances, standalone, pending, hideCreate }: { i
       {standalone && store ? profiles.map(profile => {
         const here=profile.host===store.hostId
         const active = here && profile.id === store.data.active
-        const disabled = !!switching || !!pending || (!store.offline && (here ? blocked : store.busy))
+        const disabled = !!switching || blocked
+        const run=active?instances[0]:here?store.data.profileStates?.[profile.id]:profile.run
+        const status=profile.online?run?.status:undefined
+        const occupied=status==='starting'||status==='running'||status==='stopping'
+        const StatusIcon=status?STATUS_ICON[status]??StatusDot:StatusDot
+        const hint=[profile.name,profile.label,status?statusLabel[status]:profile.online?'':'未连接',run?.currentTask].filter(Boolean).join(' · ')
         const name = profiles.some(p=>p.name===profile.name && p.host!==profile.host)
           ? profile.name+' · '+profile.label : profile.name
         return <div key={profileKey(profile)}
-          className={'instance-tab profile-tab ' + (active ? (instances[0]?.status ?? '') + ' current' : '')}
+          className={'instance-tab profile-tab ' + (status??'') + (active?' current':'')}
+          data-status={status}
           data-switching={switching===profileKey(profile) || undefined}>
           <button type="button" className="profile-switch"
             disabled={active || disabled} aria-current={active ? 'page' : undefined}
-            title={disabled && !active ? '等待当前操作完成后可切换' : profile.name+' · '+profile.label+(profile.online?'':' · 未连接')}
+            title={disabled && !active ? '等待当前操作完成后可切换' : hint}
             onClick={()=>void choose(profile)}>
             {switching===profileKey(profile) ? <LoaderCircle className="instance-tab-icon" aria-hidden="true"/> :
-              <StatusDot className="instance-tab-icon" size={14}/>}
+              <StatusIcon className="instance-tab-icon" size={14} aria-hidden/>}
             <span className="instance-tab-name">{name}{!profile.online?" · 离线":""}</span>
+            {occupied&&<small className="profile-running" aria-hidden>{statusLabel[status]}</small>}
           </button>
-          <button type="button" className="profile-delete" disabled={blocked||!!switching||!profile.online}
+          <button type="button" className="profile-delete" disabled={blocked||!!switching||!profile.online||occupied}
             aria-label={'删除配置 ' + name}
-            title={blocked ? '请等待保存完成并停止调度后再删除' : '删除配置 ' + profile.name}
+            title={occupied ? '请先停止此模板的调度' : '删除配置 ' + profile.name}
             onClick={()=>{store.clear(); setDeleting(profile)}}><X size={14}/></button>
         </div>
       }) : instances.map((item) => {
@@ -169,7 +176,7 @@ export function InstanceTabs({ instances, standalone, pending, hideCreate }: { i
         )
       })}
       {standalone && !hideCreate && <button type="button" className="instance-tab-create" aria-label="新建配置"
-        disabled={!store || pending || (!store.offline && (store.busy || store.data.running))} title="新建配置"
+        disabled={blocked||!!switching} title="新建配置"
         onClick={()=>{store?.clear();setCreating(true)}}><Plus size={15}/></button>}
       {problem&&<Dialog title="未能切换配置" close={()=>setProblem('')}><p role="alert">{problem}</p></Dialog>}
       {creating && store && <CreateProfile store={store} close={()=>setCreating(false)}/>}

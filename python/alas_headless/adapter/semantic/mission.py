@@ -128,6 +128,10 @@ class MissionAdapterPorts:
         )
 
     def _record_mission_transition(self, receipt: ActionReceipt) -> ActionReceipt:
+        if receipt.semantic_id == 'tactical/page/back':
+            # Native Tactical._return_from_tactical_page calls the frame
+            # directly. The session wrapper, if used, sees this same receipt.
+            self._record_direct_action('tactical', receipt)
         if receipt.semantic_id == 'research-menu/page/back':
             # A single research task can return home, dismantle equipment
             # and enter Tech again. A later accepted menu Back retires the

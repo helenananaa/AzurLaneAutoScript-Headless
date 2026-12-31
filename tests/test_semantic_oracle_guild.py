@@ -19,6 +19,31 @@ from tests.semantic_support.oracle_cases import (
 
 
 class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
+    def test_en_guild_confirmation_needs_current_selection_and_exact_resource(self):
+        from types import SimpleNamespace
+        from dataclasses import replace
+        from alas_headless.oracle.contracts import GuildExchangeItemState
+        oracle = make_oracle(FakeBackend([]))
+        state = SimpleNamespace(generation=42)
+        message = ("You are about to contribute 5 T3 Torpedo Part to the Guild "
+                   "(Currently held: 21090). Are you sure you want to continue?")
+        item = GuildExchangeItemState(1, "17023", 21000, 5, 75, None, owned_abbreviated=True)
+        self.assertFalse(oracle._en_guild_quote_matches(state, message))
+        oracle._en_guild_selection = (oracle.input_dispatch_count, 41, item)
+        self.assertTrue(oracle._en_guild_quote_matches(state, message))
+        for wrong in (message.replace("Torpedo", "Main Gun"), message.replace("5 ", "50 "),
+                      message.replace("21090", "22090"), message.replace("21090", "4"),
+                      message.replace("T3 Torpedo Part", "Gems"), message + " x1"):
+            self.assertFalse(oracle._en_guild_quote_matches(state, wrong))
+        for selection in ((0, 42, item), (1, 41, item), (0, 41, replace(item, owned_abbreviated=False))):
+            oracle._en_guild_selection = selection
+            self.assertFalse(oracle._en_guild_quote_matches(state, message))
+        cola = replace(item, icon_sprite="suansukele", owned=10000, required=20)
+        oracle._en_guild_selection = (0, 41, cola)
+        second = message.replace("5 T3 Torpedo Part", "20 Oxy-cola").replace("21090", "10085")
+        self.assertTrue(oracle._en_guild_quote_matches(state, second))
+        self.assertFalse(oracle._en_guild_quote_matches(state, message))
+
     def test_guild_shop_refresh_prompt_is_exact_and_confirmable(self):
         page = "root/OverlayCamera/Overlay/UIMain/"
         shop = page + "ShopSupplyShopUI(Clone)/"
@@ -254,7 +279,12 @@ class GuildSemanticOracleTests(GuildSemanticOracleTestsSupport, unittest.TestCas
         self.assertEqual(state.exchange_items[0].owned, 487)
         self.assertEqual(state.exchange_items[0].required, 600)
 
-    def _assert_logistics_zero_remaining(self, coin_owned):
+    def test_logistics_reward_stays_with_its_own_column(self):
+        self._assert_logistics_zero_remaining("81K", reward_offset=120)
+        with self.assertRaisesRegex(SemanticGateClosed, "row identity"):
+            self._assert_logistics_zero_remaining("81K", reward_offset=135)
+
+    def _assert_logistics_zero_remaining(self, coin_owned, reward_offset=80):
         page = "root/OverlayCamera/Overlay/UIMain/TaskPanel(Adapt)/TaskPanel/"
         toggles, images = self._guild_nav("office")
         buttons = [
@@ -295,7 +325,7 @@ class GuildSemanticOracleTests(GuildSemanticOracleTestsSupport, unittest.TestCas
                     make_text(
                         "75",
                         row + "/award/Text",
-                        {"left": left + 80, "top": 564, "right": left + 100, "bottom": 586},
+                        {"left": left + reward_offset, "top": 564, "right": left + reward_offset + 20, "bottom": 586},
                     ),
                 )
             )

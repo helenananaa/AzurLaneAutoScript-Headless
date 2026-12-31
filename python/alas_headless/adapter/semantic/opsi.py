@@ -22,10 +22,12 @@ from ...semantic_oracle import (
 )
 from .contracts import _OperationSirenGlobeSwipeIntent, AlasSemanticActionDeferred, AlasSemanticUnmapped
 from .dispatch_result import UNHANDLED
-from ...oracle.opsi_map import OperationSirenMapSwipeIntent
+from ...oracle.opsi_map import FleetBetweenCells, OffscreenCellBoundsPending, OperationSirenMapSwipeIntent
 from ...oracle.opsi_map import reviewed_logging_tower, reviewed_scanning_device
+from ...oracle.opsi_merchant import FieldMerchant
+from ...oracle.opsi_zones import EN_SPECIAL_ZONES
 from ...oracle.contracts import Point
-from ...oracle.errors import SemanticInputBlocked
+from ...oracle.errors import SemanticFrameTransition, SemanticInputBlocked
 
 
 class OpsiAdapterPorts:
@@ -60,10 +62,56 @@ class OpsiAdapterPorts:
         if len(centers) != 1:
             raise SemanticGateClosed('operation siren camera center is absent or ambiguous')
         target, center = targets[0], centers[0]
-        return self.oracle.click_operation_siren_relative_grid(
+        receipt = self.oracle.click_operation_siren_relative_grid(
             (target.column-center.column, target.row-center.row), expected_path=target.button_path)
+        # The selected cell is a destination, not evidence of arrival. Leave
+        # the native walk loop in charge of story, combat and reward handling.
+        self._operation_siren_event_walk = (
+            receipt.generation, state.zone_name, dimensions, state.current_fleet, target.node, None)
+        return receipt
+
+    def _operation_siren_walk_arrived(self, reader):
+        pending = self._operation_siren_event_walk
+        if pending is None:
+            return True
+        initial, zone, shape, fleet, target, prior = pending
+        ui = reader.read_ui_state()
+        if ui.generation <= initial or (prior is not None and ui.generation <= prior):
+            return False
+        model = reader._operation_siren_selected_fleet_model(ui)
+        if model is not None:
+            if fleet and model['fleet_index'] != fleet:
+                raise SemanticGateClosed('operation siren fleet changed during event walk')
+            if type(model.get('moving_known')) is not bool or type(model.get('moving')) is not bool:
+                raise SemanticGateClosed('operation siren event movement state is malformed')
+            # The view reference can briefly disappear as a walk starts.
+            # Unknown motion clears the prior sample and proves no arrival.
+            if (not model['moving_known'] or model['moving']
+                    or (model['column'], model['row']) != (ord(target[0])-65, int(target[1:])-1)):
+                self._operation_siren_event_walk = (*pending[:5], None)
+                return False
+        # A stationary model can be published before its native shadow
+        # arrives. Retain the exact original join, never use a nearest cell.
+        try:
+            grid = reader.operation_siren_map_geometry(zone, rows=shape[0], columns=shape[1])
+        except (FleetBetweenCells, OffscreenCellBoundsPending):
+            self._operation_siren_event_walk = (*pending[:5], None)
+            return False
+        if (not grid.current_fleet or (fleet and grid.current_fleet != fleet)
+                or grid.generation != ui.generation):
+            raise SemanticGateClosed('operation siren event walk fleet is not coherent')
+        if dict(grid.fleet_cells).get(grid.current_fleet) != target:
+            self._operation_siren_event_walk = (*pending[:5], None)
+            return False
+        if prior is None:
+            self._operation_siren_event_walk = (initial, zone, shape, grid.current_fleet, target, ui.generation)
+            return False
+        self._operation_siren_event_walk = None
+        return True
 
     def operation_siren_map_geometry(self, zone_name: str, *, rows: int, columns: int):
+        # A failed observation must not leave the preceding camera view armed.
+        self._operation_siren_camera_geometry = None
         self._package_gate()
         state = self._frame_or_live_observation_oracle().operation_siren_map_geometry(
             zone_name, rows=rows, columns=columns)
@@ -277,7 +325,7 @@ class OpsiAdapterPorts:
 
     def operation_siren_mission_overview_remaining(self) -> int:
         """Only expose a partial batch after confirming its transfer."""
-        if self._opsi_expected_missions is not None:
+        if self._opsi_overview_pending is not None or self._opsi_expected_missions is not None:
             raise AlasSemanticActionDeferred("mission transfer still requires list confirmation")
         return self._opsi_overview_remaining
 
@@ -285,18 +333,41 @@ class OpsiAdapterPorts:
         self._package_gate()
         return self.oracle.operation_siren_stronghold_percentage()
 
-    def operation_siren_auto_search_state(self) -> str:
+    def operation_siren_auto_search_state(self, *, settle_return: bool = False) -> str:
         self._package_gate()
+        previous = self._operation_siren_off_sample
+        self._operation_siren_off_sample = None
         if time.monotonic() <= self._operation_siren_auto_search_transition_until:
             # The exact OFF control was just committed.  Its post-click route
             # legitimately unmounts the local-map shell while loading battle,
             # so map-option bookkeeping must not reinterpret that transition
             # as a second OFF state or an unknown page.
             return "on"
-        state = self.oracle.operation_siren_auto_search_state()
+        # A secured zone can retain auto-search from the previous map. Use
+        # the same frame as ALAS's map probe, not a later switch under a
+        # reward or a loader. An exact ON owns this encounter even when the
+        # native loop never needed to click OFF in the new zone.
+        reader = (self._require_frame_observation_oracle() if settle_return
+                  else self._frame_or_live_observation_oracle())
+        self._check_operation_siren_merchant(reader)
+        state = reader.operation_siren_auto_search_state()
+        if settle_return and state == "off" and self._operation_siren_auto_search_active:
+            # The map briefly exposes OFF between combat and its reward.
+            # Give ALAS another screenshot before it commits an enable attempt.
+            snapshot = reader.read_state()
+            key = (snapshot.snapshot['pid'], snapshot.scene_handle, self.oracle.input_dispatch_count)
+            now = time.monotonic()
+            if (previous is None or previous[0] != key or snapshot.generation < previous[1]
+                    or now - previous[2] > 6):
+                previous = (key, snapshot.generation, now)
+            if snapshot.generation == previous[1] or now - previous[2] < 0.35:
+                self._operation_siren_off_sample = previous
+                raise SemanticFrameTransition("Operation Siren OFF is settling after auto search")
         if state == "on":
             self._operation_siren_auto_search_transition_until = 0.0
+            self._operation_siren_auto_search_active = True
             self._operation_siren_startup_search_provisional = False
+            self._operation_siren_auto_search_completed_empty = False
         else:
             if (
                 self._operation_siren_auto_search_active
@@ -543,7 +614,7 @@ class OpsiAdapterPorts:
             semantic_id="os/combat/reward/close",
         )
         if self._meta_beacon_active or self._meta_assist_active:
-            self._meta_reward_close_receipt = receipt
+            self._remember_meta_reward_close(receipt)
         else:
             self._operation_siren_reward_close_receipt = receipt
         return receipt
@@ -694,11 +765,27 @@ class OpsiAdapterPorts:
 
     def click_operation_siren_globe_zone_enter(self, expected_zone_name=None, *, expected_pin=None) -> ActionReceipt:
         """Keep passive map-event probes owned after the exact zone input."""
+        from ..task_lifecycle import current_semantic_task
+
         self._package_gate()
+        self._zone_transfer = None
+        previous = self._en_special_pin
+        if previous is not None:
+            # Native globe_enter uses a placeholder for coordinate checkouts.
+            # Preserve the exact zone, marking and hazard ALAS just read.
+            name, pin, count, deadline = previous
+            if (self._live_oracle.input_dispatch_count != count or time.monotonic() > deadline
+                    or expected_zone_name not in (None, name) or expected_pin not in (None, pin)):
+                raise SemanticGateClosed('EN special zone selection is no longer current')
+            expected_zone_name, expected_pin = name, pin
         for attempt in range(4):
             before_input = getattr(self.oracle, 'input_dispatch_count', None)
             try:
-                enter = self._fresh_input_oracle().click_operation_siren_globe_zone_enter
+                reader = self._fresh_input_oracle()
+                entered_task = current_semantic_task()
+                source = (reader.read_state() if entered_task and before_input is not None
+                          and expected_zone_name and expected_pin is None else None)
+                enter = reader.click_operation_siren_globe_zone_enter
                 receipt = (enter(expected_zone_name) if expected_pin is None
                            else enter(expected_zone_name, expected_pin=expected_pin))
                 break
@@ -713,13 +800,183 @@ class OpsiAdapterPorts:
                 # Nothing was submitted: reacquire and re-prove the same
                 # named zone. Never replay an accepted entrance.
                 time.sleep(0.25)
+        self._en_special_pin = None
+        self._en_abyssal_pending = None
+        if (expected_pin and expected_pin[0] == '深渊海域' and receipt.semantic_id == 'os/globe/zone-enter'
+                and self._live_oracle.fingerprint.package == 'com.YoStarEN.AzurLane'):
+            self._en_abyssal_pending = ((expected_zone_name, expected_pin[1], receipt.generation),
+                                        self._live_oracle.input_dispatch_count, time.monotonic() + 30.0)
         self._operation_siren_entry_receipt = receipt
+        self._zone_dock_prompt = self._zone_dock_choice = None
+        if (source is not None and receipt.semantic_id == 'os/globe/zone-enter'
+                and source.generation == receipt.generation
+                and self._live_oracle.input_dispatch_count == before_input + 1):
+            self._zone_transfer = (expected_zone_name, entered_task, source.snapshot['pid'], before_input + 1)
         self._operation_siren_entry_transition_until = time.monotonic() + 30.0
         return receipt
 
+    def operation_siren_zone_transfer(self, receipt, zone, *, previously_active, dock_recovery=False):
+        """A passive observation bound to this task's accepted, named zone entrance."""
+        from ..task_lifecycle import current_semantic_task
+
+        watch = self._zone_transfer
+        if watch is None or receipt is not self._operation_siren_entry_receipt:
+            return None
+        if (zone, current_semantic_task()) != watch[:2]:
+            raise SemanticGateClosed('operation siren zone transfer owner changed')
+        if self._live_oracle.input_dispatch_count != watch[3]:
+            self._zone_transfer = None
+            return None
+        self._package_gate()
+        reader = self._require_frame_observation_oracle()
+        state = reader.read_state()
+        if state.snapshot['pid'] != watch[2] or state.generation < receipt.generation:
+            raise SemanticGateClosed('operation siren zone transfer process or generation changed')
+        if state.generation == receipt.generation:
+            return None
+        if any(b.active_in_hierarchy and "/Msgbox(Clone)/" in b.path for b in getattr(state, "buttons", ())):
+            from ...oracle.opsi_dock import zone_dock_key
+
+            key = zone_dock_key(reader, state, reader.read_ui_state(), zone)
+            if key is not None:
+                if not dock_recovery:
+                    raise SemanticGateClosed("请更新托管 ALAS 的海域进入补丁，旧版无法在进图时处理满船坞")
+                if self._zone_dock_prompt is not None:
+                    raise SemanticGateClosed("OpSi dock prompt was already handed to ALAS")
+                self._zone_dock_prompt = state.generation, key, time.monotonic() + 600, zone
+                self._operation_siren_entry_transition_until = time.monotonic() + 30.0
+                return "dock-full"
+        phase = reader.zone_transfer_activity(state, zone, previously_active=previously_active)
+        if phase:
+            self._operation_siren_entry_transition_until = time.monotonic() + 30.0
+        return phase
+
+    def _zone_dock_owner(self, receipt, zone):
+        from ..task_lifecycle import current_semantic_task
+
+        watch = self._zone_transfer
+        if (watch is None or receipt is not self._operation_siren_entry_receipt
+                or watch[:2] != (zone, current_semantic_task()) or self._zone_dock_prompt is None
+                or time.monotonic() > self._zone_dock_prompt[2]):
+            raise SemanticGateClosed("OpSi dock visit no longer owns the zone entrance")
+        self._package_gate()
+        return watch
+
+    def _click_zone_dock(self, choice):
+        from ...oracle.opsi_dock import zone_dock_key
+
+        zone = self._zone_dock_prompt[3]
+        watch = self._zone_dock_owner(self._operation_siren_entry_receipt, zone)
+        if (choice not in ("enhance", "organize") or self._zone_dock_choice is not None
+                or self._live_oracle.input_dispatch_count != watch[3]):
+            raise SemanticGateClosed("OpSi dock choice is not available")
+        reader = self._fresh_input_oracle()
+        state = reader.read_state()
+        if (state.generation <= self._zone_dock_prompt[0]
+                or self._live_oracle.input_dispatch_count != watch[3]
+                or zone_dock_key(reader, state, reader.read_ui_state(), zone) != self._zone_dock_prompt[1]):
+            raise SemanticGateClosed("OpSi dock prompt changed before the native choice")
+        result = reader.click_campaign_dock_full_choice("", choice)
+        if (result.generation != state.generation or result.semantic_id != "campaign/dock-full/" + choice
+                or self._live_oracle.input_dispatch_count != watch[3] + 1):
+            raise SemanticGateClosed("OpSi dock choice was not accounted for")
+        self._zone_dock_choice = result
+        return result
+
+    def operation_siren_zone_dock_step(self, receipt, zone, *, completed=False):
+        """Continue observation of the accepted entrance, never enter or spend AP again."""
+        watch = self._zone_dock_owner(receipt, zone)
+        chosen = self._zone_dock_choice
+        reader = self._require_frame_observation_oracle()
+        state = reader.read_state()
+        sent = self._live_oracle.input_dispatch_count
+        if (chosen is None or state.snapshot["pid"] != watch[2] or state.generation <= chosen.generation
+                or sent < watch[3] + 1):
+            raise SemanticGateClosed("OpSi dock visit identity is missing")
+        if completed:
+            if sent <= watch[3] + 1:
+                raise SemanticGateClosed("OpSi dock visit did not complete")
+            self._zone_transfer = (*watch[:3], sent)
+            self._zone_dock_prompt = self._zone_dock_choice = None
+            self._operation_siren_entry_transition_until = time.monotonic() + 30.0
+            return True
+        if sent != watch[3] + 1:
+            raise SemanticGateClosed("unexpected input before entering the OpSi dock")
+        if any(b.active_in_hierarchy and ("/Msgbox(Clone)/" in b.path or b.path.endswith("/Loading(Clone)"))
+               for b in state.buttons):
+            return False
+        if chosen.semantic_id == "campaign/dock-full/enhance":
+            return reader.enhancement_dock_visible()
+        return reader.retirement_selection_visible()
+
+    @staticmethod
+    def _operation_siren_merchant(reader):
+        value = getattr(reader, 'operation_siren_field_merchant_key', lambda: None)()
+        return value if isinstance(value, FieldMerchant) else None
+
+    def _check_operation_siren_merchant(self, reader):
+        if self._operation_siren_merchant(reader) is not None:
+            # An incidental merchant during radar movement is not a completed
+            # walk or an empty auto search. Leave navigation to native ALAS.
+            raise AlasSemanticActionDeferred('明石商店遮挡海域，未购买或点击底层地图，延后当前任务')
+
+    def _return_from_operation_siren_merchant(self):
+        """Handle only ALAS' explicit home/back edge from a proven field shop."""
+        observed = self._frame_or_live_observation_oracle()
+        generation = observed.read_state().generation
+        key = self._operation_siren_merchant(observed)
+        if key is None:
+            raise AlasSemanticActionDeferred('明石商店身份不明确，未返回')
+        prior = self._operation_siren_merchant_return
+        if prior is not None and prior[1] == self._live_oracle.input_dispatch_count:
+            if prior[0] != key:
+                raise AlasSemanticActionDeferred('明石商店在返回后发生变化，未再次返回')
+            receipt = prior[2]
+        else:
+            reader = self._fresh_input_oracle()
+            if (reader.read_state().generation <= generation
+                    or self._operation_siren_merchant(reader) != key):
+                raise AlasSemanticActionDeferred('明石商店返回前状态未更新或身份变化，未点击')
+            receipt = reader.click('os/shop/back')
+            self._operation_siren_merchant_return = key, self._live_oracle.input_dispatch_count, receipt
+        deadline = time.monotonic() + 6.0
+        while True:
+            reader = self._fresh_input_oracle()
+            state = reader.read_state()
+            if state.generation > receipt.generation:
+                if reader.operation_siren_shop_covers_map():
+                    if self._operation_siren_merchant(reader) != key:
+                        raise AlasSemanticActionDeferred('明石商店返回后前景变化，未重复点击')
+                elif (not reader.observation_target_present('os/shop/back')
+                      and reader.operation_siren_local_map_visible()
+                      and not reader.operation_siren_map_overlay_present()
+                      and state.snapshot['pid'] == key.pid and state.scene_handle == key.scene
+                      and reader.operation_siren_state().zone_name == key.title):
+                    return receipt
+            if time.monotonic() >= deadline:
+                raise AlasSemanticActionDeferred('明石商店返回后未确认原海域，未重复点击')
+            time.sleep(0.2)
+
     def operation_siren_map_visible(self) -> bool:
         self._package_gate()
+        if self._archive_exit_question is not None or self._archive_exit_overview is not None:
+            return False
         reader = self._frame_or_live_observation_oracle()
+        self._check_operation_siren_merchant(reader)
+        if not self._operation_siren_map_ready(reader):
+            if self._operation_siren_event_walk is not None:
+                self._operation_siren_event_walk = (*self._operation_siren_event_walk[:5], None)
+            return False
+        if not self._operation_siren_walk_arrived(reader):
+            return False
+        self._operation_siren_entry_transition_until = 0.0
+        self._operation_siren_entry_receipt = None
+        self._zone_transfer = None
+        self._operation_siren_globe_map_receipt = None
+        return True
+
+    def _operation_siren_map_ready(self, reader) -> bool:
+        """Share the exact header and overlay proof with ALAS's IN_MAP probe."""
         try:
             reader.operation_siren_state()
             # Resource texts remain mounted below inventory, order and reward
@@ -731,19 +988,21 @@ class OpsiAdapterPorts:
                 # Use the same screenshot and passive transition as OS_CHECK,
                 # so ALAS keeps processing map events during that handoff.
                 return False
-            self._operation_siren_entry_transition_until = 0.0
-            self._operation_siren_entry_receipt = None
-            self._operation_siren_globe_map_receipt = None
             return True
         except SemanticGateClosed:
             return False
 
     def operation_siren_globe_state(self) -> OperationSirenGlobeState:
         self._package_gate()
+        self._en_special_pin = None
         last_error: Optional[SemanticGateClosed] = None
         for attempt in range(16):
             try:
                 state = self.oracle.operation_siren_globe_state()
+                if (getattr(getattr(self._live_oracle, 'fingerprint', None), 'package', None) == 'com.YoStarEN.AzurLane'
+                        and state.zone_type in EN_SPECIAL_ZONES):
+                    self._en_special_pin = (state.zone_name, (state.zone_type, state.danger_level),
+                                            self._live_oracle.input_dispatch_count, time.monotonic() + 12.0)
                 self._operation_siren_entry_transition_until = 0.0
                 self._operation_siren_entry_receipt = None
                 return state
@@ -778,6 +1037,10 @@ class OpsiAdapterPorts:
 
     def operation_siren_storage_state(self) -> OperationSirenStorageState:
         self._package_gate()
+        if self.oracle.fingerprint.package == "com.YoStarEN.AzurLane":
+            # The complete inventory and English item identities must belong
+            # to the same generation. Refresh the read only, never a checkout.
+            return self._fresh_input_oracle().operation_siren_storage_state()
         return self.oracle.operation_siren_storage_state()
 
     def click_operation_siren_storage_item(self, item_type: str) -> ActionReceipt:
@@ -826,8 +1089,85 @@ class OpsiAdapterPorts:
         self._package_gate()
         return self.oracle.operation_siren_exit_prompt_visible()
 
+    def _click_archive_exit(self) -> ActionReceipt:
+        """Open the native exit once. ALAS owns its subsequent confirmation."""
+        from ..task_lifecycle import current_semantic_task
+        task, prior, count, deadline = self._archive_exit_intent
+        self._archive_exit_intent = None
+        reader = self._fresh_input_oracle()
+        latest = reader.retained_archive_room()
+        for _ in range(3):
+            if latest != prior:
+                break
+            time.sleep(.15)
+            reader = self._fresh_input_oracle()
+            latest = reader.retained_archive_room()
+        if (not latest or latest[1] != prior[1] or latest[0] <= prior[0]
+                or count != self.oracle.input_dispatch_count or current_semantic_task() != task
+                or time.monotonic() > deadline):
+            raise SemanticGateClosed('File Zones exit lost its local owner')
+        receipt = self._record_direct_action(task, reader.click_operation_siren_map_exit())
+
+        key = self._observe_archive_exit(receipt, prior[1], allow_question=True)
+        if key is not None:
+            self._archive_exit_question = (task, key, receipt, self.oracle.input_dispatch_count, time.monotonic() + 25)
+        return receipt
+
+    def _observe_archive_exit(self, receipt, owner, *, allow_question):
+        def observe():
+            reader = self._fresh_input_oracle()
+            state = reader.read_state()
+            if state.generation <= receipt.generation or state.snapshot['pid'] != owner[0]:
+                raise SemanticGateClosed('archive exit needs a newer observation of the same process')
+            if any(b.active_in_hierarchy and '/Msgbox(Clone)/' in b.path for b in state.buttons):
+                if allow_question:
+                    key = reader.archive_reset_key(state, reader.read_ui_state())
+                    if key and key[:3] == owner:
+                        return key
+                raise SemanticGateClosed('archive exit still has a blocking question')
+            if any(b.active_in_hierarchy and '/WorldOverviewUI(Clone)/' in b.path for b in state.buttons):
+                if receipt.semantic_id == 'os/archive/exit-confirm':
+                    key = reader.archive_overview_key()
+                    if key and key[:3] == owner:
+                        return key
+                raise SemanticGateClosed('archive overview is unverified or has not closed')
+            if (any(b.active_in_hierarchy for b in reader._matches(state, 'os/map/exit'))
+                    or not reader.operation_siren_local_map_visible()
+                    or reader.operation_siren_state().zone_name in ('File Zones', '档案海域')):
+                raise SemanticGateClosed('archive exit has not returned to an ordinary map')
+            return None
+
+        return self._live_oracle._retry_transition_read(observe, attempts=32)
+
+    def _close_archive_overview(self):
+        from ..task_lifecycle import current_semantic_task
+        task, key, confirmation, count, deadline = self._archive_exit_overview
+        self._archive_exit_overview = None
+        reader = self._fresh_input_oracle()
+        if (task != current_semantic_task() or count != self.oracle.input_dispatch_count
+                or time.monotonic() > deadline or reader.archive_overview_key() != key
+                or reader.read_state().generation <= confirmation.generation):
+            raise SemanticGateClosed('archive overview changed before close')
+        receipt = self._record_direct_action(task, reader.click_operation_siren_world_overview())
+        self._observe_archive_exit(receipt, key[:3], allow_question=False)
+        return receipt
+
     def click_operation_siren_map_exit_confirm(self) -> ActionReceipt:
         self._package_gate()
+        if self._archive_exit_question is not None:
+            from ..task_lifecycle import current_semantic_task
+            task, key, opening, count, deadline = self._archive_exit_question
+            self._archive_exit_question = None
+            reader = self._fresh_input_oracle()
+            if (task != current_semantic_task() or count != self.oracle.input_dispatch_count
+                    or time.monotonic() > deadline):
+                raise SemanticGateClosed('archive exit confirmation lost its task or input owner')
+            receipt = self._record_direct_action(task, reader.confirm_archive_reset(key, opening))
+            overview = self._observe_archive_exit(receipt, key[:3], allow_question=False)
+            if overview is not None:
+                self._archive_exit_overview = (task, overview, receipt, self.oracle.input_dispatch_count,
+                                               time.monotonic() + 25)
+            return receipt
         receipt = self.oracle.click_operation_siren_exit(True)
         self._operation_siren_entry_transition_until = time.monotonic() + 30.0
         return receipt
@@ -837,6 +1177,8 @@ class OpsiAdapterPorts:
     ) -> Optional[ActionReceipt]:
         """Atomically confirm the exact exit prompt, or report it absent."""
 
+        if self._archive_exit_overview is not None:
+            return None
         try:
             return self.click_operation_siren_map_exit_confirm()
         except SemanticGateClosed as exc:
@@ -864,8 +1206,85 @@ class OpsiAdapterPorts:
         return self.oracle.operation_siren_globe_map_projection(area_pos)
 
     def click_operation_siren_globe_map_zone(self, expected_zone_name, area_pos):
+        from ...oracle.opsi_file_selector import local_search
         self._package_gate()
-        return self.oracle.click_operation_siren_globe_map_zone(expected_zone_name, area_pos)
+        with local_search(self.oracle, self._fresh_input_oracle):
+            return self._select_globe_map_zone(expected_zone_name, area_pos)
+
+    def _select_globe_map_zone(self, expected_zone_name, area_pos):
+        receipt = self.oracle.click_operation_siren_globe_map_zone(expected_zone_name, area_pos)
+        if receipt.semantic_id == 'os/globe/zone/file-overlay':
+            from ..task_lifecycle import current_semantic_task
+            if current_semantic_task() == 'opsi_stronghold':
+                # Stronghold scans (unlike Explore) do not call zone_has_safe
+                # before inspecting the pin. Restore the requested named pin
+                # here. The native scan still decides whether to enter it.
+                self._record_direct_action('opsi_stronghold', receipt)
+                return self._resolve_stronghold_pin(expected_zone_name, receipt)
+        return receipt
+
+    def _resolve_stronghold_pin(self, name, overlay):
+        from ...oracle.opsi_file_selector import search_profile
+        profile = search_profile(self.oracle)
+        if (not profile or profile.active_command != 'opsi_stronghold'
+                or not profile.pending_file_pin or profile.pending_file_pin[0] != name
+                or profile.pending_file_pin[1] <= overlay.generation):
+            raise SemanticGateClosed('unverified File Zones pin during stronghold search')
+        # Acquiring a fresh lease can still return the frame which first
+        # exposed File Zones. Wait for Unity to advance before any input.
+        pending = profile.pending_file_pin
+        for _ in range(12):
+            reader = self._fresh_input_oracle()
+            state, ui = reader.read_state(), reader.read_ui_state()
+            if (profile.pending_file_pin != pending or state.generation != ui.generation
+                    or state.generation < pending[1] or ui.snapshot.get('text_truncated') is not False
+                    or not reader._en_file_panel(ui)
+                    or reader._blocking_rules(state, 'os/globe/zone-switch')
+                    or not reader.observation_target_present('os/globe/zone-switch')):
+                raise AlasSemanticActionDeferred(f'档案海域遮挡了{name}，没有核实海域切换入口，未进入')
+            if state.generation > pending[1]:
+                break
+            time.sleep(.15)
+        else:
+            raise AlasSemanticActionDeferred(f'{name}档案海域的状态没有更新，未切换')
+        switched = reader.click_operation_siren_globe_zone_switch()
+        self._record_direct_action('opsi_stronghold', switched)
+        deadline = time.monotonic() + 5
+        previous = None
+        while time.monotonic() < deadline:
+            time.sleep(.2)
+            reader = self._fresh_input_oracle()
+            state = reader.read_state()
+            if (state.generation <= switched.generation
+                    or not reader.observation_target_present('os/globe/zone-type-mask')):
+                continue
+            ui = reader.read_ui_state()
+            if (state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+                    or ui.snapshot.get('text_truncated') is not False
+                    or ui.snapshot.get('toggle_truncated') is not False
+                    or reader._blocking_rules(state, 'os/globe/zone-switch')):
+                raise SemanticGateClosed('incomplete or blocked File Zones selector')
+            if not reader.en_file_selector_ready(ui):
+                previous = None
+                continue
+            options = reader.operation_siren_globe_zone_types()
+            if previous is None or previous[0] != set(options):
+                previous = set(options), ui.generation
+                continue
+            if ui.generation <= previous[1]:
+                continue
+            # Only remove an archive overlay when every option is accounted
+            # for. An unrecognised event or stronghold may not be skipped.
+            if ('ARCHIVE' not in options or not set(options) <= {'ARCHIVE', 'SAFE', 'DANGEROUS'}
+                    or not {'SAFE', 'DANGEROUS'}.intersection(options)):
+                raise AlasSemanticActionDeferred(f'档案海域下的{name}类型尚未确认，未进入')
+            expected = 'SAFE' if 'SAFE' in options else 'DANGEROUS'
+            resolved = self.oracle.click_operation_siren_globe_zone_type(
+                expected, expected_options=options, minimum_generation=ui.generation)
+            if profile.pending_file_pin or resolved.generation <= switched.generation:
+                raise SemanticGateClosed('File Zones selector did not resolve the requested zone')
+            return resolved
+        raise AlasSemanticActionDeferred(f'{name}的海域选择列表未就绪，未进入')
 
     def click_operation_siren_globe_port(self, expected_zone_name: str, zone_id: int, *, native_mask=False) -> ActionReceipt:
         if native_mask:
@@ -910,7 +1329,7 @@ class OpsiAdapterPorts:
 
     def click_operation_siren_action_point_open(self) -> ActionReceipt:
         self._package_gate()
-        return self.oracle.click_operation_siren_action_point_open()
+        return self._fresh_input_oracle().click_operation_siren_action_point_open()
 
     def click_operation_siren_action_point_item(
         self, item_index: int
@@ -1020,6 +1439,52 @@ class OpsiAdapterPorts:
             raise SemanticGateClosed("operation siren globe swipe token changed")
         self._operation_siren_globe_swipe_intent = None
 
+    def _read_en_order_frame(self):
+        # A normal ALAS screenshot can span two otherwise identical map
+        # snapshots. A command quote must instead use one publication.
+        for _ in range(6):
+            reader = self._fresh_input_oracle()
+            state = reader.read_state()
+            ui = reader.read_text_state()
+            if (state.generation == ui.generation
+                    and state.snapshot.get('snapshot_monotonic_ns') == ui.snapshot.get('snapshot_monotonic_ns')):
+                return reader, state, ui
+        raise SemanticGateClosed('EN Operation Siren order endpoints did not converge')
+
+    def _begin_en_order(self, kind):
+        from ...oracle.opsi_order import en_order_prompt, order_source
+        if self._operation_siren_pending_order is not None or self._en_order_proof is not None:
+            raise SemanticGateClosed('EN Operation Siren order is already pending')
+        reader, state, ui = self._read_en_order_frame()
+        source = order_source(reader, state, ui, kind)
+        inputs = self._live_oracle.input_dispatch_count
+        opened = reader._open_operation_siren_order(kind)
+        for _ in range(12):
+            time.sleep(.25)
+            reader, state, ui = self._read_en_order_frame()
+            if state.generation <= opened.generation or not reader._operation_siren_order_prompt_mounted(state):
+                continue
+            prompt = en_order_prompt(reader, state, ui, kind)
+            if source != prompt.source or self._live_oracle.input_dispatch_count != inputs + 1:
+                raise SemanticGateClosed('EN Operation Siren command changed during entry')
+            self._en_order_proof = prompt, inputs + 1, time.monotonic() + 12
+            self._operation_siren_pending_order = kind
+            return opened
+        raise SemanticGateClosed('EN Operation Siren order did not produce a command prompt')
+
+    def _finish_en_order(self, kind, confirm):
+        from ...oracle.opsi_order import en_order_prompt
+        if self._en_order_proof is None:
+            raise SemanticGateClosed('No matching EN Operation Siren command opening')
+        previous, inputs, deadline = self._en_order_proof
+        self._en_order_proof = None
+        reader, state, ui = self._read_en_order_frame()
+        prompt = en_order_prompt(reader, state, ui, kind)
+        if (time.monotonic() > deadline or self._live_oracle.input_dispatch_count != inputs
+                or not prompt.follows(previous)):
+            raise SemanticGateClosed('EN Operation Siren order changed before confirmation')
+        return reader._click_en_order_prompt(prompt, confirm=confirm)
+
     def _appear_opsi_order(self, name, semantic_id):
         pending_order = self._operation_siren_pending_order
         order_confirm_names = (
@@ -1050,6 +1515,8 @@ class OpsiAdapterPorts:
                 self._operation_siren_globe_map_receipt = None
             return visible
         if semantic_id == "os/map/exit":
+            if self._archive_exit_question is not None or self._archive_exit_overview is not None:
+                return False
             return self.oracle.exists(semantic_id)
         if (
             name == "AUTO_SEARCH_REWARD"
@@ -1116,18 +1583,34 @@ class OpsiAdapterPorts:
             return self.oracle.operation_siren_mission_overview_visible()
         if name == "MISSION_OVERVIEW_EMPTY":
             if self._opsi_overview_accept_receipt is not None:
+                pending = self._opsi_overview_pending
+                if pending is None:
+                    raise AlasSemanticActionDeferred("mission overview acceptance already observed")
+                if self.oracle.input_dispatch_count != pending[0]:
+                    raise AlasSemanticActionDeferred("mission overview input changed during acceptance")
                 try:
-                    self._opsi_expected_missions = self.oracle.operation_siren_overview_removed_titles(
+                    moved = self.oracle.operation_siren_overview_removed_titles(
                         self._opsi_overview_accept_receipt
                     )
                 except SemanticGateClosed as exc:
                     raise AlasSemanticActionDeferred("unconfirmed mission overview acceptance") from exc
+                if moved is None:
+                    # ALAS owns the screenshot loop. Hide both submission
+                    # aliases until the same offer is replaced by the result.
+                    if time.monotonic() > pending[1]:
+                        raise AlasSemanticActionDeferred("mission overview acceptance did not settle")
+                    return False
+                self._opsi_overview_pending = None
+                self._opsi_expected_missions = moved
                 self._opsi_overview_remaining = (
-                    len(self._opsi_overview_accept_receipt.titles) - len(self._opsi_expected_missions[1])
+                    len(self._opsi_overview_accept_receipt.titles) - len(moved[1])
                 )
                 return True
             done, self._opsi_overview_remaining = self.oracle.operation_siren_mission_overview_status()
             return done
+        if (name in ("MISSION_OVERVIEW_ACCEPT_SINGLE", "MISSION_OVERVIEW_ACCEPT")
+                and self._opsi_overview_accept_receipt is not None):
+            return False
         if name == "MISSION_OVERVIEW_ACCEPT_SINGLE":
             return self.oracle.operation_siren_mission_overview_accept_available()
         if name == "MISSION_OVERVIEW_ACCEPT":
@@ -1227,10 +1710,12 @@ class OpsiAdapterPorts:
             order_confirm_names + order_cancel_names
         ):
             order_kind = pending_order
-            receipt = self.oracle.click_operation_siren_order_confirmation(
-                order_kind,
-                confirm=name in order_confirm_names,
-            )
+            if getattr(getattr(self._live_oracle, 'fingerprint', None), 'package', None) == 'com.YoStarEN.AzurLane':
+                receipt = self._finish_en_order(order_kind, name in order_confirm_names)
+            else:
+                receipt = self.oracle.click_operation_siren_order_confirmation(
+                    order_kind, confirm=name in order_confirm_names,
+                )
             self._operation_siren_pending_order = None
             self._operation_siren_auto_search_transition_until = (
                 time.monotonic() + 30.0
@@ -1245,6 +1730,7 @@ class OpsiAdapterPorts:
         if name == "MISSION_OVERVIEW_ACCEPT":
             receipt = self._fresh_input_oracle().click_operation_siren_mission_overview_accept_all()
             self._opsi_overview_accept_receipt = receipt
+            self._opsi_overview_pending = self.oracle.input_dispatch_count, time.monotonic() + 5.0
             return receipt
         if name == "MISSION_OVERVIEW_ACCEPT_SINGLE":
             return self.oracle.click_operation_siren_mission_overview_accept()

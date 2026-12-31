@@ -43,11 +43,20 @@ def outcome(case, task="Hard", value=False, reason="GameStuckError", kind="raise
     return case.policy.finish(case.app, case.session, record), record
 
 
-def test_profile_setting_is_opt_in_atomic_and_preserves_other_data(case):
+def test_isolation_defaults_on_only_for_valid_profiles():
+    assert enabled({"Alas": {}})
+    assert enabled({"Alas": {"Storage": {"Storage": {}}}})
+    assert not enabled({})
+    assert not enabled({"Alas": {"Storage": {"Storage": None}}})
+    assert not enabled({"Alas": {"Storage": {"Storage": {"HeadlessIsolateFailedTask": "false"}}}})
+
+
+def test_profile_setting_is_atomic_and_preserves_other_data(case):
     data = case.config.data
     set_enabled(data, False)
     schema = Schema({"Alas": {"Error": {"HandleError": {"type": "checkbox"}}}}, {}, {}, {})
     doc = Document(case.bundle, schema, data, True)
+    assert doc.isolation_field()["defaultValue"] is True
     assert doc.isolation_field()["value"] is False
     change = dict(path=SETTING, value=True)
     for changes in ([change, change], [change, dict(path="A.B.C", value=True)], [dict(change, value=1)]):
@@ -57,7 +66,8 @@ def test_profile_setting_is_opt_in_atomic_and_preserves_other_data(case):
     doc.apply([change])
     assert enabled(data)
     doc.apply([dict(change, value=False)])
-    assert data["Alas"]["Storage"]["Storage"] == {"preserved": 9}
+    assert data["Alas"]["Storage"]["Storage"] == {"preserved": 9, "HeadlessIsolateFailedTask": False}
+    assert not enabled(data)
 
 
 @pytest.mark.parametrize("opt_in", [False, True])

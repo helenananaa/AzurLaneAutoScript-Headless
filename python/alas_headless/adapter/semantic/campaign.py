@@ -291,13 +291,59 @@ class CampaignAdapterPorts(CampaignHealthAdapterPorts):
         if not self.dock_full_recovery_owned():
             raise SemanticGateClosed("dock-full recovery has no owned task surface")
         context = self._campaign_context
-        receipt = self.oracle.click_campaign_dock_full_choice(
-            (context.resolved_stage_code or context.stage_code) if context else "",
-            choice,
-        )
+        if context is None and self._zone_dock_prompt is not None:
+            receipt = self._click_zone_dock(choice)
+        else:
+            receipt = self.oracle.click_campaign_dock_full_choice(
+                (context.resolved_stage_code or context.stage_code) if context else "",
+                choice,
+            )
         if context is not None:
             context.dock_full_recovery_receipt = receipt
+        elif (choice == "enhance" and self._build_context is None
+              and getattr(getattr(self._live_oracle, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane"):
+            self._opsi_dock_transition = receipt, self._live_oracle.input_dispatch_count, time.monotonic()+6, None
         return receipt
+
+    def _entering_opsi_dock(self, frame):
+        """Only re-read an opening grid after ALAS itself selected Enhance."""
+        from ...oracle.en_dock import dock_shell, full_dock
+
+        receipt, sent, deadline, owner = self._opsi_dock_transition
+        if (self._live_oracle.input_dispatch_count != sent or frame.generation <= receipt.generation
+                or receipt.semantic_id != "campaign/dock-full/enhance"):
+            self._opsi_dock_transition = None
+            return False
+        reader = self._require_frame_observation_oracle()
+        state = reader.read_state()
+        shell = dock_shell(state)
+        if shell is None:
+            # The accepted choice can leave the *old* Msgbox on screen before
+            # the first Dock frame. Keep observing it, never offer a second tap.
+            if any(b.active_in_hierarchy and "/Msgbox(Clone)/" in b.path for b in state.buttons):
+                if (owner is not None or state.generation != frame.generation
+                        or not reader.outgoing_dock_enhance_prompt(state, reader.read_ui_state(), receipt)):
+                    raise SemanticGateClosed("OpSi dock prompt changed while opening")
+                if time.monotonic() > deadline:
+                    raise SemanticGateClosed("OpSi enhancement prompt did not close")
+                return True
+            if not any(b.active_in_hierarchy and b.path.endswith("/Loading(Clone)") for b in state.buttons):
+                self._opsi_dock_transition = None
+            return False
+        source = getattr(receipt, "prompt_owner", None)
+        if source and source[:2] != shell[:2]:
+            raise SemanticGateClosed("OpSi dock changed process or scene while opening")
+        if owner is not None and shell != owner:
+            raise SemanticGateClosed("OpSi dock controls remounted while opening")
+        ui = reader.read_ui_state()
+        if full_dock(reader, state, ui):
+            self._opsi_dock_transition = None
+            return False
+        if time.monotonic() > deadline:
+            raise SemanticGateClosed("OpSi enhancement list did not finish opening")
+        self._opsi_dock_transition = receipt, sent, deadline, shell
+        return True
+
 
     def arm_daemon_campaign_map_preparation(self) -> bool:
         """Record the exact inherited ALAS setting before Daemon advances it."""
@@ -403,6 +449,54 @@ class CampaignAdapterPorts(CampaignHealthAdapterPorts):
                 self._input_frame_refresher()
             return False
         return True
+
+    def _fleet_notice_owner(self):
+        if (getattr(getattr(self._live_oracle, 'fingerprint', None), 'package', None)
+                != 'com.bilibili.azurlane' or not self.campaign_auto_search_owned()):
+            return None
+        context = self._campaign_context
+        proof = context.sortie_proof
+        if (context.mode != 'normal' or context.auto_search_completion is not None
+                or proof.stage_code != context.stage_code or proof.prepared_fleets[0] != 1):
+            return None
+        return context
+
+    def _probe_fleet_notice(self):
+        context = self._fleet_notice_owner()
+        if context is None:
+            return False
+        context.fleet_notice_probe = None
+        reader = self._frame_or_live_observation_oracle()
+        probe = getattr(reader, 'campaign_fleet_notice', lambda: None)()
+        if not probe or probe[0] <= context.sortie_proof.map_generation:
+            return False
+        if (context.fleet_notice_receipt is not None
+                and context.fleet_notice_receipt.generation >= context.sortie_proof.map_generation):
+            raise SemanticGateClosed('fleet notice already acknowledged for this sortie')
+        context.fleet_notice_probe = (probe[0], self._live_oracle.input_dispatch_count)
+        return True
+
+    def _ack_fleet_notice(self):
+        context = self._fleet_notice_owner()
+        if context is None or context.fleet_notice_probe is None:
+            return UNHANDLED
+        self._package_gate()
+        generation, inputs = context.fleet_notice_probe
+        context.fleet_notice_probe = None
+        if inputs != self._live_oracle.input_dispatch_count or generation <= context.sortie_proof.map_generation:
+            raise SemanticGateClosed('fleet notice owner changed')
+        receipt = self._fresh_input_oracle().acknowledge_campaign_fleet_notice(generation)
+        context.fleet_notice_receipt = receipt
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            reader = self._fresh_input_oracle()
+            state = reader.read_state()
+            if (state.generation > receipt.generation and not any(
+                    b.active_in_hierarchy and '/Msgbox(Clone)/' in b.path for b in state.buttons)
+                    and reader.campaign_map_displayed_fleet_index() == 1):
+                return receipt
+            time.sleep(.1)
+        raise SemanticGateClosed('fleet notice dismissal was not verified; do not repeat')
 
     def campaign_auto_search_owned(self) -> bool:
         """The accepted sortie owns official combat, without a manual grid tap."""
@@ -1692,7 +1786,14 @@ class CampaignAdapterPorts(CampaignHealthAdapterPorts):
                     or (confirm and context.withdrawal_open_receipt is None)
                     or (not confirm and context.withdrawal_open_receipt is not None)):
                 raise SemanticGateClosed('campaign withdrawal input already submitted or unowned')
-            receipt = self._fresh_input_oracle().click_campaign_withdraw(confirm=confirm)
+            reader = self._fresh_input_oracle()
+            if (confirm and getattr(getattr(reader, 'fingerprint', None), 'package', None)
+                    == 'com.YoStarEN.AzurLane'):
+                opened = context.withdrawal_open_receipt
+                if (opened.semantic_id != 'campaign/map/withdraw/open'
+                        or reader.read_state().generation <= opened.generation):
+                    raise SemanticGateClosed('EN withdrawal opening receipt is stale or mismatched')
+            receipt = reader.click_campaign_withdraw(confirm=confirm)
             if confirm:
                 context.withdrawal_confirm_receipt = receipt
             else:
@@ -2047,13 +2148,7 @@ class CampaignAdapterPorts(CampaignHealthAdapterPorts):
                 raise SemanticGateClosed(
                     "campaign fleet clear exceeds the preflight mutation plan"
                 )
-            receipt = self._dispatch_mutation(
-                "campaign.fleet_mutation",
-                lambda: self.oracle.click_campaign_fleet_row(row_key, "clear"),
-            )
-            context.fleet_mutation_receipts.append(receipt)
-            context.passive_transition_until = time.monotonic() + 20.0
-            return receipt
+            return self._dispatch_fleet_clear(context, row_key, row)
         if (
             self._campaign_context is not None
             and campaign_fleet_bar_match is not None
@@ -2081,6 +2176,7 @@ class CampaignAdapterPorts(CampaignHealthAdapterPorts):
                 raise SemanticGateClosed(
                     "campaign fleet selection exceeds the preflight mutation plan"
                 )
+            self._require_fleet_operation(context, f"campaign/fleet-preparation/option/{index}")
             receipt = self._dispatch_mutation(
                 "campaign.fleet_mutation",
                 lambda: self.oracle.click_campaign_fleet_option(index),
@@ -2252,9 +2348,17 @@ class CampaignAdapterPorts(CampaignHealthAdapterPorts):
                     raise SemanticGateClosed(
                         "campaign fleet cancel requires proven map transition"
                     )
+                from . import main_rollback
+
+                proof = (main_rollback.cancel_proof(input_oracle, context)
+                         if main_rollback.en_main(self, context) else None)
                 receipt = input_oracle.cancel_campaign_fleet_preparation(
                     resolved_stage_code
                 )
+                if proof and receipt.generation == proof[0] and type(receipt) is ActionReceipt:
+                    receipt = main_rollback.VerifiedFleetCancel(
+                        **vars(receipt), chapter_owner=proof[1], stage_code=proof[2],
+                        cleared_rows=proof[3], first_fleet=proof[4])
             elif kind == "map":
                 receipt = input_oracle.cancel_campaign_map_preparation(
                     resolved_stage_code

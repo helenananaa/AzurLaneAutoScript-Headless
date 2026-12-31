@@ -21,7 +21,7 @@ def native_entry(map_visible):
                            handle_popup_confirm=Mock(return_value=False),
                            appear_then_click=Mock(return_value=False))
     run = method('module/os/globe_operation.py', 'GlobeOperation', 'globe_enter',
-                 AUTO_SEARCH_REWARD=object())
+                 Timer=Mock(), AUTO_SEARCH_REWARD=object())
     return host, oracle, lambda: run(host, SimpleNamespace(cn='直布罗特'))
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import dataclass
 from typing import Dict, Optional, Sequence, Tuple, Union
 from .contracts import (
     ActionReceipt,
@@ -19,12 +20,79 @@ from .contracts import (
     Point,
     TextState,
 )
-from .errors import (SemanticCommissionRowIncomplete, SemanticGateClosed,
+from .errors import SemanticReadUnavailable
+from .errors import (SemanticCommissionRowIncomplete, SemanticCommissionViewportPending, SemanticGateClosed,
                      SemanticNavigationPending)
+
+
+@dataclass(frozen=True)
+class CommissionOilDetail:
+    pid: int
+    scene: int
+    name: str
+    level: int
+    duration: int
+    kind: str
+    cost: int
+    start: int
+    slots: tuple
+
+    def matches(self, selection, oil):
+        return (bool(selection) and len(selection) == 6 and self.cost == oil and
+                tuple(selection[1:]) == (self.name, self.level, self.duration, CommissionStatus.PENDING.value, self.kind))
 
 
 class CommissionOracle:
     """Commission operations sharing the oracle frame and input boundary."""
+
+    def retained_commission_exp(self, state, *, allow_loading=False):
+        """Identify the exact CN commission result over the inherited reward drawer."""
+        target = 'reward/ship-exp/close'
+        root = 'OverlayCamera/Overlay/UIMain/ShipExpUI(Clone)/'
+        drawer = 'UICamera/Canvas/UIOrigin/CommissionInfoUI4Mellow(Clone)'
+        if self.fingerprint.package != 'com.bilibili.azurlane':
+            return None
+        close = self._matches(state, target)
+        owners = [b for b in state.buttons if b.path == drawer and b.active_in_hierarchy and b.active_and_enabled]
+        # The last result in a batch already has the drawer's Go button.
+        # Neither covered control is an input target for this operation.
+        entries = [b for key in ('reward/commission/finish', 'reward/commission/go')
+                   for b in self._matches(state, key) if b.active_in_hierarchy]
+        if (len(close) != 1 or close[0].path != root + 'skipLayer'
+                or not close[0].active_in_hierarchy or not close[0].active_and_enabled
+                or not close[0].interactable or len(owners) != 1 or len(entries) != 1
+                or entries[0].path != drawer + '/frame/main/content/event/frame/' + entries[0].name
+                or entries[0].raycast_top is not False or not self.main_page_visible()):
+            return None
+        blockers = tuple(r.blocker_id for r in self._blocking_rules(state, target))
+        if blockers:
+            if not allow_loading or blockers != ('loading',):
+                return None
+        elif not close[0].actionable:
+            return None
+        ui = self.read_ui_state()
+        if (ui.generation != state.generation or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('text_truncated') is not False):
+            return None
+        layers = [i for i in ui.images if i.path == close[0].path and i.active_in_hierarchy]
+        labels = [i for i in ui.images if i.path == root + 'grade/label' and i.active_in_hierarchy]
+        if (len(layers) != 1 or not layers[0].active_and_enabled or not layers[0].raycast_target
+                or layers[0].truncated or layers[0].bounds != close[0].bounds
+                or close[0].bounds != Bounds(0, 0, self.fingerprint.width, self.fingerprint.height)
+                or len(labels) != 1 or not labels[0].active_and_enabled or labels[0].truncated
+                or labels[0].sprite != 'grade_label_task_complete'):
+            return None
+        cards = root + 'main/leftPanel/expResult/expContainer/ShipCardTpl(Clone)/content/'
+        titles = [t for t in ui.texts if t.active_in_hierarchy and t.path == root + 'grade/Text']
+        gains = [t for t in ui.texts if t.active_in_hierarchy and t.path == cards + 'exp/exp_text']
+        names = [t for t in ui.texts if t.active_in_hierarchy and t.path == cards + 'info/name_mask/name']
+        if (len(titles) != 1 or not gains or len(names) != len(gains)
+                or any(t.truncated or not t.active_and_enabled or not t.text.strip()
+                       for t in titles + gains + names)
+                or any(not re.fullmatch(r'\+[0-9]+', t.text.strip()) for t in gains)):
+            return None
+        return (state.snapshot['pid'], entries[0].name, titles[0].text.strip(),
+                tuple(sorted(t.text for t in gains)), tuple(sorted(t.text for t in names)))
 
     def commission_reward_oil_maxed(self) -> bool:
         """Expose the client's exact commission rejection to native ALAS."""
@@ -45,6 +113,14 @@ class CommissionOracle:
             and t.active_in_hierarchy and t.active_and_enabled]
         if any(t.truncated for t in tips):
             raise SemanticGateClosed('commission oil rejection text is incomplete')
+        if self.fingerprint.package == 'com.YoStarEN.AzurLane':
+            expected = "You can't hold any more Oil. Unable to collect commission reward."
+            if not any(t.text in (expected, '<color=white>' + expected + '</color>') for t in tips):
+                return False
+            if (len(tips) != 1 or not tips[0].bounds or ui.skipped_count
+                    or state.generation != ui.generation):
+                raise SemanticGateClosed('EN commission reward rejection is ambiguous')
+            return True
         messages = [re.sub(r'\s+', '', re.sub(r'<[^>]*>', '', t.text))
                     for t in tips if t.bounds is not None]
         return '石油已经达到上限无法领取委托奖励' in messages
@@ -174,6 +250,29 @@ class CommissionOracle:
                 and item.bounds is not None
             )
             if len(status_matches) != 1:
+                # On EN the urgent tab may keep an empty status parent
+                # even after it has finished moving. The timer and the row's
+                # decoration cannot prove occupancy. Do not skip or select it.
+                if not status_matches and button.name == "bgEmergence$":
+                    from .en_dock import complete
+                    from .errors import SemanticCommissionStatusMissing
+
+                    markers = [item for item in ui_state.images if item.active_in_hierarchy
+                               and (item.path == root+"/iconState$" or item.path.startswith(root+"/iconState$/"))]
+                    ids = button.raw.get("instance_id"), page_back.raw.get("instance_id")
+                    if (complete(button_state, ui_state) and len(markers) == 1
+                            and markers[0].path == root+"/iconState$" and markers[0].active_and_enabled
+                            and not markers[0].truncated and markers[0].sprite == "" and markers[0].bounds is None
+                            and all(type(i) is int and i for i in ids) and ids[0] != ids[1]
+                            and name and re.fullmatch(r"[1-9][0-9]{0,2}", level_text)
+                            and self.image_selected("commission/nav/urgent")
+                            and not self.image_selected("commission/nav/daily")):
+                        kind = exact_image(root+"/iconType$").sprite
+                        seconds = self.parse_countdown_seconds(exact_text(root+"/labelTime$/Text").text.strip())
+                        if kind and seconds > 0:
+                            key = (button_state.snapshot["pid"], button_state.scene_handle, ids,
+                                   index, name, level_text, kind, button.bounds)
+                            raise SemanticCommissionStatusMissing(key, ui_state.generation)
                 raise SemanticGateClosed(
                     "commission row status image is absent or ambiguous: " + root
                 )
@@ -219,7 +318,7 @@ class CommissionOracle:
                 )
             )
         if not rows:
-            raise SemanticGateClosed("commission viewport has no actionable typed rows")
+            raise SemanticCommissionViewportPending("commission viewport has no actionable typed rows")
         return tuple(rows)
 
     def commission_scroll_state(self) -> CommissionScrollState:
@@ -568,8 +667,12 @@ class CommissionOracle:
             raise SemanticGateClosed("commission row type is unavailable for input")
         rows = self.commission_rows()
         matches = tuple(row for row in rows if row.signature == expected)
+        if not matches and rows:
+            from .errors import SemanticInputBlocked
+            raise SemanticInputBlocked('commission/row', self.read_state().generation,
+                                       ('commission row identity changed (委托位置或内容已变化，未选择其他委托)',))
         if len(matches) != 1:
-            raise SemanticGateClosed("commission row identity is absent or ambiguous")
+            raise SemanticReadUnavailable("commission row identity is absent or ambiguous")
         row = matches[0]
         if row.status != CommissionStatus.PENDING:
             raise SemanticGateClosed("commission row is not pending")
@@ -836,9 +939,10 @@ class CommissionOracle:
         tips = tuple(t for t in ui.texts if t.path.endswith(
             'UIOverlay/TipPanel(Clone)/Grid/toolTip(Clone)/Text')
             and t.active_in_hierarchy and t.active_and_enabled)
-        messages = tuple(re.sub(r'\s+', '', re.sub(r'<[^>]*>', '', t.text))
-                         for t in tips)
-        if '石油已经达到上限无法接受委托' not in messages:
+        messages = tuple(re.sub(r'<[^>]*>', '', t.text).strip() for t in tips)
+        rejected = ("You can't hold any more Oil. Unable to accept commission"
+                    if self.fingerprint.package == 'com.YoStarEN.AzurLane' else '石油已经达到上限无法接受委托')
+        if not any(''.join(text.split()) == ''.join(rejected.split()) for text in messages):
             return None
         if len(tips) != 1 or tips[0].truncated:
             raise SemanticGateClosed('commission start rejection text is incomplete or ambiguous')
@@ -1106,7 +1210,90 @@ class CommissionOracle:
         if parts is None:
             return None
         plain, cancel, confirm = parts
+        if self.fingerprint.package == 'com.YoStarEN.AzurLane':
+            match = re.fullmatch(r'This commission will expend ([1-9][0-9]*) Oil\.', plain)
+            return int(match[1]) if match and (cancel, confirm) == ('Cancel', 'Confirm') else None
         match = re.fullmatch(r"本次委托需要花费([1-9][0-9]*)石油", plain)
         if match is None or cancel != "取消" or confirm != "确定":
             return None
         return int(match.group(1))
+
+    def en_commission_oil_detail(self, state, ui, *, covered=False):
+        """Follow the same detail when Unity reparents it below the oil prompt."""
+        if (self.fingerprint.package != 'com.YoStarEN.AzurLane'
+                or state.generation != ui.generation or state.snapshot['pid'] != ui.snapshot.get('pid')
+                or state.snapshot['package'] != ui.snapshot.get('package') or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('text_truncated') is not False or ui.snapshot.get('toggle_truncated') is not False):
+            raise SemanticGateClosed('EN commission oil frame is incomplete')
+        root = ('UICamera/Canvas/UIOrigin/' if covered else 'OverlayCamera/Overlay/UIMain/') + 'blur_panel/scrollItem/'
+        panel = root + 'maskDetail/detailPanel/'
+
+        def one(records, path):
+            active = [x for x in records if x.path == path and x.active_in_hierarchy]
+            if len(active) != 1 or not active[0].active_and_enabled or active[0].truncated or not active[0].bounds:
+                raise SemanticGateClosed('incomplete commission detail: ' + path)
+            return active[0]
+
+        name = one(ui.texts, root + 'labelName$').text.strip()
+        level = one(ui.texts, root + 'level/labelLv$').text.strip()
+        duration = self.parse_countdown_seconds(one(ui.texts, root + 'labelTime$/Text').text.strip())
+        kind = one(ui.images, root + 'iconType$').sprite
+        oil = one(ui.texts, panel + 'consume/Text').text.strip()
+        if (not name or not kind or duration <= 0 or not re.fullmatch('[1-9][0-9]{0,2}', level)
+                or not re.fullmatch('[1-9][0-9]*', oil) or one(ui.images, panel + 'consume/icon').sprite != 'res_oil'
+                or one(ui.images, root + 'iconState$/0').sprite != 'kongxian_bg'
+                or one(ui.texts, panel + 'btn/start/text').text.strip() != 'Start'
+                or any(i.path.startswith(root + 'iconState$/') and i.active_in_hierarchy
+                       and i.path != root + 'iconState$/0' for i in ui.images)):
+            raise SemanticGateClosed('EN commission quote is no longer a pending oil commission')
+        starts = [b for b in state.buttons if b.path == panel + 'btn' and b.active_in_hierarchy]
+        if len(starts) != 1 or not starts[0].active_and_enabled or not starts[0].interactable:
+            raise SemanticGateClosed('EN commission start owner is ambiguous')
+        start = starts[0].raw.get('instance_id')
+        prefix = panel + 'frame/ship_contain_'
+        slots = [(b.path[len(prefix):], b.raw.get('instance_id')) for b in state.buttons
+                 if b.path.startswith(prefix) and b.path.endswith('/shiptpl/icon_bg') and b.active_in_hierarchy]
+        if (not 3 <= len(slots) <= 6 or len({x for x, _ in slots}) != len(slots)
+                or len({i for _, i in slots}) != len(slots) or type(start) is not int or not start
+                or not all(re.fullmatch(r'(?:left|right)/ship_[123]/shiptpl/icon_bg', x)
+                           and type(i) is int and i for x, i in slots)):
+            raise SemanticGateClosed('EN commission assignment changed or is incomplete')
+        return CommissionOilDetail(state.snapshot['pid'], state.scene_handle, name, int(level),
+                                   duration, kind, int(oil), start, tuple(sorted(slots)))
+
+    def en_commission_oil_prompt(self):
+        state, ui = self.read_state(), self.read_ui_state()
+        detail = self.en_commission_oil_detail(state, ui, covered=True)
+        root = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/'
+        content = f'This commission will expend <icon name=oil w=0.7 h=0.7/><color=#92fc63>{detail.cost}</color> Oil.'
+        labels = {'msg_panel/content': content, 'top/bg/infomation/title': 'Info',
+                  'button_container/custom_button_1(Clone)/pic': 'Confirm',
+                  'button_container/custom_button_2(Clone)/pic': 'Cancel'}
+        for path, label in labels.items():
+            texts = [t for t in ui.texts if t.path == root + path and t.active_in_hierarchy]
+            if (len(texts) != 1 or texts[0].text != label or not texts[0].active_and_enabled
+                    or not texts[0].bounds or texts[0].truncated):
+                raise SemanticGateClosed('EN commission confirmation label or cost changed')
+        choices = [b for b in state.buttons if b.active_in_hierarchy and b.path.startswith(root + 'button_container/')]
+        buttons = tuple(self._unique(state, 'commission/start/' + choice) for choice in ('confirm', 'cancel'))
+        ids = tuple(b.raw.get('instance_id') for b in buttons)
+        if (len(choices) != 2 or len(set(ids)) != 2 or not all(type(i) is int and i for i in ids)
+                or not all(b in choices and b.actionable and b.raycast_top is True and b.bounds
+                           and b.point and b.bounds.contains(b.point) for b in buttons)
+                or self._blocking_rules(state, 'commission/start/confirm')
+                or not any('/EventUI(Clone)/' in b.path and b.active_in_hierarchy for b in state.buttons)):
+            raise SemanticGateClosed('EN commission confirmation is not actionable')
+        return detail, buttons
+
+    def click_en_commission_oil(self, target, detail, minimum):
+        if target not in ('commission/start/confirm', 'commission/start/cancel'):
+            raise SemanticGateClosed('unknown commission choice')
+        current, buttons = self.en_commission_oil_prompt()
+        state = self.read_state()
+        if (current != detail or state.generation <= minimum or self._blocking_rules(state, target)
+                or self._foreground_component() != self.fingerprint.component):
+            raise SemanticGateClosed('EN commission selection or prompt owner changed')
+        button = buttons[int(target.endswith('/cancel'))]
+        self._tap(int(round(button.point.x)), int(round(button.point.y)))
+        return ActionReceipt(semantic_id=target, generation=state.generation, point=button.point,
+                             bounds=button.bounds, path=button.path)

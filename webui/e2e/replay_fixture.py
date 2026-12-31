@@ -36,8 +36,12 @@ class ReplayInstance(DemoInstance):
         if self.running:
             self._frame()
         report = replace(view.report, current_task="Research" if self.running else "", last_command="research",
-                         total=4, statistics=(
-                             dict(command="commission", returned=2, failed=0, duration=7.2, timed=2),
+                         worker_resumed=True, observation_retries=2,
+                         total=5, failed=1, deferred=1, history=(
+                             "12-27 10:47:09  commission · 未成功 · 2.4s · 石油已满，已出现结算页，仍有 2 项待领，延后至 12-27 11:25",
+                             "12-27 10:47:15  daily · 已返回 · 16.5s",
+                         ), statistics=(
+                             dict(command="commission", returned=2, failed=1, deferred=1, duration=7.2, timed=3),
                              dict(command="daily", returned=1, failed=0, duration=16.5, timed=1),
                          ))
         return replace(view, session=self.session, report=report,

@@ -518,6 +518,23 @@ def test_agent_checks_for_racing_actions_before_shutdown(standalone, monkeypatch
         w.execute(0, "r", "start", {})
 
 
+def test_desktop_pipe_checks_host_jobs_and_closes_admission(standalone, capsys):
+    from io import StringIO
+    from alas_headless.webui.__main__ import _desktop_commands
+
+    hosts = standalone.remote_hosts = Registry(standalone)
+    hosts.job = {"busy": True}
+    server = NS(should_exit=False)
+    _desktop_commands(server, standalone, StringIO("stop\n"))
+    assert "ALAS_DESKTOP_BUSY" in capsys.readouterr().out
+    assert not server.should_exit and not standalone.updating
+    hosts.job = {"busy": False}
+    _desktop_commands(server, standalone, StringIO("stop\n"))
+    assert server.should_exit and standalone.updating
+    with pytest.raises(ConsoleError, match="正在退出"):
+        hosts.submit(NS(action="update"))
+
+
 def test_busy_service_consumes_the_update_marker_once(monkeypatch):
     from alas_headless.webui import __main__ as web
 

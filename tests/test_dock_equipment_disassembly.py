@@ -94,6 +94,98 @@ def test_disassembly_has_owned_confirmations_reward_and_native_return(owner, sel
     assert backend.taps[-2:]==[(790,510),(640,482)]
 
 
+@pytest.mark.parametrize('case', ['valid', 'materials', 'text', 'target', 'covered', 'generation', 'changed'])
+def test_relogin_over_enhancement_award_never_answers_previous_worker(monkeypatch, case):
+    from dataclasses import replace
+    from unittest.mock import Mock
+    from alas_headless.instances import device
+    from tests.test_original_scheduler_strategy_copy import module
+
+    b = FakeBackend([])
+    materials = ((0, 'xiaolietuquan'),) if case == 'materials' else ()
+    set_enhancement_page(b, 10, enhanced=True, materials=materials, complete_card_images=True)
+    for item in b.buttons['buttons'] + b.ui['images'] + b.ui['toggles'] + b.ui['texts']:
+        item['path'] = item['path'].replace('OverlayCamera/Overlay/UIMain/', 'UICamera/Canvas/UIOrigin/')
+    root = 'OverlayCamera/Overlay/UIMain/AwardInfoUI(Clone)/items/'
+    prefix = root + 'items_scroll/content/item_tpl(Clone)/bg/'
+    b.buttons['buttons'].extend([
+        make_button('close', root + 'close', raycast_top=case != 'covered'),
+        make_button('back', 'UICamera/Canvas/UIOrigin/ShipMainScene(Clone)/back'),
+    ])
+    b.buttons['button_count'] = len(b.buttons['buttons'])
+    b.ui['texts'][1]['text'] = 'Other' if case == 'target' else 'Materials'
+    b.ui['texts'].extend([make_text('Gems' if case == 'text' else 'Coins', prefix + 'name_mask/name'),
+                          make_text('78', prefix + 'icon_bg/count')])
+    b.ui['text_count'] = len(b.ui['texts'])
+    runtime = SimpleNamespace(package='com.YoStarEN.AzurLane', component=b.foreground)
+    for part in (b.snapshot, b.buttons, b.ui):
+        part['package'] = runtime.package
+    reader = make_oracle(b)
+    reader.fingerprint = replace(reader.fingerprint, package=runtime.package)
+    handle = SimpleNamespace(pid=b.snapshot['pid'], foreground_component=b.foreground_component)
+    session = SimpleNamespace(runtime_handle=handle, open=lambda: SimpleNamespace(oracle=reader))
+    monkeypatch.setattr(device, 'current_pid', lambda _: handle.pid)
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+
+    def frame():
+        for part in (b.snapshot, b.buttons, b.ui):
+            part['generation'] += 1
+        if case == 'changed' and b.snapshot['generation'] == 12:
+            b.ui['texts'][-1]['text'] = '79'
+        s, ui = reader.read_state(), reader.read_ui_state()
+        if case == 'generation':
+            ui = replace(ui, generation=s.generation+1)
+        return reader, s, ui
+
+    bridge = SimpleNamespace(pid=handle.pid, verify_environment=Mock(), frame=frame)
+    profile = SimpleNamespace(bridge=bridge, native_schedule=True, server='Washington', verified_pid=None)
+    if case == 'valid':
+        result = module.verify_running_client(runtime, session, handle.pid, en_profile=profile)
+        assert result['mode'] == 'restart' and result['inherited'] == 'enhancement-reward'
+    else:
+        with pytest.raises(RuntimeError):
+            module.verify_running_client(runtime, session, handle.pid, en_profile=profile)
+    assert profile.verified_pid is None and not b.taps and not b.swipes
+
+
+@pytest.mark.parametrize('case', ['ready', 'still-covered', 'different'])
+def test_disassembly_waits_for_reward_raycast_and_closes_only_once(case):
+    backend = FakeBackend([])
+    equipment(backend)
+    clock = [0.]
+    def advance():
+        if len(backend.taps) == 1:
+            confirmation(backend, 31)
+        elif len(backend.taps) == 2:
+            award(backend, 32)
+            backend.buttons['buttons'][0]['raycast_top'] = False
+        else:
+            assert len(backend.taps) == 3
+    backend.on_tap = advance
+    oracle = make_oracle(backend)
+    reads = []
+    def poll(seconds):
+        clock[0] += seconds
+        if len(backend.taps) == 2:
+            reads.append(1)
+            if len(reads) == 2 and case != 'still-covered':
+                award(backend, 33)
+                if case == 'different':
+                    backend.ui['texts'][1]['text'] = '5'
+        if len(backend.taps) == 3 and clock[0] >= 1.2:
+            set_enhancement_page(backend, 36, enhanced=True)
+    oracle._monotonic = lambda: clock[0]
+    oracle._sleep = poll
+    if case == 'ready':
+        _, actions, rewards = oracle._finish_dock_equipment_disassembly(owner='enhancement', timeout_seconds=3)
+        assert rewards == (('物资', 4),)
+        assert [a.semantic_id for a in actions].count('enhancement/equipment/reward/close') == 1
+    else:
+        with pytest.raises(SemanticGateClosed):
+            oracle._finish_dock_equipment_disassembly(owner='enhancement', timeout_seconds=3)
+    assert len(backend.taps) == (3 if case == 'ready' else 2)
+
+
 @pytest.mark.parametrize('case',['wrong-title','blocked','stale','no-reward'])
 def test_unknown_or_unsettled_destroy_never_repeats_confirmation(case):
     backend=FakeBackend([]);equipment(backend)

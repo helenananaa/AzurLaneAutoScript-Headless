@@ -18,6 +18,7 @@ from ...semantic_oracle import (
 )
 from .contracts import _OperationSirenGlobeSwipeIntent
 from .session_opsi_exchanges import SessionOpsiExchanges
+from ...oracle.errors import SemanticVoucherIconPending
 from ..task_lifecycle import current_semantic_task
 
 
@@ -26,6 +27,39 @@ _CN_AZUR_PORTS = frozenset(("NY", "利维浦", "直布罗特", "圣彼得伯格"
 
 class SessionOpsiPorts(SessionOpsiExchanges):
     """Session opsi on the shared immutable frame."""
+
+    def operation_siren_retained_archive(self) -> bool:
+        """Only a stable local archive may bypass ordinary zone-name lookup."""
+        task = current_semantic_task()
+        read_record = getattr(self, 'opsi_current_record', None)
+        record = read_record() if callable(read_record) else None
+        proof = {}
+        if isinstance(record, dict) and task and record.get('command') == task:
+            record['archive_room_probe'] = proof
+        if self.package not in ('com.YoStarEN.AzurLane', 'com.bilibili.azurlane') or not task or not task.startswith('opsi_'):
+            proof['status'] = 'not-applicable'
+            return False
+        adapter = self.open()
+        adapter._archive_exit_intent = None
+        first = self._opsi_exchange_frame()
+        proof.update(status='checking', generation=first.read_state().generation)
+        before = first.retained_archive_room()
+        if before is None:
+            proof['status'] = 'not-file-zone'
+            return False
+        inputs = adapter.oracle.input_dispatch_count
+        for _ in range(4):
+            time.sleep(.15)
+            after = self._opsi_exchange_frame().retained_archive_room()
+            if (not after or after[1] != before[1] or after[0] < before[0]
+                    or inputs != adapter.oracle.input_dispatch_count):
+                break
+            if after[0] > before[0]:
+                adapter._archive_exit_intent = (task, after, inputs, time.monotonic() + 10)
+                proof.update(status='stable', confirmed_generation=after[0])
+                return True
+        proof['status'] = 'changed'
+        raise SemanticGateClosed('File Zones changed before the native special-zone exit')
 
     def operation_siren_map_swipe_owned(self):
         return self.open().operation_siren_map_swipe_owned()
@@ -90,13 +124,13 @@ class SessionOpsiPorts(SessionOpsiExchanges):
         )
 
     def operation_siren_voucher_items(self):
-        # On EN the card frames precede the item sprites. Only wait for
+        # On both clients card frames can precede the item sprites. Only wait for
         # absent icons during catalog observation, never retry a purchase.
         for attempt in range(5):
             try:
                 return self.open().oracle.operation_siren_voucher_items()
-            except SemanticGateClosed as exc:
-                if str(exc) != "EN voucher icon not mounted" or attempt == 4:
+            except SemanticVoucherIconPending:
+                if attempt == 4:
                     raise
                 time.sleep(0.2)
                 self.refresh_frame()
@@ -112,11 +146,20 @@ class SessionOpsiPorts(SessionOpsiExchanges):
         expected_currency: str = "Voucher",
     ) -> ActionReceipt:
         self.refresh_frame()
+        details = {}
+        if expected_name.startswith('LoggerArchiveT') and current_semantic_task() == 'opsi_archive':
+            read_record = getattr(self, 'opsi_current_record', None)
+            record = read_record() if callable(read_record) else None
+            if isinstance(record, dict) and record.get('command') == 'opsi_archive':
+                evidence = dict(item=expected_name, slot=index, price=expected_price, currency=expected_currency)
+                record.setdefault('archive_voucher_checks', []).append(evidence)
+                details['evidence'] = evidence
         return self.open().purchase_operation_siren_voucher_item_once(
             index,
             expected_name,
             expected_price,
             expected_currency,
+            **details,
         )
 
     def operation_siren_state(self) -> OperationSirenState:
@@ -180,7 +223,7 @@ class SessionOpsiPorts(SessionOpsiExchanges):
         attempt.update(verified=True, port=state.zone_name, after_ap=state.action_points)
 
     def operation_siren_auto_search_state(self) -> str:
-        return self.open().operation_siren_auto_search_state()
+        return self.open().operation_siren_auto_search_state(settle_return=True)
 
     def operation_siren_strategic_search_state(self) -> str:
         return self.open().oracle.operation_siren_strategic_search_state()
@@ -628,6 +671,16 @@ class SessionOpsiPorts(SessionOpsiExchanges):
             return self.open().click_operation_siren_globe_zone_enter(expected_zone_name, expected_pin=pin)
         return self.open().click_operation_siren_globe_zone_enter(expected_zone_name)
 
+    def operation_siren_zone_transfer(self, receipt, zone, *, previously_active):
+        return self.open().operation_siren_zone_transfer(receipt, zone, previously_active=previously_active)
+
+    def operation_siren_zone_transfer_with_dock(self, receipt, zone, *, previously_active):
+        return self.open().operation_siren_zone_transfer(
+            receipt, zone, previously_active=previously_active, dock_recovery=True)
+
+    def operation_siren_zone_dock_step(self, receipt, zone, *, completed=False):
+        return self.open().operation_siren_zone_dock_step(receipt, zone, completed=completed)
+
     def operation_siren_map_visible(self) -> bool:
         return self.open().operation_siren_map_visible()
 
@@ -722,7 +775,14 @@ class SessionOpsiPorts(SessionOpsiExchanges):
         # its input lease before recomputing the full current zone proof;
         # never dispatch from the invalidated navigation screenshot.
         self.refresh_frame()
-        return self.open().click_operation_siren_globe_map_zone(expected_zone_name, area_pos)
+        from ...oracle.errors import SemanticFileZoneOverlay
+        from .contracts import AlasSemanticActionDeferred
+        try:
+            return self.open().click_operation_siren_globe_map_zone(expected_zone_name, area_pos)
+        except SemanticFileZoneOverlay as exc:
+            if current_semantic_task() != 'opsi_stronghold':
+                raise
+            raise AlasSemanticActionDeferred(str(exc)) from exc
 
     def click_operation_siren_globe_port(self, expected_zone_name: str, zone_id: int, *, native_mask=False) -> ActionReceipt:
         if native_mask:
@@ -759,25 +819,24 @@ class SessionOpsiPorts(SessionOpsiExchanges):
         return self.open().operation_siren_action_point_visible()
 
     def click_operation_siren_action_point_open(self) -> ActionReceipt:
-        receipt = None
-        for _attempt in range(3):
+        self.refresh_frame()
+        adapter = self.open()
+        with adapter.prepared_input_frame(adapter._require_frame_observation_oracle):
+            receipt = adapter.click_operation_siren_action_point_open()
+        # A slowly mounting panel can retain its previous resource button.
+        # Use the original observation window without submitting that edge again.
+        for _ in range(48):
+            time.sleep(0.25)
             self.refresh_frame()
-            if receipt is not None:
-                try:
-                    self.open().operation_siren_action_point_state()
-                    return receipt
-                except SemanticGateClosed:
-                    pass
-            receipt = self.open().click_operation_siren_action_point_open()
-            for _ in range(16):
-                time.sleep(0.25)
-                self.refresh_frame()
-                try:
-                    self.open().operation_siren_action_point_state()
-                    return receipt
-                except SemanticGateClosed:
-                    continue
-        raise SemanticGateClosed("operation siren action point panel did not open")
+            frame = self.open()._require_frame_observation_oracle()
+            if frame.read_state().generation <= receipt.generation:
+                continue
+            try:
+                frame.operation_siren_action_point_state()
+            except SemanticGateClosed:
+                continue
+            return receipt
+        raise SemanticGateClosed("operation siren action point panel did not open after one input")
 
     def click_operation_siren_action_point_item(
         self, item_index: int
@@ -798,11 +857,15 @@ class SessionOpsiPorts(SessionOpsiExchanges):
             time.sleep(0.25)
             self.refresh_frame()
             adapter = self.open()
-            if not adapter.operation_siren_action_point_visible():
-                if adapter.oracle.operation_siren_local_map_visible():
+            frame = adapter._require_frame_observation_oracle()
+            if (frame.read_state().generation <= receipt.generation
+                    or frame.operation_siren_action_point_visible()):
+                continue
+            if frame.operation_siren_local_map_visible():
+                if adapter._operation_siren_map_ready(frame):
                     return receipt
-                if adapter.oracle.operation_siren_globe_visible():
-                    return receipt
+            elif frame.operation_siren_globe_visible():
+                return receipt
         raise SemanticGateClosed("operation siren action point panel did not close")
 
     def operation_siren_action_point_use_allowed(self) -> bool:

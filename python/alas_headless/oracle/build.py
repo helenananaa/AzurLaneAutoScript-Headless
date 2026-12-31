@@ -8,6 +8,7 @@ from .contracts import (
     ActionReceipt,
     BuildCostState,
     BuildPool,
+    BuildShipIdentity,
     BuildSubmitState,
     OracleState,
     UiState,
@@ -17,6 +18,50 @@ from .errors import SemanticGateClosed
 
 class BuildOracle:
     """Build operations sharing the oracle frame and input boundary."""
+
+    def build_ship_identity(self) -> Optional[BuildShipIdentity]:
+        """Bind the CN result tip to the exact ship on the accepted input frame."""
+        if self.fingerprint.package != 'com.bilibili.azurlane':
+            return None
+        ui = self.read_ui_state()
+        values = []
+        for key in ('name', 'type'):
+            labels = [t for t in ui.texts if t.active_in_hierarchy and t.active_and_enabled
+                      and t.path.endswith('/NewShipUI(Clone)/shake_panel/dialogue/bg/' + key)]
+            if len(labels) != 1 or labels[0].truncated or not labels[0].text.strip():
+                return None
+            values.append(labels[0].text.strip())
+        return BuildShipIdentity(ui.generation, ui.snapshot['pid'], *values)
+
+    def build_ship_result_returned(self, ship: BuildShipIdentity) -> bool:
+        """Require the exact receipt tip and an uncovered pool after a ship result."""
+        state = self.read_state()
+        ui = self.read_ui_state()
+        if (self.fingerprint.package != 'com.bilibili.azurlane'
+                or state.snapshot['pid'] != ship.pid or ui.snapshot['pid'] != ship.pid
+                or not ship.generation < state.generation == ui.generation
+                or ui.image_truncated or self._blocking_rules(state, 'build/page/start')):
+            return False
+        for target in ('build/page/start', 'build/page/back'):
+            buttons = self._matches(state, target)
+            if len(buttons) != 1 or not self.enabled(target):
+                return False
+        for target, checked in (('build/nav/pools', True), ('build/nav/queue', False)):
+            tabs = self._toggle_matches(ui, target)
+            if (len(tabs) != 1 or not tabs[0].active_in_hierarchy or not tabs[0].active_and_enabled
+                    or tabs[0].checked != checked):
+                return False
+        owners = ('/NewShipUI(Clone)/', '/AwardInfoUI(Clone)/', '/AwardInfoUI1(Clone)/')
+        if any(item.active_in_hierarchy and any(root in item.path for root in owners)
+               for items in (state.buttons, ui.images, ui.texts, ui.toggles) for item in items):
+            return False
+        tips = [t for t in ui.texts if t.active_in_hierarchy and t.path ==
+                'OverlayCamera/Overlay/UIOverlay/TipPanel(Clone)/Grid/toolTip(Clone)/Text']
+        expected = (f'<color=#92FC63FF>获得<color=#92fc63>{ship.ship_type}</color>'
+                    f' —<color=#92fc63>{ship.name}</color></color>')
+        return (len(tips) == 1 and tips[0].active_and_enabled and not tips[0].truncated
+                and tips[0].text == expected and not self.build_animation_visible()
+                and self.read_state().generation == state.generation)
 
     def _build_origin_queue_shell(self, buttons: OracleState, ui: UiState) -> bool:
         """Prove the queue's reviewed UIOrigin canvas without a raycast report."""
@@ -213,11 +258,22 @@ class BuildOracle:
         )
         message = exact_text("BuildShipMsgBoxUI(Clone)/window/content/Text")
         count_match = re.fullmatch(r"([1-9][0-9]?)", count_text)
-        cost_match = re.fullmatch(
-            r"建造「([1-9][0-9]?)艘」.+需要消耗:\s*"
-            r"「([1-9][0-9]*)物资」和「([1-9][0-9]*)个心智魔方」",
-            message,
-        )
+        if self.fingerprint.package == 'com.YoStarEN.AzurLane':
+            root = 'BuildShipMsgBoxUI(Clone)/window/'
+            if (exact_text(root + 'content/title') != 'Batch Build'
+                    or exact_text(root + 'btns/confirm_btn/Image/Image (1)') != 'Confirm'
+                    or exact_text(root + 'btns/cancel_btn/Image/Image (1)') != 'Cancel'):
+                raise SemanticGateClosed('construction confirmation labels changed')
+            pool = self.build_selected_pool().value.title()
+            cost_match = re.fullmatch(
+                rf"Cost to build {re.escape(pool)} Ship x([1-9][0-9]?):\s*"
+                r"([1-9][0-9]*) Coins and ([1-9][0-9]*) Wisdom Cubes", message)
+        else:
+            cost_match = re.fullmatch(
+                r"建造「([1-9][0-9]?)艘」.+需要消耗:\s*"
+                r"「([1-9][0-9]*)物资」和「([1-9][0-9]*)个心智魔方」",
+                message,
+            )
         if count_match is None or cost_match is None:
             raise SemanticGateClosed("construction confirmation cost is malformed")
         count = int(count_match.group(1))
@@ -427,6 +483,8 @@ class BuildOracle:
     def build_queue_all_launch_available(self, *, allow_empty: bool = False) -> bool:
         """Prove the exact batch-finish control on a nonempty build queue."""
 
+        if allow_empty and self.fingerprint.package == 'com.YoStarEN.AzurLane':
+            return False
         if self.build_queue_empty() != allow_empty:
             return False
         state = self.read_state()
@@ -485,10 +543,53 @@ class BuildOracle:
             raise SemanticGateClosed("construction batch-finish Image is ambiguous")
         return len(images) == 1
 
+    def en_empty_build_queue(self, state, ui):
+        """Prove the empty EN queue and its return tab, never a batch-launch request."""
+        pid = self.fingerprint.expected_pid
+        if (not pid or self.fingerprint.package != 'com.YoStarEN.AzurLane'
+                or state.generation != ui.generation or ui.image_truncated or ui.skipped_count
+                or any(p.get('pid') != pid or p.get('package') != self.fingerprint.package
+                       for p in (state.snapshot, state.buttons_snapshot, ui.snapshot))
+                or state.buttons_snapshot.get('truncated') is not False
+                or state.buttons_snapshot.get('error_count') != 0 or ui.snapshot.get('error_count') != 0
+                or ui.snapshot.get('text_truncated') is not False or ui.snapshot.get('toggle_truncated') is not False
+                or self._blocking_rules(state, 'build/nav/pools')):
+            return None
+        queue = self._matches(state, 'build/queue/all-launch')
+        back = self._matches(state, 'build/page/back')
+        if len(queue) != 1 or len(back) != 1 or not back[0].actionable or not queue[0].active_in_hierarchy:
+            return None
+        roots = ('OverlayCamera/Overlay/UIMain/blur_panel/', 'OverlayCamera/Overlay/UIMain/ResPanel(Clone)/')
+        if (any(b.active_in_hierarchy and (not b.path.startswith(roots + (
+                    'UICamera/Canvas/UIMain/BuildShipDetailUI1(Clone)/',
+                    'UICamera/Canvas/UIMain/BuildShipUI(Clone)/BuildShipDetailUI1(Clone)/'))
+                    or b.path.endswith('/finished/launched_btn')) for b in state.buttons)
+                or any(v.active_in_hierarchy and v.path.startswith('OverlayCamera/Overlay/')
+                       and v.path != 'OverlayCamera/Overlay/UIOverlay/FpsPanel'
+                       and not v.path.startswith(roots)
+                       for items in (ui.images, ui.texts, ui.toggles) for v in items)):
+            return None
+        selected = self._toggle_matches(ui, 'build/nav/queue')
+        pools = self._toggle_matches(ui, 'build/nav/pools')
+        if (len(selected) != 1 or not selected[0].checked or not selected[0].active_in_hierarchy
+                or len(pools) != 1 or pools[0].checked or pools[0].raycast_top is not True
+                or not pools[0].active_in_hierarchy or not pools[0].active_and_enabled or not pools[0].interactable
+                or not pools[0].point or not pools[0].bounds or not pools[0].bounds.contains(pools[0].point)
+                or any(t.checked and t.active_in_hierarchy and '/tagRoot/' in t.path
+                       and t.path != selected[0].path for t in ui.toggles)
+                or not self.build_queue_empty()):
+            return None
+        ids = queue[0].raw.get('instance_id'), back[0].raw.get('instance_id')
+        if any(type(i) is not int or not i for i in ids) or ids[0] == ids[1]:
+            return None
+        return pid, state.scene_handle, ids, selected[0].path, pools[0].path, pools[0].bounds, pools[0].point
+
     def click_build_empty_queue_return(self) -> ActionReceipt:
         """Use the native empty batch-button edge to return to construction."""
         if not self.build_queue_empty():
             raise SemanticGateClosed("construction empty-queue return requires an empty queue")
+        if self.fingerprint.package == 'com.YoStarEN.AzurLane':
+            raise SemanticGateClosed("the EN empty queue requires the reviewed pool tab")
         return self.click_build_queue_all_launch(allow_empty=True)
 
     def click_build_queue_all_launch(self, *, allow_empty: bool = False) -> ActionReceipt:
@@ -582,7 +683,60 @@ class BuildOracle:
             raise SemanticGateClosed("construction pool Image is ambiguous")
         return len(images) == 1
 
+    def en_build_warning_key(self, state, ui):
+        """Bind the permanent-UR cap notice to the selected EN build pool."""
+        root = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/'
+        pid = self.fingerprint.expected_pid
+        if (not pid or self.fingerprint.package != 'com.YoStarEN.AzurLane' or state.generation != ui.generation
+                or any(p.get('package') != self.fingerprint.package or p.get('pid') != pid
+                       for p in (state.snapshot, state.buttons_snapshot, ui.snapshot))
+                or state.buttons_snapshot.get('error_count') != 0 or state.buttons_snapshot.get('truncated') is not False
+                or ui.skipped_count or ui.image_truncated or ui.snapshot.get('error_count') != 0
+                or ui.snapshot.get('text_truncated') is not False or ui.snapshot.get('toggle_truncated') is not False
+                or self._blocking_rules(state, 'build/warning/confirm')):
+            return None
+        def label(path, expected):
+            rows = [v for v in ui.texts if v.active_in_hierarchy and v.path == root + path]
+            return (len(rows) == 1 and rows[0].active_and_enabled and not rows[0].truncated
+                    and rows[0].bounds and rows[0].text.strip() == expected)
+
+        message = ("You've hit the points cap. You won't be able to gain any more points "
+                   "until you exchange for a UR. Build anyway?")
+        if (not label('msg_panel/content', message) or not label('top/bg/infomation/title', 'Info')
+                or not label('button_container/custom_button_1(Clone)/pic', 'Confirm')
+                or not label('button_container/custom_button_2(Clone)/pic', 'Cancel')):
+            return None
+        controls = [root + p for p in ('button_container/custom_button_1(Clone)',
+                                       'button_container/custom_button_2(Clone)', 'top/btnBack')]
+        active = [b for b in state.buttons if b.actionable]
+        if sorted(b.path for b in active) != sorted(controls):
+            return None
+        starts = self._matches(state, 'build/page/start')
+        if len(starts) != 1 or not starts[0].active_in_hierarchy or starts[0].actionable:
+            return None
+        build_tab = 'UICamera/Canvas/UIOrigin/blur_panel/adapt/left_length/frame/tagRoot/'
+        tabs = [v.path for v in ui.toggles if v.active_in_hierarchy and v.checked and v.path.startswith(build_tab)]
+        reminders = [v for v in ui.toggles if v.active_in_hierarchy and v.path == root + 'stopRemind']
+        if (tabs != [build_tab + 'build_btn'] or len(reminders) != 1 or reminders[0].checked
+                or any(v.active_in_hierarchy and v.path.startswith('OverlayCamera/Overlay/UIMain/')
+                       and v.path != 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)'
+                       and not v.path.startswith('OverlayCamera/Overlay/UIMain/Msgbox(Clone)/')
+                       for group in (ui.toggles, ui.images, ui.texts) for v in group)):
+            return None
+        pools = [pool for pool in BuildPool if any(t.checked and t.active_in_hierarchy
+                 for t in self._toggle_matches(ui, 'build/pool/' + pool.value))]
+        if len(pools) != 1:
+            return None
+        ids = tuple(b.raw.get('instance_id') for b in sorted(active, key=lambda b: b.path) + list(starts))
+        if not all(type(i) is int and i for i in ids) or len(set(ids)) != len(ids):
+            return None
+        return pid, state.scene_handle, pools[0], ids
+
     def _build_warning_prompt_matches(self, state: OracleState) -> bool:
+        if self.fingerprint.package == 'com.YoStarEN.AzurLane':
+            if not self._matches(state, 'build/warning/confirm'):
+                return False
+            return self.en_build_warning_key(state, self.read_ui_state(check_foreground=False)) is not None
         parts = self._msgbox_prompt_parts(state)
         if parts is None:
             return False

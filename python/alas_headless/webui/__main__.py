@@ -33,6 +33,20 @@ def _watch_exit(server, path: Path, done: Event, workspace=None):
             return
 
 
+def _desktop_commands(server, workspace, stream):
+    """Only the parent has this pipe. Never expose shutdown on the HTTP API."""
+    for line in stream:
+        if line.strip() != "stop":
+            continue
+        if workspace.begin_update():
+            server.should_exit = True
+            return
+        print("ALAS_DESKTOP_BUSY", flush=True)
+    # Parent crashed. Leave active schedulers and their tunnels intact.
+    if workspace.begin_update():
+        server.should_exit = True
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="ALAS Headless WebUI · 仅监听本机，默认只读")
     add_sources(parser, required=False)
@@ -41,7 +55,10 @@ def main(argv=None):
     parser.add_argument("--port", type=int, help="本机端口，默认只读 25549、演示 25550、控制 25551")
     parser.add_argument("--open", action="store_true", help="启动后在浏览器中打开")
     parser.add_argument("--web-stop-file", type=Path, help="文件时间变化时仅关闭本 WebUI 进程")
+    parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.desktop and (not args.control or args.demo or args.web_stop_file or os.getenv("ALAS_NODE_FILE")):
+        parser.error("桌面模式需要本机控制服务")
     workspace = None
     if args.control and not args.demo:
         from ..instances.workspace import Workspace
@@ -117,6 +134,9 @@ def main(argv=None):
         if args.open:
             Timer(0.65, webbrowser.open, args=[url]).start()
         done = Event()
+        if args.desktop:
+            print("ALAS_DESKTOP_READY", flush=True)
+            Thread(target=_desktop_commands, args=(server, workspace, sys.stdin), daemon=True).start()
         if args.web_stop_file:
             Thread(
                 target=_watch_exit,

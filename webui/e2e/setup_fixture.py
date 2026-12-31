@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from types import SimpleNamespace
 import sys
 from pathlib import Path
@@ -147,6 +148,37 @@ def attach_peer(app, local, stack):
         workspace._perform(AddDevice(action="machine", name=device_name, kind="adb", client="cn",
                                      serial="127.0.0.1:58890", revision=workspace.revision))
         workspace.job = None
+    log_dir = local.entries[local.active][1]
+    from hashlib import sha256
+    fixture_file = Path(__file__).resolve().parents[2] / "tests/fixtures/research-award-after-claim-r143.json"
+    projections = json.loads(fixture_file.read_text(encoding="utf8"))
+    state = {k: projections[k] for k in ("snapshot", "buttons")}
+    digest = sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    observed = dict(generation=state["snapshot"]["generation"], scene=state["snapshot"]["scene_handle"],
+                    pages=["research"], state=state, sha256=digest)
+    waiting = log_dir / ("operator-tui-" + "c" * 32 + ".json")
+    waiting.write_text(json.dumps({
+        "schema": "alas-headless.original-scheduler-live/v1", "terminal": False,
+        "idle_checkpoint": {"schema": "alas-headless.idle-checkpoint/v1", "revision": "private-replay-text"},
+        "worker_recovery": {"status": "verified"},
+        "tasks": [{"command": "goto_main", "terminal": True, "return": True}],
+    }), encoding="utf8")
+    previous = waiting.stat().st_mtime - 2
+    os.utime(waiting, (previous, previous))
+    (log_dir / ("operator-tui-" + "d" * 32 + ".json")).write_text(json.dumps({
+        "schema": "alas-headless.original-scheduler-live/v1", "terminal": True,
+        "stop_file_requested": True, "cooperative_stop_request": {"reason": "stop-file"},
+        "error": {"type": "SystemExit", "message": "private-replay-text"},
+        "project_cleanup_error": "private-replay-text",
+        "tasks": [{"command": "research", "selected_task": "Research", "terminal": True, "return": None,
+                   "native_error": {"type": "SemanticGateClosed", "message": "private-replay-text"},
+                   "action_units": {"research.reward": 1, "storage.box_use": 8, "storage.disassemble": 8},
+                   "storage_scrolls": [{"semantic_id": "storage/material/scroll", "generation": 17,
+                                        "post_generation": 21, "requested_position": 1,
+                                        "before_position": 0, "after_position": 0.99, "note": "private-replay-text"}],
+                   "unverified_storage_scrolls": 1, "fault_frame": {"pages": ["research"]},
+                   "recovery_frames": [observed]}]
+    }), encoding="utf8")
     node = stack.enter_context(TestClient(create_app(remote.hub, 28574, workspace=remote, dist=None),
                                          base_url="http://127.0.0.1:28574", headers={"X-ALAS-Client": "1"}))
 

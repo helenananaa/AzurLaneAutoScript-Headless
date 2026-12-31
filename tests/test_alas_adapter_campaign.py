@@ -73,6 +73,27 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
 
         self.assertFalse(adapter.appear(NamedButton("FLEET_CHECK")))
 
+    def test_reward_inherits_chapter_without_a_dock_or_campaign_owner(self):
+        from tests.semantic_support.observer_fixtures import FakeBackend, make_button, make_oracle
+        backend = FakeBackend([make_button('back_button',
+            'UICamera/Canvas/UIMain/LevelMainScene(Clone)/top/top_chapter/back_button')])
+        adapter = AlasSemanticAdapter(make_oracle(backend), lambda: None)
+        adapter.begin_mission_reward(daily=True, weekly=True)
+        self.assertFalse(adapter.appear(NamedButton('DOCK_CHECK')))
+        self.assertFalse(backend.taps)
+
+    def test_reward_dock_absence_needs_the_chapter_owner(self):
+        adapter, oracle, _ = self.make_adapter()
+        adapter.begin_mission_reward(daily=True, weekly=True)
+        oracle.exists_values['campaign-menu/page/back'] = True
+        oracle.blocking_rules = (SimpleNamespace(blocker_id='campaign-menu'),)
+        self.assertFalse(adapter.appear(NamedButton('DOCK_CHECK')))
+        self.assertFalse(oracle.click_calls)
+        oracle.exists_values['campaign-menu/page/back'] = False
+        oracle.blocking_rules = ()
+        with self.assertRaises(AlasSemanticUnmapped):
+            adapter.appear(NamedButton('DOCK_CHECK'))
+
     def test_campaign_menu_uses_presence_check_and_exact_navigation_targets(self):
         adapter, oracle, _ = self.make_adapter()
         oracle.campaign_menu_value = True
@@ -545,6 +566,8 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
         adapter.end_campaign_pre_sortie()
 
     def test_hard_campaign_97328_reads_duty_tab_from_fresh_immutable_frames(self):
+        from unittest.mock import patch
+
         oracle = FakeOracle()
         oracle.campaign_hard_mode = True
         oracle.campaign_fleets["submarine"] = 0
@@ -569,11 +592,15 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
         adapter.authorize_campaign_fleet_preparation(1, 2, 0)
         adapter.confirm_campaign_fleet_selection()
 
-        roles = adapter.ensure_campaign_auto_search_roles(
-            "fleet1_all_fleet2_standby"
-        )
+        recorded = []
+        adapter._direct_action_sink = lambda task, action: recorded.append((task, action))
+        with patch('alas_headless.adapter.task_lifecycle.current_semantic_task', return_value='hard'):
+            roles = adapter.ensure_campaign_auto_search_roles("fleet1_all_fleet2_standby")
 
         self.assertEqual((roles.fleet1_role, roles.fleet2_role), ("all", "standby"))
+        duty = [(name, action.capability_id) for name, action in recorded
+                if action.semantic_id == "campaign/fleet-preparation/roles/tab"]
+        self.assertEqual(duty, [('hard', 'campaign.fleet_mutation')])
         self.assertIn(
             "campaign/fleet-preparation/roles/tab", oracle.click_calls
         )

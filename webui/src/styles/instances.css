@@ -77,6 +77,11 @@
 .profile-tab.current:not(.running,.error) .instance-tab-icon {color:var(--profile-marker)}
 .profile-tab.current:not(.running,.error) .instance-tab-name {color:var(--profile-ink)}
 .profile-tab[data-switching] .instance-tab-icon {animation:spin 1s linear infinite}
+.profile-tab:is(.failed,.unknown,.foreign) .instance-tab-icon {color:var(--red)}
+.profile-tab .profile-running {flex:none; font-size:11px; color:inherit}
+@container (max-width:155px) {
+  .profile-tab .profile-running {display:none}
+}
 .profile-tab:first-child {background-image:none}
 .profile-tabs .profile-switch .instance-tab-name {max-width:none; text-align:left}
 .profile-tabs .profile-switch:disabled {opacity:1}

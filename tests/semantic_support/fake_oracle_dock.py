@@ -108,11 +108,11 @@ class FakeDockOracle:
         self.enhancement_calls.append(("filter", ship_type))
         return ()
 
-    def enhancement_dock_candidates(self):
+    def enhancement_dock_candidates(self, *, settled=False):
         self.enhancement_calls.append(("candidates", self.enhancement_ship_type))
         return tuple(self.enhancement_candidates.get(self.enhancement_ship_type, ()))
 
-    def open_enhancement_dock_candidate(self, position, ship_id, ship_name, level):
+    def open_enhancement_dock_candidate(self, position, ship_id, ship_name, level, *, expected=None):
         self.enhancement_calls.append(("open", ship_id))
         return self.click_receipt("enhancement/dock/ship/{0}".format(ship_id))
 
@@ -124,7 +124,9 @@ class FakeDockOracle:
             recommendation=self.click_receipt("enhancement/recommend", 30),
         )
 
-    def return_to_enhancement_dock(self):
+    def return_to_enhancement_dock(self, *, rejected=None):
+        if rejected is not None:
+            self.last_rejected_enhancement = rejected
         self.enhancement_calls.append(("back", self.enhancement_ship_type))
         return self.click_receipt("enhancement/dock/back", 31)
 

@@ -197,6 +197,23 @@ class ResearchOracle:
                     button=button,
                 )
             )
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            unmet = [p for p in projects if p.status is ResearchProjectStatus.REQUIREMENTS_UNMET]
+            if unmet:
+                # The completed timer of a single ongoing E project can
+                # coexist with an outstanding equipment objective. No other
+                # card may be running, and the label alone is insufficient.
+                card = unmet[0]
+                prefix = card.button.path + "/frame/"
+                indicators = [(i.path, i.sprite) for i in ui_state.images
+                              if i.active_in_hierarchy and i.active_and_enabled
+                              and i.path.startswith(prefix + "marks/line/") and not i.truncated]
+                if (len(unmet) != 1 or not re.fullmatch(r"E-[0-9]{3}-[A-Z]{2}", card.code)
+                        or card.duration_seconds != 0
+                        or indicators != [(prefix + "marks/line/green", "status_bg_green")]
+                        or any(p is not card and (p.status is not ResearchProjectStatus.DETAIL
+                               or (p.series, p.code) == (card.series, card.code)) for p in projects)):
+                    raise SemanticResearchStatusUnavailable("unconfirmed equipment requirement")
         return button_state, tuple(projects)
 
     def click_research_project(
@@ -254,6 +271,7 @@ class ResearchOracle:
         if self.fingerprint.package == "com.YoStarEN.AzurLane":
             statuses = {
                 "Details": ResearchProjectStatus.DETAIL,
+                "Requirements Not Met": ResearchProjectStatus.REQUIREMENTS_UNMET,
                 "Complete": ResearchProjectStatus.FINISHED,
                 "In Progress": ResearchProjectStatus.RUNNING,
                 "Queued": ResearchProjectStatus.WAITING,
@@ -547,8 +565,9 @@ class ResearchOracle:
         return len(images) == 1
 
     def research_equipment_remaining(self, code: str, series: int, total: int) -> Optional[int]:
-        """Read one already accepted CN equipment requirement from a leased frame."""
-        if (self.fingerprint.package != "com.bilibili.azurlane" or not code.startswith("E-")
+        """Read the remaining native objective from one already accepted E detail."""
+        if (self.fingerprint.package not in ("com.bilibili.azurlane", "com.YoStarEN.AzurLane")
+                or not code.startswith("E-")
                 or type(series) is not int or type(total) is not int or total not in (0, 8, 15)):
             return None
         detail = self.research_detail_state()
@@ -579,10 +598,15 @@ class ResearchOracle:
                 return ""
             return values[0].text.strip()
 
-        if field("label/Text") != "研发完成条件":
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            if field("label/Text") != "Research Requirements":
+                return None
+            pattern = r"Scrap ([1-9][0-9]?) pieces of gear\.\((0|[1-9][0-9]?)/([1-9][0-9]?)\)"
+        elif field("label/Text") == "研发完成条件":
+            pattern = r"分解([1-9][0-9]?)件装备[(](0|[1-9][0-9]?)/([1-9][0-9]?)[)]"
+        else:
             return None
-        match = re.fullmatch(r"分解([1-9][0-9]?)件装备[(](0|[1-9][0-9]?)/([1-9][0-9]?)[)]",
-                             field("slider/Text"))
+        match = re.fullmatch(pattern, field("slider/Text"))
         if not match:
             return None
         expected, done, goal = map(int, match.groups())
@@ -772,6 +796,27 @@ class ResearchOracle:
         if parts is None:
             return None
         plain, cancel, confirm = parts
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            prefix = "The following resources or items will be spent to commence research: "
+            if not plain.startswith(prefix) or (cancel, confirm) != ("Cancel", "Confirm"):
+                return None
+            # EN uses a Chinese list separator even with English item names.
+            # The complete sorted cost must also match the selected card on
+            # the fresh input frame before the adapter may press Confirm.
+            from .en_items import PART_SPRITES
+            resources = {**PART_SPRITES, "Coins": "gold", "Wisdom Cube": "20001"}
+            for tier in (1, 2, 3):
+                resources[f"T{tier} Aircraft Part"] = f"research_part_t{tier}"
+            costs = {}
+            for term in plain[len(prefix):].split("、"):
+                match = re.fullmatch(r"(.+)x([1-9][0-9]{0,8})", term)
+                if not match or match[1] not in resources:
+                    return None
+                identity = resources[match[1]]
+                if identity in costs:
+                    return None
+                costs[identity] = int(match[2])
+            return tuple(sorted(costs.items()))
         prefix = re.match(r"开启该科研项目需要消耗\s*:\s*", plain)
         if prefix is None or cancel != "取消" or confirm != "确定":
             return None

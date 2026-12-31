@@ -771,3 +771,28 @@ class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
         self.assertEqual(state.cubes_owned, 3662)
         self.assertEqual(state.cubes_required, 2)
         self.assertEqual(state.coins_required, 1500)
+
+        from dataclasses import replace
+        en = 'com.YoStarEN.AzurLane'
+        oracle = make_oracle(backend)
+        backend.foreground = en + '/com.manjuu.azurlane.MainActivity'
+        oracle.fingerprint = replace(oracle.fingerprint, package=en, component=backend.foreground)
+        for part in (backend.snapshot, backend.buttons, backend.ui):
+            part['package'] = en
+        for toggle in backend.ui['toggles']:
+            toggle['checked'] = 'light(Clone)' in toggle['path']
+        labels = backend.ui['texts']
+        labels[1]['text'], labels[2]['text'] = '1', '600'
+        labels.extend([make_text('Batch Build', prep + 'content/title'),
+                       make_text('Confirm', prep + 'btns/confirm_btn/Image/Image (1)'),
+                       make_text('Cancel', prep + 'btns/cancel_btn/Image/Image (1)')])
+        backend.ui['text_count'] = len(labels)
+        message = 'Cost to build Light Ship x1:\n600 Coins and 1 Wisdom Cubes'
+        labels[4]['text'] = message
+        self.assertEqual(oracle.build_submit_state().coins_required, 600)
+        for before, after in [('Light', 'Heavy'), ('x1', 'x2'), ('600', '1600'),
+                              ('1 Wisdom', '2 Wisdom'), ('Coins', 'Gems')]:
+            labels[4]['text'] = message.replace(before, after)
+            with self.assertRaises(SemanticGateClosed):
+                oracle.build_submit_state()
+        self.assertFalse(backend.taps)

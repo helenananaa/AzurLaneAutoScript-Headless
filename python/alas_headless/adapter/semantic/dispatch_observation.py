@@ -90,8 +90,35 @@ class DispatchObservationPorts:
         if (detail.rarity != candidate.rarity or detail.icon_sprite != candidate.icon_sprite
                 or not prefix or not detail.name.startswith(prefix)):
             raise SemanticGateClosed('storage equipment box detail does not match selected item')
+        if self.oracle.fingerprint.package == 'com.YoStarEN.AzurLane':
+            from ...oracle.en_inventory import native_schedule
+            source = candidate.inspection
+            if (not native_schedule() or not self._action_ledger.in_native_task
+                    or not source or type(candidate.requested) is not int or candidate.requested <= 0
+                    or not self._storage_box_inspection or not detail.proof
+                    or detail.proof[:len(source.origin)] != source.origin):
+                raise SemanticGateClosed('EN Tech Pack no longer matches the original inspection')
+            dispatches = self.oracle.input_dispatch_count
+            if not hasattr(detail, 'remaining_preview'):
+                if dispatches != source.dispatches + 1:
+                    raise SemanticGateClosed('EN Tech Pack inspection has been superseded')
+            elif (not self._storage_box_detail_receipt or dispatches != self._storage_box_dispatches
+                    or self._storage_box_amount_key not in (None, detail.proof[:-1])):
+                raise SemanticGateClosed('EN Tech Pack quantity panel has changed')
+        if getattr(detail, 'remaining_preview', None) is not None:
+            if detail.remaining_preview + detail.quantity != candidate.quantity:
+                raise SemanticGateClosed('storage equipment box preview does not match inventory')
+            previous = getattr(self, '_storage_box_detail_receipt', None)
+        else:
+            if detail.quantity != candidate.quantity:
+                raise SemanticGateClosed('storage equipment box quantity changed before use')
+            previous = getattr(self, '_storage_box_inspection', None)
+        if previous is not None and detail.generation <= previous.generation:
+            raise SemanticGateClosed('storage box dialog requires a newer frame')
 
     def _storage_box_resource_present(self, name):
+        if self._storage_box_uncertain:
+            raise SemanticGateClosed('storage box submission outcome is uncertain')
         oracle = self._frame_or_live_observation_oracle()
         if oracle.storage_equipment_full_prompt() is not None:
             return name == 'EQUIPMENT_FULL'
@@ -108,10 +135,16 @@ class DispatchObservationPorts:
         if detail and amount:
             raise SemanticGateClosed('storage box operation owner is ambiguous')
         if detail:
+            if self._storage_box_detail_receipt is not None or self._storage_box_use_receipt is not None:
+                return False
             observed = oracle.storage_box_detail()
             self._validate_storage_box_identity(observed)
+            if name == 'BOX_USE' and observed.proof:
+                self._storage_box_detail_offer = observed.generation, observed.proof
             return name == 'BOX_USE' and observed.use_button.actionable
         if amount:
+            if self._storage_box_use_receipt is not None:
+                return False
             observed = oracle.storage_box_amount()
             self._validate_storage_box_identity(observed)
             if name == 'BOX_AMOUNT_CONFIRM':
@@ -124,6 +157,8 @@ class DispatchObservationPorts:
         if receipt is not None and state.generation > receipt.generation:
             if any(b.path == 'OverlayCamera/Overlay/UIMain/ResolveEquipmentUI(Clone)/destroy_confirm/actions/destroy_button'
                    for b in state.buttons):
+                if self._storage_box_destroy_receipt is not None:
+                    return False
                 confirmation = oracle.storage_box_equipment_confirmation()
                 selection = getattr(self, '_storage_box_equipment_receipt', None)
                 if selection is None or confirmation.generation <= selection.generation:
@@ -131,15 +166,23 @@ class DispatchObservationPorts:
                 return name == 'EQUIP_CONFIRM_2' and confirmation.confirm_button.actionable
             if any(b.path == 'OverlayCamera/Overlay/UIMain/AwardInfoUI(Clone)/items/close'
                    for b in state.buttons):
+                if self._storage_box_reward_receipt is not None:
+                    return False
                 return name == 'GET_ITEMS_1' and oracle.enabled('reward/award-info/close')
             if any(b.path == 'OverlayCamera/Overlay/UIMain/ResolveEquipmentUI(Clone)/main/ok_btn'
                    for b in state.buttons):
+                if self._storage_box_equipment_receipt is not None:
+                    return False
                 self._storage_box_equipment_observation(oracle)
                 targets = tuple(b for b in state.buttons if b.path ==
                     'OverlayCamera/Overlay/UIMain/ResolveEquipmentUI(Clone)/main/ok_btn')
                 return name == 'EQUIP_CONFIRM' and len(targets) == 1 and targets[0].actionable
         if oracle.storage_material_visible():
             completed = getattr(self, '_storage_box_destroy_receipt', None)
+            if self._storage_box_inspection is not None and completed is None:
+                # The grid may outlive its accepted inspection. ALAS owns
+                # the next read and timeout. Never reopen this same item.
+                return False
             if completed is not None:
                 candidate = self._storage_box_candidate
                 item = oracle.storage_material_item(candidate.slot)
@@ -159,11 +202,35 @@ class DispatchObservationPorts:
         equipment = oracle._retirement_equipment_state()
         receipt = getattr(self, '_storage_box_use_receipt', None)
         if (receipt is None or equipment.generation <= receipt.generation
+                or not equipment.all_checked
+                or set(equipment.selected_slots) != {slot for slot, _ in equipment.item_quantities}
                 or sum(count for _, count in equipment.item_quantities) != self._storage_box_use_quantity):
             raise SemanticGateClosed('storage box equipment batch does not match confirmed box use')
+        if self.oracle.fingerprint.package == 'com.YoStarEN.AzurLane':
+            from ...oracle.en_tech_pack import selected_gear
+            reward = self._storage_box_reward_receipt
+            if (reward is not None and equipment.generation <= reward.generation
+                    or self.oracle.input_dispatch_count != self._storage_box_dispatches
+                    or not self._storage_box_amount_key or not selected_gear(oracle, equipment)):
+                raise SemanticGateClosed('EN Tech Pack gear does not match the confirmed batch')
         return equipment
 
     def _appear_priority(self, name):
+        if (name in ('LOGIN_ANNOUNCE', 'LOGIN_ANNOUNCE_2')
+                and self._late_bulletin_leaving()):
+            return False
+        if name == 'POPUP_CONFIRM_WHITE' and not self._login_flow.active and self._probe_fleet_notice():
+            return True
+        if (not self._login_flow.active
+                and name in UI_PAGE_CHECK_RESOURCES.union((
+                    'GOTO_MAIN', 'GOTO_MAIN_WHITE', 'RPG_HOME', 'GET_ITEMS_1', 'GET_ITEMS_2',
+                    'GET_ITEMS_3', 'GET_SHIP', 'WITHDRAW', 'CAMPAIGN_WITHDRAW_CONFIRM'))
+                and self.oracle.observation_target_present('overlay/bulletin/close')):
+            # A mounted bulletin owns the home surface even before Loading
+            # releases the Close button. Only ALAS' notice handler dismisses it.
+            blockers = self.oracle._blocking_rules(self.oracle.read_state(), 'ui/absence-probe')
+            if blockers and all(r.blocker_id in ('loading', 'bulletin') for r in blockers):
+                return False
         if name in UI_PAGE_CHECK_RESOURCES.union(('GOTO_MAIN', 'GOTO_MAIN_WHITE', 'RPG_HOME')):
             oracle = self._frame_or_live_observation_oracle()
             if getattr(oracle, 'gems_farming_formation_visible', lambda: False)():
@@ -265,6 +332,18 @@ class DispatchObservationPorts:
                 # Covered map/page/reward probes must reach that handler.
                 return (name in ('POPUP_CONFIRM_WHITE', 'POPUP_CONFIRM_WHITE_UI_ADDITIONAL')
                         and oracle.enabled('campaign/map-timeout/confirm'))
+            if (name == 'GAME_ROOM_CHECK' and self._minigame_context is None
+                    and oracle.observation_target_present('campaign-menu/page/back')
+                    and not oracle.observation_target_present('game-room/home')
+                    and {r.blocker_id for r in oracle._blocking_rules(
+                        oracle.read_state(), 'ui/absence-probe')} == {'campaign-menu'}
+                    and oracle.enabled('campaign-menu/page/back')
+                    and oracle.campaign_page_is_normal()):
+                # After Hard returns, ALAS can see the departing chapter
+                # for one more frame before the entrance mounts. It proves
+                # only this passive absence. The next Back still needs its
+                # own fresh page identity and is chosen by native ui_goto.
+                return False
             if (name in ('GOTO_MAIN_WHITE', 'RPG_HOME')
                     and oracle.observation_target_present('campaign-menu/page/back')
                     and oracle.enabled('campaign-menu/page/back')
@@ -296,10 +375,16 @@ class DispatchObservationPorts:
                 and self._commission_context is not None
                 and self._commission_context.flow_kind == 'commission'):
             oracle = self._frame_or_live_observation_oracle()
-            if getattr(oracle, 'commission_reward_oil_maxed', lambda: False)():
+            if self._commission_reward_oil_maxed(oracle):
                 # Let native _commission_receive reach its OilMaxed handler
                 # instead of continuing another refused finish click.
                 return name == 'OIL_MAXED'
+        if (not self._login_flow.active and name in UI_PAGE_CHECK_RESOURCES.union((
+                'CAMPAIGN_WITHDRAW_CONFIRM', 'GAME_TIPS', 'WITHDRAW', 'GOTO_MAIN', 'GOTO_MAIN_WHITE', 'RPG_HOME'))):
+            oracle = self._frame_or_live_observation_oracle()
+            if (oracle.observation_target_present('event/black-sun/home')
+                    and oracle.enabled('event/black-sun/home')):
+                return name == 'GOTO_MAIN'
         if (not self._login_flow.active and name in UI_PAGE_CHECK_RESOURCES.union((
                 'CAMPAIGN_WITHDRAW_CONFIRM', 'GAME_TIPS'))):
             oracle = self._frame_or_live_observation_oracle()
@@ -309,6 +394,30 @@ class DispatchObservationPorts:
                 # This full-screen list has an existing reviewed Home port.
                 # Native unknown-page recovery owns it; unrelated page and
                 # withdrawal probes must not prevent reaching that recovery.
+                return False
+        if (not self._login_flow.active and name in (
+                'RPG_HOME', 'GOTO_MAIN_WHITE', 'CAMPAIGN_WITHDRAW_CONFIRM', 'WITHDRAW',
+                'GET_MISSION', 'GET_SHIP', 'GET_ITEMS_1', 'GET_ITEMS_2', 'GET_ITEMS_3',
+                'GAME_TIPS', 'DORM_TROPHY_CONFIRM', 'MEOWFFICER_INFO', 'MEOWFFICER_BUY',
+                'MAP_PREPARATION', 'FLEET_PREPARATION', 'RAID_FLEET_PREPARATION',
+                'POPUP_SINGLE_WHITE', 'STORY_SKIP', 'EXERCISE_PREPARATION',
+                'MAINTENANCE_ANNOUNCE', 'MONTHLY_PASS_NOTICE', 'BATTLE_PASS_NOTICE',
+                'BATTLE_PASS_NEW_SEASON', 'LOGIN_RETURN_SIGN', 'PLAYER_CHECK')):
+            oracle = self._frame_or_live_observation_oracle()
+            if (self._campaign_context is None
+                    and oracle.observation_target_present('meta/character/back')
+                    and getattr(oracle, 'meta_catalogue_navigation_visible', lambda: False)()):
+                # On leaving Sync, the catalogue can be present before SynBtn.
+                # Only unrelated discovery probes are absent on that frame.
+                # META_CHECK and GOTO_MAIN retain their existing typed ports.
+                return False
+            if (oracle.observation_target_present('login/return-info/back')
+                    and (name != 'PLAYER_CHECK' or not oracle.observation_target_present('player/profile/back'))
+                    and self._goto_main_target() == 'login/return-info/back'):
+                # After a bulletin ALAS can scan unrelated popups before the
+                # next Home interval. Only the proven RefluxSummary Back owns
+                # this page, including while Back is fading out. Never mask
+                # an actual Profile. GOTO_MAIN still does its own fresh check.
                 return False
         if name in UI_PAGE_CHECK_RESOURCES:
             oracle = self._frame_or_live_observation_oracle()
@@ -366,6 +475,10 @@ class DispatchObservationPorts:
                 'GAME_TIPS', 'GAME_TIPS3', 'GAME_TIPS4', 'DORM_INFO', 'DORM_FEED_CANCEL',
                 'DORM_TROPHY_CONFIRM', 'LOGIN_RETURN_SIGN'))):
             oracle = self._frame_or_live_observation_oracle()
+            if (name in ('GOTO_MAIN', 'OS_CHECK', 'AUTO_SEARCH_OS_MAP_OPTION_OFF',
+                         'AUTO_SEARCH_OS_MAP_OPTION_OFF_DISABLED', 'AUTO_SEARCH_OS_MAP_OPTION_ON')
+                    and getattr(oracle, 'operation_siren_shop_covers_map', lambda: False)() is True):
+                return name == 'GOTO_MAIN' and self._operation_siren_merchant(oracle) is not None
             if oracle.observation_target_present('os/auto-search/reward/close'):
                 # A retained foreground reward hides its map underlay. The
                 # existing UI.ui_additional AUTO_SEARCH_REWARD handler owns
@@ -621,6 +734,27 @@ class DispatchObservationPorts:
                     return False
         if name in ('WITHDRAW','CAMPAIGN_WITHDRAW_CONFIRM','DOCK_CHECK') and not self._login_flow.active:
             oracle = self._frame_or_live_observation_oracle()
+            if (self._campaign_context is None and name != 'DOCK_CHECK'
+                    and oracle.observation_target_present('academy/page/back')
+                    and oracle.academy_page_visible()):
+                blockers = oracle._blocking_rules(oracle.read_state(), 'ui/absence-probe')
+                if all(rule.blocker_id in ('academy-page', 'loading') for rule in blockers):
+                    # The academy can mount under Loading. Allow ALAS to
+                    # poll again, without treating a covered button as ready.
+                    return False
+            if (name == 'DOCK_CHECK' and self._campaign_context is None
+                    and oracle.observation_target_present('campaign-menu/page/back')
+                    and not any(b.active_in_hierarchy and b.path ==
+                                'OverlayCamera/Overlay/UIMain/blur_panel/adapt/top/index_button'
+                                for b in getattr(oracle.read_state(), 'buttons', ()))
+                    and all(rule.blocker_id == 'campaign-menu' for rule in
+                            oracle._blocking_rules(oracle.read_state(), 'ui/absence-probe'))
+                    and (self._mission_context is not None or (
+                        oracle.enabled('campaign-menu/page/back') and self._campaign_page_back_visible()))):
+                # Guild and other tasks can inherit a still-visible chapter
+                # after Main exits. Only the full chapter proves this negative
+                # probe outside Reward's existing transition. No input here.
+                return False
             if (self._campaign_context is None
                     and name != 'DOCK_CHECK'
                     and oracle.war_archives_campaign_page_visible()):
@@ -801,6 +935,13 @@ class DispatchObservationPorts:
                              'GET_ITEMS_1', 'GET_ITEMS_2', 'GET_ITEMS_3', 'GET_SHIP')):
             oracle = self._frame_or_live_observation_oracle()
             if oracle.observation_target_present('dorm/page/manage'):
+                # Quick collect may leave Loading over CourtYard when the
+                # next task starts. Only classify passive probes here. The
+                # actual Back still requires an uncovered, actionable target.
+                if (self._dorm_context is None and oracle.observation_target_present('dorm/page/back')
+                        and {rule.blocker_id for rule in oracle._blocking_rules(
+                            oracle.read_state(), 'dorm/page/manage')} == {'loading'}):
+                    return False
                 try:
                     # Task-end clears the Dorm flow before goto_main scans
                     # unrelated popups. Prove the retained summary from this
@@ -924,10 +1065,29 @@ class DispatchObservationPorts:
             # A retained manager owns the page sweep. ALAS' unknown-page
             # recovery closes this exact layer, then rediscovers MailUI.
             return False
+        if (name in ('MEOWFFICER_INFO', 'MEOWFFICER_BUY', 'MAP_PREPARATION', 'FLEET_PREPARATION',
+                     'RAID_FLEET_PREPARATION', 'WITHDRAW', 'MAINTENANCE_ANNOUNCE')
+                and not self._login_flow.active and self._campaign_context is None
+                and self._main_dock_transition_receipt is not None
+                and time.monotonic() <= self._main_dock_transition_until):
+            # ALAS ui_additional inspects these unrelated notices between
+            # Main's accepted Dock entry and the settled filter/capacity UI.
+            # Prove both the Dock shell and its ship list, not just the timer.
+            oracle = self._frame_or_live_observation_oracle()
+            state = oracle.read_state()
+            paths = [b.path for b in getattr(state, 'buttons', ())
+                     if b.active_in_hierarchy and b.active_and_enabled]
+            if (state.generation > self._main_dock_transition_receipt.generation
+                    and paths.count('OverlayCamera/Overlay/UIMain/blur_panel/adapt/top/index_button') == 1
+                    and any('/DockyardUI(Clone)/main/ship_container/' in path for path in paths)
+                    and all(rule.blocker_id in ('loading', 'tactical-dock')
+                            for rule in oracle._blocking_rules(state, 'ui/absence-probe'))):
+                self._package_gate()
+                return False
         if (name in ('CAMPAIGN_WITHDRAW_CONFIRM', 'GET_MISSION',
                      'GET_ITEMS_1', 'GET_ITEMS_2', 'GET_ITEMS_3', 'GET_SHIP',
                      'MONTHLY_PASS_NOTICE', 'BATTLE_PASS_NOTICE', 'BATTLE_PASS_NEW_SEASON',
-                     'POPUP_SINGLE_WHITE', 'PLAYER_CHECK', 'GAME_TIPS')
+                     'POPUP_SINGLE_WHITE', 'PLAYER_CHECK', 'GAME_TIPS', 'DORM_TROPHY_CONFIRM')
                 and self._campaign_context is None
                 and not self._login_flow.active):
             oracle = self._frame_or_live_observation_oracle()
@@ -1824,12 +1984,12 @@ class DispatchObservationPorts:
             and self._operation_siren_allows_passive_probe()
         ):
             if name == "IN_MAP":
-                # IN_MAP is shared with campaign code, but on an exact OpSi
-                # local-map shell it is a positive typed identity.  Returning
-                # the generic passive miss here strands AP-popup and other
-                # OpSi close loops after their overlay has already unmounted.
+                # action_point_set ends its loop on IN_MAP. Its next native
+                # globe_goto immediately asks is_in_map() on this same frame.
+                # The shell alone survives below the closing AP panel.
                 return (self._campaign_context is None
-                        and self.oracle.operation_siren_local_map_visible())
+                        and self.oracle.operation_siren_local_map_visible()
+                        and self._operation_siren_map_ready(self.oracle))
             if name == "CAMPAIGN_MENU_CHECK":
                 # Operation Siren startup legitimately begins on the campaign
                 # menu after a reconnect or a previous task returned there.
@@ -2434,6 +2594,11 @@ class DispatchObservationPorts:
                     return False
                 return bool(
                     self.oracle.daily_detail_visible()
+                    # During entry the rows exist offscreen before the
+                    # first raycast is available. Keep ALAS polling, without
+                    # treating this as a return to the card carousel.
+                    and (self._daily_kind is None or self._daily_stage is not None
+                         or self.oracle.daily_stage_available(1))
                     and self._award_close_target() is None
                     and not (
                         self._daily_stage in (1, 2, 3)
@@ -2671,6 +2836,14 @@ class DispatchObservationPorts:
                     context = self._commission_context
                     if context.selected_signature is None:
                         return False
+                    if context.start_receipt is not None and context.selected_oil_cost:
+                        cost = self.oracle.commission_start_prompt_cost()
+                        if cost is not None:
+                            if cost != context.selected_oil_cost:
+                                raise SemanticGateClosed("commission start oil cost changed")
+                            # The owned modal moves the pending detail out of UIMain.
+                            # Only ALAS' explicit confirmation handler may act.
+                            return False
                     if self._commission_selected_row_still_on_list():
                         # ALAS' existing comm_timer owns re-entry after a row
                         # click that left the exact pending list visible.
@@ -2686,6 +2859,8 @@ class DispatchObservationPorts:
                         raise SemanticGateClosed(
                             "selected commission detail identity changed"
                         )
+                    if context.start_receipt is not None:
+                        return False
                     if name == "COMMISSION_ADVICE":
                         return detail.selected_ship_count < 3
                     return (

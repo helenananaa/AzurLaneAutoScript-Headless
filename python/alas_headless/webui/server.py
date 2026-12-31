@@ -7,7 +7,7 @@ import json
 import os
 import sys
 import secrets
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 import logging
 from pathlib import Path
 from typing import Literal
@@ -133,7 +133,7 @@ def create_app(hub: ConsoleHub, port: int, *, dist: Path | None = DIST, workspac
     async def rejected(_request, exc):
         return JSONResponse({"message": diagnostic(exc)}, 409)
 
-    def bootstrap_info():
+    def bootstrap_info(states=None):
         return {
             "version": 1,
             "session": key,
@@ -141,6 +141,7 @@ def create_app(hub: ConsoleHub, port: int, *, dist: Path | None = DIST, workspac
             "labels": [c.instance.label for c in hub.channels],
             **({"standalone": True, "profileExchange": 1, "active": workspace.active, "linux": sys.platform == "linux",
                 "profileView": 1, "offlineTemplate": 1, "revision": workspace.revision,
+                "profileStates": states if states is not None else workspace.profile_states(),
                 "profiles": [{"id": uid, "name": name} for uid, (name, _) in workspace.entries.items()]}
                if workspace else {}),
         }
@@ -220,7 +221,8 @@ def create_app(hub: ConsoleHub, port: int, *, dist: Path | None = DIST, workspac
                 else:
                     packet = dict(mode=hub.mode, instances=[channel.summary()], view=state)
                     setup = workspace.state(view=view, document=document)
-                return dict(bootstrap=bootstrap_info(), setup=setup, packet=packet, settings=settings)
+                packet["profileStates"] = setup["profileStates"]
+                return dict(bootstrap=bootstrap_info(setup["profileStates"]), setup=setup, packet=packet, settings=settings)
 
         @app.post("/api/profile-view")
         async def profile_view(request: Request):
@@ -292,17 +294,18 @@ def create_app(hub: ConsoleHub, port: int, *, dist: Path | None = DIST, workspac
 
     @app.get("/api/state/{index}")
     def state(index: int, after: int = -1, profile: str | None = None):
-        if workspace and profile is not None:
+        if workspace:
             with workspace.lock:
-                if workspace.active != profile:
+                if profile is not None and workspace.active != profile:
                     raise ConsoleError("已切换配置。")
-                return hub.read(index, after)
+                return dict(hub.read(index, after), profileStates=workspace.profile_states())
         return hub.read(index, after)
 
     @app.get("/api/settings/{index}")
     def settings(index: int, revision: str):
         try:
-            return hub.at(index).settings(revision)
+            with workspace.lock if workspace else nullcontext():
+                return hub.at(index).settings(revision)
         except READ_ERRORS as exc:
             raise ConsoleError(diagnostic(exc)) from exc
 
@@ -357,7 +360,7 @@ def create_app(hub: ConsoleHub, port: int, *, dist: Path | None = DIST, workspac
                     await ws.close(code=4001)
                     return
                 try:
-                    packet = await run_in_threadpool(hub.read, index, after)
+                    packet = await run_in_threadpool(state, index, after)
                 except ConsoleError:
                     if not workspace or channel in hub.channels:
                         raise
@@ -376,6 +379,7 @@ def create_app(hub: ConsoleHub, port: int, *, dist: Path | None = DIST, workspac
                     view["warning"],
                     view["tasks"],
                     packet["instances"],
+                    packet.get("profileStates"),
                     view["logs"]["error"],
                     view["catalog"],
                     view.get("game"),

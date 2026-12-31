@@ -9,8 +9,8 @@ import alas_headless.oracle.errors as source
 from alas_headless.oracle.contracts import OracleState,Point,Bounds
 from alas_headless.oracle.errors import SemanticInputBlocked,SemanticSnapshotStale
 from alas_headless.oracle.opsi_state import OpsiStateOracle
-from alas_headless.oracle.core import CoreOracle
 from alas_headless.adapter.task_lifecycle import semantic_task_scope,TaskCapabilityUnavailable
+from tests.semantic_support.observer_fixtures import FakeBackend, make_oracle
 
 ROOT=Path(__file__).resolve().parents[1]
 assert ROOT/'python' in Path(source.__file__).resolve().parents
@@ -85,12 +85,21 @@ def test_failed_diagnostic_encoding_preserves_original_classification_and_cause(
     json.dumps(session.last_task_error)
 
 def test_uncertain_post_dispatch_read_still_escapes_with_one_dispatch_and_no_retry():
-    error=SemanticSnapshotStale(9999);dispatches=[]
-    def backend(*p):raise error
-    host=SimpleNamespace(_input_preflight=None,_mark_input_dispatched=lambda:dispatches.append(True),_tap_backend=backend)
-    session=SimpleNamespace(trace=None,discard_task_state=lambda:None)
+    error = SemanticSnapshotStale(9999)
+    dispatches = []
+
+    def backend(*point):
+        dispatches.append(point)
+        raise error
+
+    host = make_oracle(FakeBackend([]))
+    host.read_state()
+    host._tap_backend = backend
+    session = SimpleNamespace(trace=None, discard_task_state=lambda: None)
     with pytest.raises(SemanticSnapshotStale) as ended:
-        with semantic_task_scope(session,'dorm'):CoreOracle._dispatch_tap(host,1,2)
+        with semantic_task_scope(session, 'dorm'):
+            host._tap(1, 2)
     assert ended.value is error and error.input_outcome_uncertain
-    assert dispatches==[True] and session.last_task_outcome['outcome']=='raised'
+    assert dispatches == [(1, 2)] and session.last_task_outcome['outcome'] == 'raised'
+    assert host.input_dispatch_count == host._uncertain_dispatch_number == 1
     assert 'input_admission_observation' not in session.last_task_error

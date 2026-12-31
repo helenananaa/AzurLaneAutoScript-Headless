@@ -49,7 +49,18 @@ h3 {
 .record strong {
   overflow-wrap: anywhere;
 }
-.outcome {
+.record strong small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 400;
+  margin-top: 3px;
+}
+.outcome.pending {
+  color: var(--amber);
+}
+.outcome.returned {
   color: var(--green);
 }
 dl > div {
@@ -140,9 +151,21 @@ dd {
   border-radius: 8px;
   margin-top: 10px;
 }
-.scheduler-widget .warning {
+.scheduler-widget .warning,
+.scheduler-widget :is(.scheduler-deferred, .scheduler-recovery) {
   font-size: 12px;
   padding: 8px;
+}
+.scheduler-deferred, .scheduler-recovery {
+  border-radius: 8px;
+  margin-top: 10px;
+  background: var(--surface-muted);
+  color: var(--muted);
+}
+.scheduler-widget :is(.warning, .scheduler-deferred) > a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .overlay,
 .scrim {
@@ -259,7 +282,8 @@ dd {
     gap: 10px 12px;
     align-items: center;
   }
-  .scheduler-widget .warning {
+  .scheduler-widget .warning,
+  .scheduler-widget :is(.scheduler-deferred, .scheduler-recovery) {
     grid-column: 1/-1;
     margin: 0;
   }

@@ -44,12 +44,20 @@ def campaign_port(kind,budget=0):
         o.click_campaign_map_fleet_switch=Mock(return_value=o.click_receipt('campaign/map/fleet-switch'))
         call=lambda:a.click(NamedButton('SWITCH_OVER'))
     elif kind in ('clear','option'):
-        c.initial_fleet_state=o.campaign_fleet_selection_state('12-4')
-        c.requested_fleets=(3,4,0);c.required_fleet_mutations=1
-        if kind=='clear':call=lambda:a.click(NamedButton('FLEET_1_CLEAR'))
+        # A valid preflight carries the sequence as well as its size. Keep
+        # the actual grant at zero to exercise the input boundary in isolation.
+        o.campaign_fleets.update(fleet1=1, fleet2=2 if kind == 'clear' else 0, submarine=0)
+        c.initial_fleet_state = o.campaign_fleet_selection_state('12-4')
+        c.required_fleet_mutations = 1
+        if kind == 'clear':
+            c.requested_fleets = (1, 0, 0)
+            c.expected_fleet_mutations = ('campaign/fleet-preparation/fleet/2/clear',)
+            call = lambda: a.click(NamedButton('FLEET_2_CLEAR'))
         else:
-            c.fleet_dropdown_row='fleet1';o.campaign_fleet_dropdown_row='fleet1'
-            call=lambda:a.click(NamedButton('FLEET_1_BAR_INDEX_3'))
+            c.requested_fleets = (3, 0, 0)
+            c.expected_fleet_mutations = ('campaign/fleet-preparation/option/3',)
+            c.fleet_dropdown_row = o.campaign_fleet_dropdown_row = 'fleet1'
+            call = lambda: a.click(NamedButton('FLEET_1_BAR_INDEX_3'))
     elif 'preflight' in kind:
         AlasSemanticAdapterTestsSupport.seed_owned_campaign_fleet_overlay(a)
         if kind=='hard_preflight':
@@ -111,6 +119,15 @@ def test_campaign_unsafe_transaction_does_not_become_a_budget_deferral(bad):
     with pytest.raises(SemanticGateClosed) as caught:call()
     assert not isinstance(caught.value,AlasSemanticActionDeferred)
     assert o.click_calls==[]
+
+
+@pytest.mark.parametrize('kind', ['clear', 'option'])
+def test_count_alone_is_never_authority_for_a_fleet_change(kind):
+    a, o, call, cap = campaign_port(kind, 1)
+    a._campaign_context.expected_fleet_mutations = ()
+    with pytest.raises(SemanticGateClosed, match='preflight sequence'):
+        call()
+    assert not o.click_calls and a._action_ledger.remaining(cap) == 1
 
 
 @pytest.mark.parametrize('kind',['normal_preflight','hard_preflight'])

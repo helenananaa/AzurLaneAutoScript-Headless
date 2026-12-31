@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 import pytest
 from alas_headless import AlasSemanticAdapter, SemanticGateClosed
@@ -7,6 +8,62 @@ from tests.semantic_support.observer_fixtures import (
 ROOT = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/'
 CONTENT = '<color=#92fc63>「瑟堡」</color>学习完成，<color=#92fc63>「波谲云诡」</color>技能获得<color=#92fc63>150</color>点经验(技能等级提升:9→10）！'
 STUDENTS = 'UICamera/Canvas/UIMain/NewNavalTacticsUI(Clone)/adpter/NewNavalTacticsStudentsPage(Clone)/1/info/skill/level'
+
+
+@pytest.mark.parametrize('case', [
+    'ready', 'wrong_skill', 'other_student', 'progress', 'level', 'running', 'extra', 'purchase',
+    'covered', 'label', 'no_owner', 'stale', 'split', 'truncated',
+])
+def test_en_skill_change_without_level_clause_requires_one_matching_finished_student(case):
+    page = 'UICamera/Canvas/UIOrigin/NewNavalTacticsUI(Clone)/adpter/'
+    slot = page + 'NewNavalTacticsStudentsPage(Clone)/info(Clone)'
+    popup = ROOT + 'button_container/'
+    buttons = [make_button('custom_button_1(Clone)', popup + 'custom_button_1(Clone)', 810, 510),
+               make_button('custom_button_2(Clone)', popup + 'custom_button_2(Clone)', 471, 510,
+                           raycast_top=case != 'covered')]
+    if case != 'no_owner':
+        buttons += [make_button('btnBack', page + 'frame/btnBack'),
+                    make_button('123456', slot + '/123456', 140, 115),
+                    make_button('cancel_btn', slot + '/cancel_btn', 140, 450)]
+    if case == 'extra':
+        buttons.append(make_button('custom_button_3(Clone)', popup + 'custom_button_3(Clone)'))
+    b = FakeBackend(buttons)
+    message = ('<color=#92fc63>Student</color> has finished class! Her <color=#92fc63>Skill!</color> '
+               'skill received <color=#92fc63>450</color> EXP.\n'
+               'Do you want to change skills and continue with the upgrade?')
+    if case == 'purchase':
+        message += ' Exchange an item?'
+    b.ui = make_ui([
+        make_text(message, ROOT + 'msg_panel/content'),
+        make_text('Confirm', popup + 'custom_button_1(Clone)/pic'),
+        make_text('Buy' if case == 'label' else 'Cancel', popup + 'custom_button_2(Clone)/pic'),
+        make_text('Other' if case == 'other_student' else 'Student', slot + '/123456/content/info/name_mask/name'),
+        make_text('110', slot + '/123456/content/dockyard/lv/Text'),
+        make_text('Other' if case == 'wrong_skill' else 'Skill!', slot + '/skill/name_Text'),
+        make_text('9' if case == 'level' else '10', slot + '/skill/level'),
+        make_text('870/5800' if case == 'progress' else '5800/5800', slot + '/skill/next'),
+        make_text('00:03:00' if case == 'running' else '', slot + '/timer_Text'),
+    ])
+    o = make_oracle(b)
+    en = 'com.YoStarEN.AzurLane'
+    o.fingerprint = replace(o.fingerprint, package=en)
+    for part in b.buttons, b.ui, b.snapshot:
+        part['package'] = en
+    if case == 'split':
+        b.ui['generation'] += 1
+    if case == 'stale':
+        b.snapshot['age_ms'] = 50000
+    if case == 'truncated':
+        b.ui['texts'][0]['flags'] |= 0x10
+    if case == 'ready':
+        assert o.tactical_continue_prompt_text()
+        assert o.click('tactical/continue/cancel').semantic_id == 'tactical/continue/cancel'
+        assert b.taps == [(471, 510)]
+    else:
+        with pytest.raises(SemanticGateClosed):
+            o.click('tactical/continue/cancel')
+        assert not b.taps
+
 
 def backend():
     b = FakeBackend([make_button('custom_button_1(Clone)', ROOT+'button_container/custom_button_1(Clone)')])
@@ -130,7 +187,7 @@ def test_disappeared_course_waits_for_new_running_slot_without_input(monkeypatch
     prior = a.click(NamedButton('POPUP_CONFIRM'))
     o.enabled_values['tactical/course/confirm'] = False
     o.read_state = lambda: SimpleNamespace(generation=prior.generation + 1)
-    samples = iter([(), (), (SimpleNamespace(slot=1, ship_id=207094, status='running'),)])
+    samples = iter([(), (), (SimpleNamespace(slot=1, ship_id=207094, status='running', remaining_seconds=7200),)])
     o.tactical_slots = lambda: next(samples)
     monkeypatch.setattr('alas_headless.adapter.semantic.tactical.time.sleep', lambda _: None)
     assert a.click(NamedButton('POPUP_CONFIRM')) is prior
@@ -146,8 +203,33 @@ def test_finished_same_student_becomes_running_after_confirmation():
     o.enabled_values['tactical/course/confirm'] = False
     o.read_state = lambda: SimpleNamespace(generation=prior.generation + 1)
     o.tactical_slot_values[0].status = 'running'
+    o.tactical_slot_values[0].remaining_seconds = 7200
     assert a.click(NamedButton('POPUP_CONFIRM')) is prior
     assert o.click_calls == ['tactical/course/confirm']
+
+
+@pytest.mark.parametrize('case', [
+    'insert', 'last', 'different_ship', 'old_student_lost', 'only_reordered', 'timer',
+    'missing_timer', 'duplicate', 'two_new', 'finished',
+])
+def test_class_proof_uses_the_new_student_and_positive_timer_not_dense_slot_numbers(case):
+    from alas_headless.adapter.semantic.tactical import _new_course_observed
+
+    before = {100001, 100002, 100004}
+    ids = {
+        'last': [100001, 100002, 100004, 100003], 'different_ship': [100001, 100002, 100005, 100004],
+        'old_student_lost': [100001, 100002, 100003, 100005], 'only_reordered': [100004, 100001, 100002],
+        'duplicate': [100001, 100002, 100003, 100003], 'two_new': [100001, 100002, 100003, 100004, 100005],
+    }.get(case, [100001, 100002, 100003, 100004])
+    slots = [SimpleNamespace(slot=i, ship_id=ship, status='running', remaining_seconds=300 + i)
+             for i, ship in enumerate(ids, 1)]
+    if case == 'timer':
+        slots[2].remaining_seconds = 0
+    if case == 'missing_timer':
+        slots[2].remaining_seconds = None
+    if case == 'finished':
+        slots[2].status = 'finished'
+    assert _new_course_observed(before, slots, 100003) is (case in ('insert', 'last'))
 
 def test_missing_prior_slots_cannot_reuse_existing_running_course():
     from tests.semantic_support.adapter_fixtures import FakeOracle, NamedButton

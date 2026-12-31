@@ -206,7 +206,9 @@ class AlasOpsiAutoSearchContractTests(unittest.TestCase):
         self.assertIn("Skip cleared stronghold zone", source)
         self.assertIn("No exact question mark above current fleet", source)
         self.assertIn("semantic_adapter.operation_siren_globe_map_projection(zone.area_pos)", source)
-        self.assertIn("if not managed_hold and attempt and attempt % 20 == 0:", source)
+        self.assertIn("not managed_hold and not auto_arrival and attempt and attempt % 20 == 0", source)
+        self.assertIn("and semantic_adapter.operation_siren_globe_visible()", source)
+        self.assertIn("previously_active=auto_arrival", source)
         self.assertIn("BOSS clear before fleet rotation", source)
         self.assertIn("operation_siren_map_visible()", source)
 

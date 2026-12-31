@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Tuple, Union
 from .contracts import (
     ActionReceipt,
@@ -22,7 +23,52 @@ from .contracts import (
     UiState,
 )
 from .errors import SemanticGateClosed
-from . import en_inventory
+from . import en_dock, en_inventory
+
+_TEMPORARY_WARNINGS = {
+    "com.bilibili.azurlane": "临时角色离开港区时，突破/强化所消耗的物资、材料无法返还，是否确认强化?",
+    en_inventory.EN: ("If this Temporary Recruit leaves the port, any items or materials used to Enhance "
+                      "her will NOT be refunded. Continue anyway?"),
+}
+
+
+def _materials_title(ui, title):
+    return title.strip() in ("Add Materials", "Materials") if en_inventory.english(ui) else title == "添 加 素 材"
+
+
+def _full_stat_label_settled(previous, current):
+    """A maxed stat may finish changing its experience display from 0/N to MAX."""
+    if len(previous) != len(current) or not previous or previous == current:
+        return False
+    return all(old == new or (
+        old.current == old.maximum and old.current > 0 and old.addition == 0
+        and old.exp_current == 0 and old.exp_total is not None and old.exp_total > 0
+        and replace(old, exp_current=None, exp_total=None) == new
+    ) for old, new in zip(previous, current))
+
+
+def _enhancement_tips(ui):
+    return tuple(item for item in ui.texts
+                 if item.path == 'OverlayCamera/Overlay/UIOverlay/TipPanel(Clone)/Grid/toolTip(Clone)/Text'
+                 and item.active_in_hierarchy and item.active_and_enabled)
+
+
+@dataclass(frozen=True)
+class EnhancementCardReceipt(ActionReceipt):
+    """Record the exact candidate even if its detail never finishes mounting."""
+
+    dock_name: str = ""
+    dock_level: int = 0
+    detail_identity: Optional[Tuple[str, str]] = None
+
+
+class EnhancementDetailMismatch(SemanticGateClosed):
+    """Preserve the two local labels for diagnosis, never as input authority."""
+
+    def __init__(self, card, selected, observed, generation):
+        super().__init__("enhancement detail does not match the selected Dock ship")
+        self.detail = dict(card_generation=card.generation, card=card.semantic_id,
+                           selected=selected, observed=observed, generation=generation)
 
 
 class EnhancementOracle:
@@ -206,6 +252,59 @@ class EnhancementOracle:
             "enhancement Dock filter option did not stabilize"
         ) from last_error
 
+    def _stable_dock_filter_control(self, semantic_id, choice=None):
+        """Wait for the CustomIndex opening animation without any input."""
+        root = "OverlayCamera/Overlay/UIMain/CustomIndexUI(Clone)/index_panel/"
+        prior = owner = None
+        after = 0
+        started = 0
+        dispatches = self.input_dispatch_count
+        for attempt in range(30):
+            if attempt:
+                self._sleep(.09)
+            state, ui = self._retirement_records()
+            if self.input_dispatch_count != dispatches or state.generation < after:
+                raise SemanticGateClosed("Dock filter input or generation changed")
+            if (state.generation != ui.generation or self._blocking_rules(state, semantic_id)):
+                prior = None
+                continue
+            if choice is None:
+                path = root + "layout/btns/ok"
+                matches = [v for v in ui.images if v.path == path and v.active_in_hierarchy]
+                if len(matches) != 1 or matches[0].sprite != "btn_big_blue":
+                    raise SemanticGateClosed("Dock filter confirmation is ambiguous")
+                image = matches[0]
+            else:
+                image = self._enhancement_filter_option(ui, *choice)
+                path = image.path
+            buttons = [b for b in state.buttons if b.active_in_hierarchy and b.path == path]
+            if (len(buttons) != 1 or not image.active_and_enabled or not image.raycast_target
+                    or image.truncated or not image.bounds or image.raycast_top is False
+                    or state.buttons_snapshot.get("truncated") is not False
+                    or state.buttons_snapshot.get("error_count") != 0 or ui.snapshot.get("error_count") != 0
+                    or not buttons[0].active_and_enabled or not buttons[0].interactable
+                    or buttons[0].raycast_top is False or not buttons[0].bounds or not buttons[0].point):
+                raise SemanticGateClosed("Dock filter control is incomplete or covered")
+            button = buttons[0]
+            current = (state.snapshot["pid"], state.scene_handle, button.raw.get("instance_id"), path)
+            if (type(current[2]) is not int or not current[2] or current[0] != ui.snapshot.get("pid")
+                    or owner is not None and owner != current):
+                raise SemanticGateClosed("Dock filter control remounted")
+            owner = current
+            stamp = state.snapshot["snapshot_monotonic_ns"]
+            key = (button.bounds, button.point, image.sprite)
+            if (image.bounds != button.bounds or not image.bounds.contains(button.point)
+                    or any(b is not button and b.active_in_hierarchy and b.active_and_enabled and b.interactable
+                           and b.path.startswith(root) and b.path != root + "btn"
+                           and b.bounds and b.bounds.contains(button.point) for b in state.buttons)):
+                prior = None
+            elif key != prior:
+                prior, started = key, stamp
+            elif state.generation > after and stamp - started >= 160_000_000:
+                return state, ui, image
+            after = state.generation
+        raise SemanticGateClosed("Dock filter control did not stabilize")
+
     def set_enhancement_dock_favourite(self, enabled: bool) -> Optional[ActionReceipt]:
         """Set the Dock favourite scope using its currently rendered toggle."""
 
@@ -348,67 +447,30 @@ class EnhancementOracle:
             semantic_id = semantic_owner + "/dock/filter/{0}/{1}".format(
                 group, option
             )
-            for click_attempt in range(3):
-                state, _, image = self._wait_enhancement_filter_option(
-                    group, option, label
-                )
-                if image.sprite == selected_sprite:
-                    break
-                if image.sprite != "btn_index_grey":
-                    raise SemanticGateClosed(
-                        "enhancement Dock filter state is unknown"
-                    )
-                for _ in range(20):
-                    if not self._blocking_rules(state, semantic_id):
-                        break
-                    self._sleep(0.05)
-                    state, _, image = self._wait_enhancement_filter_option(
-                        group, option, label
-                    )
-                    if image.sprite == selected_sprite:
-                        break
-                    if image.sprite != "btn_index_grey":
-                        raise SemanticGateClosed(
-                            "enhancement Dock filter state became unknown"
-                        )
-                else:
-                    raise SemanticGateClosed(
-                        "enhancement Dock filter input stayed blocked"
-                    )
-                if image.sprite == selected_sprite:
-                    break
-                receipts.append(
-                    self._click_exact_image(state, image, semantic_id)
-                )
-                for _ in range(30):
-                    self._sleep(0.05)
-                    _, _, verified = self._wait_enhancement_filter_option(
-                        group, option, label
-                    )
-                    if verified.sprite == selected_sprite:
-                        break
-                    if verified.sprite != "btn_index_grey":
-                        raise SemanticGateClosed(
-                            "enhancement Dock filter selection became unknown"
-                        )
-                else:
-                    if click_attempt == 2:
-                        raise SemanticGateClosed(
-                            "enhancement Dock filter option did not select"
-                        )
+            state, _, image = self._wait_enhancement_filter_option(group, option, label)
+            if image.sprite == selected_sprite:
+                continue
+            if image.sprite != "btn_index_grey":
+                raise SemanticGateClosed("enhancement Dock filter state is unknown")
+            state, _, image = self._stable_dock_filter_control(semantic_id, (group, option, label))
+            if image.sprite == selected_sprite:
+                continue
+            if image.sprite != "btn_index_grey":
+                raise SemanticGateClosed("enhancement Dock filter state changed")
+            receipt = self._click_exact_image(state, image, semantic_id)
+            receipts.append(receipt)
+            for _ in range(30):
+                self._sleep(.05)
+                updated, ui, verified = self._wait_enhancement_filter_option(group, option, label)
+                if updated.generation <= receipt.generation or ui.generation != updated.generation:
                     continue
-                break
+                if verified.sprite == selected_sprite:
+                    break
+                if verified.sprite != "btn_index_grey":
+                    raise SemanticGateClosed("enhancement Dock filter selection became unknown")
             else:
-                raise SemanticGateClosed(
-                    "enhancement Dock filter option did not select"
-                )
-        for _ in range(20):
-            state, ui_state = self._retirement_records()
-            if not self._blocking_rules(state, semantic_owner + "/dock/filter/confirm"):
-                break
-            self._sleep(0.05)
-        else:
-            raise SemanticGateClosed("enhancement Dock filter confirm stayed blocked")
+                raise SemanticGateClosed("enhancement Dock filter did not select; input not repeated")
+        state, ui_state, _ = self._stable_dock_filter_control(semantic_owner + "/dock/filter/confirm")
         expected_selected = {
             "sort": {"1"},
             "index": {index_options[ship_type][0]},
@@ -475,10 +537,46 @@ class EnhancementOracle:
         )
         return tuple(receipts)
 
-    def enhancement_dock_candidates(self) -> Tuple[EnhancementDockCandidate, ...]:
-        """Read all currently visible enhanceable cards in Dock grid order."""
+    def enhancement_dock_candidates(self, *, settled=False) -> Tuple[EnhancementDockCandidate, ...]:
+        """Read a grid once for observation, or wait for the ALAS filter to settle."""
+        if not settled:
+            return self._enhancement_cards(*self._enhancement_dock_records())
 
-        state, ui_state = self._enhancement_dock_records()
+        prior = None
+        count = 0
+        dispatches = self.input_dispatch_count
+        for attempt in range(20):
+            if attempt:
+                self._sleep(.18)
+            state, ui = self._enhancement_dock_records()
+            if state.generation != ui.generation:
+                continue
+            if (self.input_dispatch_count != dispatches or ui.skipped_count or ui.image_truncated
+                    or ui.snapshot.get('toggle_truncated') is not False
+                    or self._blocking_rules(state, 'enhancement/dock/ship')):
+                raise SemanticGateClosed('enhancement Dock is covered or incomplete')
+            cards = self._enhancement_cards(state, ui)
+            # A filter can recycle a button *in place*. Neither a stable
+            # instance id nor a stable position alone identifies a ship.
+            signature = tuple((c.position, c.ship_id, c.ship_name, c.level, c.button.raw.get('instance_id'),
+                               c.button.bounds, c.button.point, c.portrait) for c in cards)
+            if any(type(row[4]) is not int or not row[4] for row in signature) or len(
+                    {row[4] for row in signature}) != len(signature):
+                raise SemanticGateClosed('enhancement Dock grid instances are ambiguous')
+            stamp = state.snapshot['snapshot_monotonic_ns']
+            key = state.snapshot['pid'], state.scene_handle, signature
+            if prior is not None and (state.generation < last or stamp < previous_stamp):
+                raise SemanticGateClosed('enhancement Dock generation regressed')
+            if key != prior:
+                prior, start, count = key, stamp, 1
+            elif state.generation > last and stamp > previous_stamp:
+                count += 1
+            if count >= 3 and stamp - start >= 300_000_000:
+                return cards
+            last, previous_stamp = state.generation, stamp
+        raise SemanticGateClosed('enhancement Dock filter has not settled')
+
+    def _enhancement_cards(self, state, ui_state):
         prefix = "UICamera/Canvas/UIMain/DockyardUI(Clone)/main/ship_container/ships/"
         buttons = tuple(
             item
@@ -500,7 +598,7 @@ class EnhancementOracle:
             root = button.path + "/content/"
             assert button.bounds is not None
 
-            def belongs_to_button(item: TextState) -> bool:
+            def belongs_to_button(item: Union[TextState, ImageState]) -> bool:
                 if item.bounds is None:
                     return False
                 return button.bounds.contains(
@@ -544,9 +642,26 @@ class EnhancementOracle:
                     ship_name=name[0].text.strip(),
                     level=int(level[0].text),
                     button=button,
+                    portrait=en_dock.portrait(ui_state, name[0].text.strip(), button.path, belongs_to_button),
                 )
             )
         return tuple(result)
+
+    def _click_enhancement_card(self, state, candidate):
+        target = candidate.button
+        if self._blocking_rules(state, 'enhancement/dock/ship'):
+            raise SemanticGateClosed('enhancement Dock candidate input is blocked')
+        if self._foreground_component() != self.fingerprint.component:
+            raise SemanticGateClosed('game activity changed before Dock ship input')
+        self._tap(round(target.point.x), round(target.point.y))
+        return EnhancementCardReceipt(f'enhancement/dock/ship/{candidate.ship_id}', state.generation,
+                                      target.point, target.bounds, target.path,
+                                      dock_name=candidate.ship_name, dock_level=candidate.level)
+
+    def _click_enhancement_tab(self, state, toggle):
+        if toggle.raycast_top is False:
+            raise SemanticGateClosed('enhancement tab is covered')
+        return self._click_exact_toggle(state, toggle, 'enhancement/detail/intensify')
 
     def open_enhancement_dock_candidate(
         self,
@@ -554,51 +669,53 @@ class EnhancementOracle:
         ship_id: int,
         ship_name: str,
         level: int,
+        *,
+        expected=None,
     ) -> ActionReceipt:
         """Enter one exact Dock card and switch to its enhancement page."""
 
-        candidates = self.enhancement_dock_candidates()
-        matches = tuple(
-            item
-            for item in candidates
-            if item.position == position
-            and item.ship_id == ship_id
-            and item.ship_name == ship_name
-            and item.level == level
-        )
-        if len(matches) != 1:
+        for attempt in range(8):
+            if attempt:
+                self._sleep(.06)
+            state, ui = self._enhancement_dock_records()
+            if state.generation == ui.generation:
+                break
+        else:
+            raise SemanticGateClosed('enhancement Dock card snapshots are not coherent')
+        candidates = self._enhancement_cards(state, ui)
+        matches = tuple(item for item in candidates if item.position == position
+                        and item.ship_id == ship_id and item.ship_name == ship_name and item.level == level)
+        if len(matches) != 1 or ui.skipped_count or ui.image_truncated or ui.snapshot.get('toggle_truncated'):
             raise SemanticGateClosed("enhancement Dock candidate changed")
         target = matches[0].button
-        assert target.point is not None and target.bounds is not None
-        state = self.read_state()
-        current = tuple(
-            item
-            for item in state.buttons
-            if item.path == target.path
-            and item.actionable
-            and item.bounds == target.bounds
-        )
-        if len(current) != 1:
-            raise SemanticGateClosed("enhancement Dock candidate changed before input")
-        if self._blocking_rules(state, "enhancement/dock/ship"):
-            raise SemanticGateClosed("enhancement Dock candidate input is blocked")
-        if self._foreground_component() != self.fingerprint.component:
-            raise SemanticGateClosed("game activity changed before Dock ship input")
-        self._tap(int(round(target.point.x)), int(round(target.point.y)))
-        receipt = ActionReceipt(
-            semantic_id="enhancement/dock/ship/{0}".format(ship_id),
-            generation=state.generation,
-            point=target.point,
-            bounds=target.bounds,
-            path=target.path,
-        )
+        if expected is not None and (
+                not expected.button.raw.get('instance_id')
+                or target.raw.get('instance_id') != expected.button.raw['instance_id']
+                or target.point != expected.button.point or target.bounds != expected.button.bounds):
+            raise SemanticGateClosed("enhancement Dock candidate remounted before input")
+        if any(c is not matches[0] and c.button.bounds.contains(target.point) for c in candidates):
+            raise SemanticGateClosed('enhancement Dock card overlaps another target')
+        icon = ""
+        if self.fingerprint.package == en_inventory.EN and ship_name.endswith(".."):
+            if not en_dock.complete(state, ui):
+                raise SemanticGateClosed("shortened Dock card observations are incomplete")
+            icon = en_dock.checked_portrait(matches[0], expected, candidates)
+        receipt = self._click_enhancement_card(state, matches[0])
+        dispatches = self.input_dispatch_count
+        mismatch = matched = detail_scene = None
+        last = receipt.generation
+        rechecks = 0
         deadline = time.monotonic() + 5.0
         toggle_path = (
             "OverlayCamera/Overlay/UIMain/blur_panel/adapt/left_length/frame/root/"
             "intensify_toggle"
         )
         while time.monotonic() < deadline:
-            ui_state = self._retirement_records()[1]
+            detail_state, ui_state = self._retirement_records()
+            if (detail_state.generation != ui_state.generation or detail_state.generation <= receipt.generation
+                    or any('/DockyardUI(Clone)/' in b.path and b.active_in_hierarchy for b in detail_state.buttons)):
+                self._sleep(.05)
+                continue
             toggles = tuple(
                 item
                 for item in ui_state.toggles
@@ -613,17 +730,69 @@ class EnhancementOracle:
             )
             if len(toggles) == 1:
                 toggle = toggles[0]
+                if (self.input_dispatch_count != dispatches or detail_state.generation < last
+                        or detail_state.snapshot['pid'] != state.snapshot['pid']
+                        or ui_state.snapshot['pid'] != state.snapshot['pid']):
+                    raise SemanticGateClosed('enhancement detail owner changed while checking its name')
+                blockers = self._blocking_rules(detail_state, 'enhancement/detail/intensify')
+                if blockers:
+                    if all(rule.blocker_id == 'loading' for rule in blockers):
+                        last, matched = detail_state.generation, None
+                        self._sleep(.08)
+                        continue
+                    raise SemanticGateClosed('enhancement detail is covered while checking its name')
+                observed = self._enhancement_detail_ship_name(ui_state)
+                if icon or mismatch is not None or observed != ship_name:
+                    # Only the card has been clicked. The preceding ship's
+                    # header can still be mounted. Never choose the tab or a
+                    # material until the full expected name persists twice.
+                    if detail_scene is None:
+                        detail_scene = detail_state.scene_handle
+                    if (detail_state.scene_handle != detail_scene
+                            or detail_state.buttons_snapshot.get('error_count') != 0
+                            or ui_state.skipped_count or ui_state.image_truncated
+                            or ui_state.snapshot.get('text_truncated') is not False
+                            or ui_state.snapshot.get('toggle_truncated') is not False
+                            or ui_state.snapshot.get('error_count') != 0
+                            or detail_state.buttons_snapshot.get('truncated') is not False):
+                        raise EnhancementDetailMismatch(receipt, ship_name, observed, detail_state.generation)
+                    generation = detail_state.generation
+                    identity = (detail_state.scene_handle, toggle.checked, toggle.point, toggle.bounds, observed)
+                    valid = observed == ship_name
+                    if icon:
+                        valid = en_dock.resolves(ui_state, observed, ship_name, icon)
+                        if matched is None:
+                            mismatch = EnhancementDetailMismatch(receipt, ship_name, observed, generation)
+                    if not valid:
+                        mismatch = EnhancementDetailMismatch(receipt, ship_name, observed, generation)
+                        if matched is not None:
+                            raise mismatch
+                    elif generation > last:
+                        if matched is not None and matched != identity:
+                            raise SemanticGateClosed('enhancement detail tab changed after the name settled')
+                        if matched is not None:
+                            mismatch = None
+                        matched = identity
+                    last = generation
+                    if mismatch is not None:
+                        rechecks += 1
+                        if rechecks >= 14:
+                            raise mismatch
+                        self._sleep(.08)
+                        continue
                 if not toggle.checked:
-                    if self._foreground_component() != self.fingerprint.component:
-                        raise SemanticGateClosed("game activity changed before enhancement tab input")
-                    self._tap(int(round(toggle.point.x)), int(round(toggle.point.y)))
-                self._retry_transition_read(
+                    self._click_enhancement_tab(detail_state, toggle)
+                preview = self._retry_transition_read(
                     self.enhancement_preview,
                     attempts=30,
                     interval_seconds=0.1,
                 )
-                return receipt
+                if preview.target_name != observed or preview.materials:
+                    raise SemanticGateClosed("enhancement target or selection changed on entry")
+                return replace(receipt, detail_identity=(observed, icon)) if icon else receipt
             self._sleep(0.05)
+        if mismatch is not None:
+            raise mismatch
         raise SemanticGateClosed("ship enhancement tab did not become available")
 
     @staticmethod
@@ -827,10 +996,82 @@ class EnhancementOracle:
         receipts.append(self._return_from_enhancement_detail_to_dock())
         return tuple(receipts)
 
-    def return_to_enhancement_dock(self) -> ActionReceipt:
-        """Leave a completed/empty enhancement target and prove Dock recovery."""
+    def _settled_rejected_enhancement(self, receipt, *, timeout_seconds=5.0):
+        """Let the old in-battle toast leave before ALAS advances to another ship."""
+        if (not isinstance(receipt, EnhancementRejectedReceipt)
+                or receipt.confirmation.semantic_id != 'enhancement/confirm'
+                or receipt.generation <= receipt.confirmation.generation):
+            raise SemanticGateClosed('enhancement rejection has no confirmed order')
+        deadline = self._monotonic() + timeout_seconds
+        last, clear = receipt.generation, None
+        dispatches = self.input_dispatch_count
+        while self._monotonic() < deadline:
+            state, ui = self._enhancement_records(same_generation=True)
+            order = self._read_enhancement_order(state, ui, 'OverlayCamera/Overlay/UIMain/')
+            if (state.generation < last or order.target_name != receipt.target_name
+                    or order.materials != receipt.materials or order.attributes != receipt.attributes
+                    or not order.material_protection_proven or ui.skipped_count
+                    or self.input_dispatch_count != dispatches
+                    or self._blocking_rules(state, 'enhancement/dock/back')):
+                raise SemanticGateClosed('rejected enhancement changed before leaving its target')
+            tips = _enhancement_tips(ui)
+            if tips:
+                if order.rejection_text != receipt.rejection_text:
+                    raise SemanticGateClosed('unexpected tip after enhancement refusal')
+                clear = None
+            elif state.generation > last:
+                if clear is not None:
+                    return state
+                clear = state.generation
+            last = state.generation
+            self._sleep(.12)
+        raise SemanticGateClosed('prior enhancement rejection did not clear')
 
-        state, _ = self._enhancement_records()
+    def inherited_enhancement_selection(self):
+        """Identify an intact preview only for a fresh restart, never for submission."""
+        state, ui = self._enhancement_records(same_generation=True)
+        root = 'OverlayCamera/Overlay/UIMain/'
+        order = self._read_enhancement_order(state, ui, root)
+        pid = self.fingerprint.expected_pid
+        if (not pid or any(p.get('pid') != pid or p.get('package') != self.fingerprint.package
+                           for p in (state.snapshot, state.buttons_snapshot, ui.snapshot))
+                or not order.materials or not order.material_protection_proven
+                or state.buttons_snapshot.get('truncated') is not False
+                or state.buttons_snapshot.get('error_count') != 0 or ui.snapshot.get('error_count') != 0
+                or ui.skipped_count or _enhancement_tips(ui)
+                or self._blocking_rules(state, 'enhancement/dock/back')):
+            raise SemanticGateClosed('inherited enhancement preview is incomplete')
+        scene = 'UICamera/Canvas/UIMain/ShipMainScene(Clone)/main/character'
+        header = root + 'blur_panel/'
+        body = root + 'blur_panel(Adapt)/blur_panel/main/'
+        paths = (scene, header + 'adapt/top/back_btn', body + 'ok_btn',
+                 body + 'cancel_btn', body + 'select_btn')
+        active = [b for b in state.buttons if b.active_in_hierarchy]
+        if (any(b.path != scene and not b.path.startswith((header, body, root + 'ResPanel(Clone)/'))
+                for b in active) or any(v.active_in_hierarchy and v.path.startswith('OverlayCamera/Overlay/')
+                and v.path != 'OverlayCamera/Overlay/UIOverlay/FpsPanel'
+                and not v.path.startswith((header, body, root + 'ResPanel(Clone)/', root + 'chat/'))
+                for group in (ui.texts, ui.toggles, ui.images) for v in group)):
+            raise SemanticGateClosed('another overlay covers the inherited enhancement preview')
+        ids = []
+        for path in paths:
+            controls = [b for b in active if b.path == path]
+            if (len(controls) != 1 or not controls[0].active_and_enabled
+                    or path == paths[1] and not controls[0].actionable):
+                raise SemanticGateClosed('inherited enhancement preview controls are incomplete')
+            ids.append(controls[0].raw.get('instance_id'))
+        if any(type(i) is not int or i == 0 for i in ids) or len(set(ids)) != len(ids):
+            raise SemanticGateClosed('inherited enhancement preview identity is incomplete')
+        return state.generation, (pid, state.scene_handle, tuple(ids), order.target_name,
+                                  order.materials, order.attributes)
+
+    def return_to_enhancement_dock(self, *, rejected=None) -> ActionReceipt:
+        """Leave an accounted enhancement target and prove Dock recovery."""
+
+        if rejected is not None:
+            state = self._settled_rejected_enhancement(rejected)
+        else:
+            state, _ = self._enhancement_records()
         suffix = "OverlayCamera/Overlay/UIMain/blur_panel/adapt/top/back_btn"
         buttons = tuple(
             item
@@ -863,90 +1104,22 @@ class EnhancementOracle:
     def reset_enhancement_dock(self) -> Tuple[ActionReceipt, ...]:
         """Restore ALAS's normal Dock filter after an enhancement task."""
 
-        receipts = list(self.set_enhancement_dock_filter(None))
+        # The same native filter helper already resets every category. Do
+        # not select Enhanceable first and reopen an animating second dialog.
+        receipts = list(self.set_enhancement_dock_filter(None, enhanceable_only=False))
         favourite = self.set_enhancement_dock_favourite(False)
         if favourite is not None:
             receipts.append(favourite)
-        # set_enhancement_dock_filter(None) intentionally selects enhanceable;
-        # reset the final extra option to the official no-limit default.
-        state, ui_state = self._enhancement_dock_records()
-        opener = next(
-            item
-            for item in ui_state.images
-            if item.path.endswith("/adapt/top/index_button")
-        )
-        receipts.append(
-            self._click_exact_image(state, opener, "enhancement/dock/reset/open")
-        )
-        self._sleep(0.1)
-        no_limit_error: Optional[SemanticGateClosed] = None
-        for attempt in range(20):
-            state, ui_state = self._retirement_records()
-            try:
-                no_limit = self._enhancement_filter_option(
-                    ui_state, "extraindex", "tpl", "无限制"
-                )
-            except SemanticGateClosed as exc:
-                no_limit_error = exc
-                self._sleep(0.05)
-                continue
-            if no_limit.sprite == "btn_index_blue":
-                break
-            if no_limit.sprite != "btn_index_grey":
-                raise SemanticGateClosed("Dock reset extra filter is unknown")
-            if self._blocking_rules(state, "enhancement/dock/reset/no-limit"):
-                self._sleep(0.05)
-                continue
-            receipts.append(
-                self._click_exact_image(
-                    state, no_limit, "enhancement/dock/reset/no-limit"
-                )
-            )
-            break
-        else:
-            raise SemanticGateClosed(
-                "Dock reset extra filter did not stabilize"
-            ) from no_limit_error
-        for attempt in range(20):
-            state, ui_state = self._retirement_records()
-            if not self._blocking_rules(state, "enhancement/dock/reset/confirm"):
-                break
-            self._sleep(0.05)
-        else:
-            raise SemanticGateClosed("Dock reset confirmation stayed blocked")
-        confirm_path = (
-            "OverlayCamera/Overlay/UIMain/CustomIndexUI(Clone)/index_panel/"
-            "layout/btns/ok"
-        )
-        confirm = tuple(
-            item
-            for item in ui_state.images
-            if item.path == confirm_path
-            and item.sprite == "btn_big_blue"
-            and item.active_in_hierarchy
-            and item.active_and_enabled
-            and not item.truncated
-        )
-        if len(confirm) != 1:
-            raise SemanticGateClosed("Dock reset confirmation is incomplete")
-        receipts.append(
-            self._click_exact_image(state, confirm[0], "enhancement/dock/reset/confirm")
-        )
-        self._retry_transition_read(
-            self._enhancement_dock_records,
-            attempts=20,
-            interval_seconds=0.1,
-        )
         return tuple(receipts)
 
-    def _enhancement_records(self) -> Tuple[OracleState, UiState]:
+    def _enhancement_records(self, *, same_generation=False) -> Tuple[OracleState, UiState]:
         """Read one coherent official enhancement-page slice."""
 
         last_error: Optional[SemanticGateClosed] = None
         for attempt in range(8):
             state = self.read_state()
-            ui_state = self.read_ui_state()
-            if not state.generation <= ui_state.generation <= state.generation + 2:
+            ui_state = self.read_ui_state(check_foreground=False) if same_generation else self.read_ui_state()
+            if not state.generation <= ui_state.generation <= state.generation + (0 if same_generation else 2):
                 last_error = SemanticGateClosed(
                     "enhancement button and UI snapshots are not coherent"
                 )
@@ -987,13 +1160,14 @@ class EnhancementOracle:
                         "blur_panel(Adapt)/blur_panel/main/bg/"
                         "add_ship_panel/title/Image"
                     )
-                    and (item.text.strip() == "Add Materials" if en_inventory.english(ui_state)
-                         else item.text == "添 加 素 材")
                     and item.active_in_hierarchy
                     and item.active_and_enabled
-                    and not item.truncated
                 )
-                if len(target) == len(toggle) == len(title) == 1:
+                if (len(target) == len(toggle) == len(title) == 1
+                        and not title[0].truncated
+                        and ui_state.snapshot.get("text_truncated") is False
+                        and ui_state.snapshot.get("toggle_truncated") is False
+                        and _materials_title(ui_state, title[0].text)):
                     return state, ui_state
                 last_error = SemanticGateClosed(
                     "official enhancement page identity is incomplete"
@@ -1008,9 +1182,10 @@ class EnhancementOracle:
         """Read target, attributes, and selected materials without consuming ships."""
 
         state, ui_state = self._enhancement_records()
-        target_path = (
-            "OverlayCamera/Overlay/UIMain/blur_panel/adapt/name/nameRect/name_mask/Text"
-        )
+        return self._read_enhancement_order(state, ui_state, "OverlayCamera/Overlay/UIMain/")
+
+    def _read_enhancement_order(self, state, ui_state, root) -> EnhancementPreview:
+        target_path = root + "blur_panel/adapt/name/nameRect/name_mask/Text"
         target = next(
             item.text.strip()
             for item in ui_state.texts
@@ -1020,10 +1195,7 @@ class EnhancementOracle:
             and not item.truncated
             and item.text.strip()
         )
-        attribute_root = (
-            "OverlayCamera/Overlay/UIMain/blur_panel(Adapt)/blur_panel/main/"
-            "bg/property_panel/attrs/attr_"
-        )
+        attribute_root = root + "blur_panel(Adapt)/blur_panel/main/bg/property_panel/attrs/attr_"
         grouped: Dict[int, Dict[str, str]] = {}
         for item in ui_state.texts:
             if (
@@ -1082,10 +1254,7 @@ class EnhancementOracle:
         if not attributes:
             raise SemanticGateClosed("enhancement attributes are absent")
 
-        ship_root = (
-            "OverlayCamera/Overlay/UIMain/blur_panel(Adapt)/blur_panel/main/"
-            "bg/add_ship_panel/ships/shiptpl"
-        )
+        ship_root = root + "blur_panel(Adapt)/blur_panel/main/bg/add_ship_panel/ships/shiptpl"
         selected = tuple(
             button
             for button in state.buttons
@@ -1216,11 +1385,7 @@ class EnhancementOracle:
             and ui_state.image_source_capacity is not None
             and ui_state.image_source_count <= ui_state.image_source_capacity
         )
-        tips = tuple(
-            item for item in ui_state.texts
-            if item.path == "OverlayCamera/Overlay/UIOverlay/TipPanel(Clone)/Grid/toolTip(Clone)/Text"
-            and item.active_in_hierarchy and item.active_and_enabled
-        )
+        tips = _enhancement_tips(ui_state)
         rejection_text = (
             tips[0].text if len(tips) == 1 and not tips[0].truncated
             and tips[0].text in (("She's currently in battle!", "<color=white>She's currently in battle!</color>")
@@ -1245,10 +1410,183 @@ class EnhancementOracle:
             rejection_text=rejection_text,
         )
 
+    def inherited_en_enhancement_reward(self, state, ui):
+        """Identify the settled reward above an empty enhancement page, without input."""
+        origin = "UICamera/Canvas/UIOrigin/"
+        if (self.fingerprint.package != en_inventory.EN or not en_inventory.english(ui)
+                or state.generation != ui.generation or state.snapshot.get("pid") != ui.snapshot.get("pid")
+                or ui.skipped_count or ui.image_truncated or ui.snapshot.get('text_truncated') is not False
+                or ui.snapshot.get('toggle_truncated') is not False or ui.method_mask & 0xF != 0xF
+                or self._blocking_rules(state, "enhancement/equipment/reward/close")):
+            return None
+        tabs = [t for t in ui.toggles if t.active_in_hierarchy and t.active_and_enabled
+                and t.path == origin + "blur_panel/adapt/left_length/frame/root/intensify_toggle"]
+        close = [b for b in state.buttons if b.active_in_hierarchy
+                 and b.path == 'OverlayCamera/Overlay/UIMain/AwardInfoUI(Clone)/items/close']
+        if len(tabs) != 1 or not tabs[0].checked or len(close) != 1 or not close[0].actionable:
+            return None
+
+        def labels(path):
+            return [t.text.strip() for t in ui.texts if t.active_in_hierarchy and t.active_and_enabled
+                    and t.path == origin + path and not t.truncated and t.text.strip()]
+
+        titles = labels("blur_panel(Adapt)/blur_panel/main/bg/add_ship_panel/title/Image")
+        if (len(titles) != 1 or not _materials_title(ui, titles[0])
+                or len(labels("blur_panel/adapt/name/nameRect/name_mask/Text")) != 1):
+            return None
+        order = self._read_enhancement_order(state, ui, origin)
+        reward = self._retirement_reward_state((state, ui))
+        if (order.materials or order.rejection_text or any(a.addition for a in order.attributes)
+                or len(reward.rewards) != 1 or reward.rewards[0][0] != 'Coins'):
+            return None
+        return state.scene_handle, order.target_name, order.attributes, reward.rewards
+
+    def _temporary_ship_warning(self, state, ui):
+        """Identify the client-specific warning over a populated enhancement order."""
+        warning = _TEMPORARY_WARNINGS.get(self.fingerprint.package)
+        if warning is None or ui.snapshot.get("package") != self.fingerprint.package:
+            return None
+        modal = "OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/"
+        origin = "UICamera/Canvas/UIOrigin/"
+
+        def labels(path):
+            return [t.text for t in ui.texts if t.path == path and t.active_in_hierarchy
+                    and t.active_and_enabled and not t.truncated and t.bounds is not None]
+
+        if labels(modal + "msg_panel/content") != [warning]:
+            return None
+        names = labels(origin + "blur_panel/adapt/name/nameRect/name_mask/Text")
+        titles = labels(origin + "blur_panel(Adapt)/blur_panel/main/bg/add_ship_panel/title/Image")
+        english = en_inventory.english(ui)
+        if (state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get("text_truncated") is not False or ui.method_mask & 0xF != 0xF
+                or ui.snapshot.get("toggle_truncated") is not False
+                or ui.snapshot.get("pid") != state.snapshot.get("pid")
+                or len(names) != 1 or not names[0].strip()
+                or len(titles) != 1 or not _materials_title(ui, titles[0])
+                or (english and labels(modal + 'top/bg/infomation/title') != ['Info'])
+                or [t.checked for t in ui.toggles if t.path == origin +
+                    "blur_panel/adapt/left_length/frame/root/intensify_toggle"
+                    and t.active_in_hierarchy and t.active_and_enabled] != [True]):
+            raise SemanticGateClosed("临时角色强化预览不完整，未处理")
+        if sum(b.active_in_hierarchy and b.path.startswith(modal + 'button_container/')
+               for b in state.buttons) != 2:
+            raise SemanticGateClosed("临时角色强化选项数量不符，未处理")
+        choices = []
+        for index, label, sprite in ((1, "Confirm" if english else "确 定", "btn_big_blue"),
+                                     (2, "Cancel" if english else "取 消", "btn_big_grey")):
+            path = modal + f"button_container/custom_button_{index}(Clone)"
+            buttons = [b for b in state.buttons if b.path == path]
+            if (len(buttons) != 1 or not buttons[0].actionable
+                    or labels(path + "/pic") != [label]
+                    or [(i.sprite, i.bounds) for i in ui.images if i.path == path and i.active_in_hierarchy
+                        and i.active_and_enabled and not i.truncated] != [(sprite, buttons[0].bounds)]):
+                raise SemanticGateClosed("临时角色强化按钮无法核实，未处理")
+            choices.append(buttons[0])
+        order = self._read_enhancement_order(state, ui, origin)
+        if not order.materials or not order.material_protection_proven:
+            raise SemanticGateClosed("临时角色强化材料无法核实，未处理")
+        return order, choices
+
+    def _temporary_ship_frame(self):
+        for _ in range(8):
+            state, ui = self.read_state(), self.read_ui_state()
+            if state.generation == ui.generation:
+                return state, self._temporary_ship_warning(state, ui)
+            self._sleep(0.05)
+        raise SemanticGateClosed("无法核对临时角色强化界面的帧，未处理")
+
+    def temporary_ship_warning_visible(self):
+        return self._temporary_ship_frame()[1] is not None
+
+    def _confirm_temporary_ship(self, selected, confirmation):
+        # Native _enhance_choose handles this modal only in the current
+        # recommendation. A prior session's dialog never reaches this edge.
+        state, warning = self._temporary_ship_frame()
+        if warning is None:
+            raise SemanticGateClosed("临时角色强化提示已变化，未确认")
+        order, (confirm, cancel) = warning
+        if (confirmation.semantic_id != "enhancement/confirm"
+                or not selected.generation <= confirmation.generation < state.generation
+                or not self.fingerprint.expected_pid or state.snapshot.get("pid") != self.fingerprint.expected_pid
+                or order.target_name != selected.target_name or order.materials != selected.materials
+                or order.attributes != selected.attributes or order.rejection_text
+                or not selected.material_protection_proven
+                or any(m.level != 1 or m.rarity_sprite != "bg1" for m in order.materials)):
+            raise SemanticGateClosed("临时角色强化订单或进程已变化，未确认")
+        semantic_id = "enhancement/temporary/confirm"
+        point = confirm.point
+        if (not 0 <= round(point.x) < self.fingerprint.width
+                or not 0 <= round(point.y) < self.fingerprint.height
+                or cancel.bounds.contains(point)
+                or any(b is not confirm and b.actionable and b.bounds.contains(point) for b in state.buttons)
+                or any(r.path_fragment != "/Msgbox(Clone)/" for r in self._blocking_rules(state, semantic_id))
+                or self._foreground_component() != self.fingerprint.component):
+            raise SemanticGateClosed("临时角色强化确认被遮挡或前台变化")
+        self._tap(round(point.x), round(point.y))
+        return ActionReceipt(semantic_id, state.generation, point, confirm.bounds, confirm.path)
+
     def _click_enhancement_control(
-        self, semantic_id: str, name: str, sprite: str
+        self, semantic_id: str, name: str, sprite: str, *, expected=None, detail_identity=None
     ) -> ActionReceipt:
-        state, ui_state = self._enhancement_records()
+        # Only the observation can be repeated. Keep the actual input
+        # outside the alignment loop, including when the backend raises.
+        owner = None
+        waiting = False
+        for attempt in range(32):
+            if attempt:
+                if attempt >= 8 and not waiting:
+                    raise SemanticGateClosed('enhancement control layers disagree')
+                self._sleep(.1)
+            state, button, image, refresh = self._enhancement_control_frame(
+                semantic_id, name, sprite, expected, detail_identity)
+            current = (state.snapshot['pid'], state.scene_handle, button.raw.get('instance_id'),
+                       self.input_dispatch_count)
+            if owner is not None and (current != owner or state.generation < prior_generation):
+                raise SemanticGateClosed('enhancement control changed while its layers settled')
+            if refresh is None and image.bounds.contains(button.point) and (
+                    owner is None or state.generation > prior_generation):
+                break
+            if (expected is None or not current[2] or type(current[2]) is not int):
+                raise SemanticGateClosed("enhancement control layers disagree")
+            if refresh is not None:
+                waiting = True
+                expected = refresh
+            owner, prior_generation = current, state.generation
+        else:
+            raise SemanticGateClosed("enhancement control did not settle before input")
+        if self._foreground_component() != self.fingerprint.component:
+            raise SemanticGateClosed("game activity changed before enhancement input")
+        self._tap(int(round(button.point.x)), int(round(button.point.y)))
+        if self._foreground_component() != self.fingerprint.component:
+            raise SemanticGateClosed("game activity changed after enhancement input")
+        return ActionReceipt(semantic_id, state.generation, button.point, button.bounds, button.path)
+
+    def _enhancement_control_frame(self, semantic_id, name, sprite, expected, detail_identity=None):
+        state, ui_state = self._enhancement_records(same_generation=True)
+        if detail_identity is not None and (
+                expected is None or expected.target_name != detail_identity[0]
+                or not en_dock.complete(state, ui_state) or not en_dock.matches_detail(ui_state, *detail_identity)):
+            raise SemanticGateClosed("enhancement target no longer matches the verified Dock portrait")
+        refresh = None
+        if expected is not None:
+            current = self._read_enhancement_order(state, ui_state, 'OverlayCamera/Overlay/UIMain/')
+            changed = current.attributes != expected.attributes
+            covered = bool(_enhancement_tips(ui_state))
+            if (current.generation < expected.generation or current.target_name != expected.target_name
+                    or current.materials != expected.materials
+                    or (current.materials and not current.material_protection_proven)
+                    or ui_state.skipped_count or ui_state.image_truncated):
+                raise SemanticGateClosed('enhancement order changed or is covered before input')
+            if changed or covered:
+                # Only a new, material-free recommendation may wait for a
+                # resolved order. Never reinterpret a pending confirmation.
+                if (semantic_id != 'enhancement/recommend' or current.materials
+                        or current.rejection_text or expected.rejection_text
+                        or (changed and (current.generation == expected.generation
+                                         or not _full_stat_label_settled(expected.attributes, current.attributes)))):
+                    raise SemanticGateClosed('enhancement order changed or is covered before input')
+                refresh = current
         path = "OverlayCamera/Overlay/UIMain/blur_panel(Adapt)/blur_panel/main/" + name
         buttons = tuple(
             item
@@ -1277,8 +1615,6 @@ class EnhancementOracle:
             raise SemanticGateClosed("enhancement control identity is incomplete")
         button = buttons[0]
         assert button.point is not None and button.bounds is not None
-        if not images[0].bounds.contains(button.point):
-            raise SemanticGateClosed("enhancement control layers disagree")
         # These controls may omit optional raycast metadata on the qualified
         # client. An explicit negative result or a known overlay still closes
         # this action boundary; the underlying panel can remain mounted.
@@ -1286,18 +1622,7 @@ class EnhancementOracle:
             raise SemanticGateClosed("enhancement control is obscured")
         if self._blocking_rules(state, semantic_id):
             raise SemanticGateClosed("enhancement control is blocked")
-        if self._foreground_component() != self.fingerprint.component:
-            raise SemanticGateClosed("game activity changed before enhancement input")
-        self._tap(int(round(button.point.x)), int(round(button.point.y)))
-        if self._foreground_component() != self.fingerprint.component:
-            raise SemanticGateClosed("game activity changed after enhancement input")
-        return ActionReceipt(
-            semantic_id=semantic_id,
-            generation=max(state.generation, ui_state.generation),
-            point=button.point,
-            bounds=button.bounds,
-            path=button.path,
-        )
+        return state, button, images[0], refresh
 
     def recommend_enhancement_materials(
         self, timeout_seconds: float = 5.0
@@ -1348,7 +1673,8 @@ class EnhancementOracle:
         raise SemanticGateClosed("enhancement materials did not clear")
 
     def enhance_with_official_recommendation(
-        self, timeout_seconds: float = 5.0, *, preserve_equipment: bool = True
+        self, timeout_seconds: float = 5.0, *, preserve_equipment: bool = True,
+        detail_identity: Optional[Tuple[str, str]] = None,
     ) -> Union[EnhancementExecutionReceipt, EnhancementNoMaterialReceipt, EnhancementRejectedReceipt]:
         """Use the official recommendation and confirm one protected enhancement.
 
@@ -1365,7 +1691,7 @@ class EnhancementOracle:
         if initial.materials:
             raise SemanticGateClosed("official enhancement requires empty slots")
         recommendation = self._click_enhancement_control(
-            "enhancement/recommend", "select_btn", "recommand"
+            "enhancement/recommend", "select_btn", "recommand", expected=initial, detail_identity=detail_identity
         )
         deadline = time.monotonic() + timeout_seconds
         selected: Optional[EnhancementPreview] = None
@@ -1413,6 +1739,8 @@ class EnhancementOracle:
             and any(attribute.addition > 0 or partial_experience_gain(attribute) > 0
                     for attribute in selected.attributes)
         )
+        if selected.target_name != initial.target_name:
+            raise SemanticGateClosed("enhancement target changed during recommendation")
         if not materials_safe:
             try:
                 self.clear_enhancement_materials(timeout_seconds=timeout_seconds)
@@ -1423,7 +1751,7 @@ class EnhancementOracle:
         if selected.rejection_text is not None:
             raise SemanticGateClosed("enhancement has an unexpired prior rejection")
         confirmation = self._click_enhancement_control(
-            "enhancement/confirm", "ok_btn", "qianghua_butten"
+            "enhancement/confirm", "ok_btn", "qianghua_butten", expected=selected, detail_identity=detail_identity
         )
 
         def result_gain(preview: EnhancementPreview) -> Optional[int]:
@@ -1457,6 +1785,7 @@ class EnhancementOracle:
 
         deadline = time.monotonic() + timeout_seconds
         completed: Optional[EnhancementPreview] = None
+        temporary_confirmation = None
         equipment_result: Optional[
             Tuple[Tuple[Tuple[int, int], ...], Tuple[ActionReceipt, ...]]
         ] = None
@@ -1508,6 +1837,15 @@ class EnhancementOracle:
                 self._sleep(0.05)
                 continue
             state, ui_state = self._retirement_records()
+            warning = _TEMPORARY_WARNINGS.get(self.fingerprint.package)
+            if (warning is not None
+                    and temporary_confirmation is None
+                    and any(t.path == "OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/msg_panel/content"
+                            and t.active_in_hierarchy and t.text == warning
+                            for t in ui_state.texts)):
+                temporary_confirmation = self._confirm_temporary_ship(selected, confirmation)
+                deadline = time.monotonic() + timeout_seconds
+                continue
             active_paths = tuple(
                 item.path
                 for item in state.buttons
@@ -1548,8 +1886,14 @@ class EnhancementOracle:
                     if completed.generation > confirmation.generation and result_gain(completed) is not None:
                         break
                     if time.monotonic() >= settle_deadline:
+                        def stats(order):
+                            return [(a.index, a.current, a.maximum, a.addition, a.exp_current, a.exp_total)
+                                    for a in order.attributes]
                         raise SemanticGateClosed(
-                            "enhancement attribute result does not match the preview; do not retry"
+                            "enhancement attribute result does not match the preview; do not retry. "
+                            f"素材栏已清空，建议数量 {len(selected.materials)}，"
+                            f"临时角色已确认 {temporary_confirmation is not None}，"
+                            f"预览 {stats(selected)}，结果 {stats(completed)}"
                         )
                     self._sleep(0.05)
                 break
@@ -1558,6 +1902,8 @@ class EnhancementOracle:
             raise SemanticGateClosed(
                 "official enhancement result was not observed; do not retry"
             )
+        if temporary_confirmation and completed.generation <= temporary_confirmation.generation:
+            raise SemanticGateClosed("临时角色强化结果未更新，禁止重试")
         observed_gain = result_gain(completed)
         if observed_gain is None:
             raise SemanticGateClosed(
@@ -1579,6 +1925,7 @@ class EnhancementOracle:
             equipment_disassembled=equipment_disassembled,
             equipment_rewards=equipment_rewards,
             generation_after=completed.generation,
+            temporary_confirmation=temporary_confirmation,
         )
 
     def _finish_enhancement_equipment_preservation(

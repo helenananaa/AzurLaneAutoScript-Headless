@@ -54,7 +54,7 @@ function ProfileForm({originStore,close,target,select}:{
   const [importFile, setImportFile] = useState('')
   const [importId, setImportId] = useState('')
   const duplicate = choices.some(p => p.name.toLowerCase() === name.trim().toLowerCase())
-  const enabled = !loading && !busy && !copying && !data.running && !!name.trim() && !duplicate &&
+  const enabled = !loading && !busy && !copying && !!name.trim() && !duplicate &&
     (mode === 'default' || (mode === 'import' ? !!importId : !!source))
   const [fileError,setFileError]=useState('')
   async function chooseImport() {
@@ -136,7 +136,7 @@ function ProfileForm({originStore,close,target,select}:{
         onClick={()=>void chooseImport()}><FolderOpen size={16}/>{importFile || '选择 ALAS 配置文件 (.json)'}</button>}
       {mode!=='default'&&fileError&&<p role="alert" className="setup-note bad">{fileError}</p>}
       {mode!=='default' && <p className="muted">复制任务参数与排期。设备、登录和通知另行设置。</p>}
-      {!loading&&data.running && <p>请停止当前调度后切换配置。</p>}
+      {!loading&&data.running && <p>当前模板将继续在后台调度。新模板请绑定其他设备。</p>}
       {!loading&&<Feedback store={store}/>}
     </form>
   </Dialog>

@@ -10,7 +10,8 @@ from ...adapter.flows import (
     LOGIN_OBSERVATION_TARGETS,
     LOGIN_UNSUPPORTED_PRESENCE_RESOURCES,
 )
-from ...semantic_oracle import ActionReceipt
+from ...oracle.errors import SemanticInputBlocked
+from ...semantic_oracle import ActionReceipt, SemanticGateClosed
 from .contracts import AlasSemanticUnmapped
 from .dispatch_result import UNHANDLED
 from .resources import _LEGACY_TASK_CONFIG_SHA256
@@ -130,6 +131,52 @@ class LoginAdapterPorts:
             return self._login_flow.observe_unsupported_presence(name)
         return UNHANDLED
 
+    def _late_bulletin_leaving(self):
+        # A bulletin can appear after LoginHandler has already returned.
+        # The two ALAS aliases share a single close control here as well.
+        prior = self._bulletin_close_handoff
+        return (not self._login_flow.active and prior is not None
+                and self._live_oracle.input_dispatch_count == prior[1] and time.monotonic() <= prior[2])
+
+    def _wait_for_bulletin(self):
+        """Check the requested bulletin while it slides in. Never retarget a tap."""
+        from ..en_restart import BULLETIN_CLOSE, PACKAGE, bulletin_button
+
+        package = getattr(getattr(self.oracle, 'fingerprint', None), 'package', None)
+        if self._input_frame_refresher is None or package not in (PACKAGE, 'com.bilibili.azurlane'):
+            return
+        owner = geometry = None
+        generation = -1
+        for attempt in range(12):
+            if attempt:
+                time.sleep(.2)
+            reader = self._fresh_input_oracle()
+            if package == PACKAGE:
+                state, ui = reader._coherent_image_input_states()
+                button = bulletin_button(reader, state, ui)
+            else:
+                state = reader.read_state()
+                tag = 'overlay/bulletin/close'
+                button = reader._unique(state, tag)
+                if (state.snapshot.get('package') != package
+                        or state.snapshot.get('pid') != reader.fingerprint.expected_pid
+                        or button.path != BULLETIN_CLOSE or not button.actionable
+                        or type(button.raw.get('instance_id')) is not int
+                        or reader._blocking_rules(state, tag)):
+                    raise SemanticGateClosed('CN announcement is covered or incomplete')
+            current = (state.snapshot['pid'], state.scene_handle, button.raw['instance_id'],
+                       reader.input_dispatch_count)
+            if owner is not None and (current != owner or state.generation < generation):
+                raise SemanticGateClosed('announcement identity changed')
+            position = (button.bounds, button.point)
+            if state.generation > generation and position == geometry:
+                # LoginFlow reads the current immutable frame and handles
+                # alias suppression. The EN bridge still verifies a fresh
+                # exact point and the original server proof at dispatch.
+                return
+            owner, generation, geometry = current, state.generation, position
+        raise SemanticGateClosed('announcement close button did not settle')
+
     def _click_login(self, name):
         if name == "LOGIN_RETURN_INFO" and not self._login_flow.active:
             return UNHANDLED
@@ -142,7 +189,22 @@ class LoginAdapterPorts:
             self._login_flow.active and name in ("POPUP_CONFIRM", "GOTO_MAIN")
         ):
             try:
-                return self._login_flow.click(name)
+                if LOGIN_ACTION_TARGETS.get(name) == 'overlay/bulletin/close':
+                    if self._late_bulletin_leaving():
+                        raise SemanticGateClosed('announcement was already dismissed')
+                    self._wait_for_bulletin()
+                receipt = self._login_flow.click(name)
+                if not self._login_flow.active and receipt.semantic_id == 'overlay/bulletin/close':
+                    self._bulletin_close_handoff = (
+                        receipt, self._live_oracle.input_dispatch_count, time.monotonic() + 12.0)
+                return receipt
+            except SemanticInputBlocked as exc:
+                if (self._login_flow.active and name == 'GOTO_MAIN'
+                        and exc.semantic_id == 'event-list/page/back' and exc.blockers == ('new-ship',)):
+                    # No input reached the game. LoginHandler owns the next
+                    # GET_SHIP probe and must prove the full new surface.
+                    return None
+                raise
             except UnknownObservationError as exc:
                 raise AlasSemanticUnmapped(
                     "ALAS resource is not semantically mapped for input: {0}".format(

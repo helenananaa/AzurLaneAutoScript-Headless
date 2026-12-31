@@ -8,6 +8,35 @@ from alas_headless import SemanticGateClosed
 from tests.test_semantic_oracle_opsi_map_geometry import setup_map
 
 
+@pytest.mark.parametrize('label,table_name,cn', [
+    ('Northwest Passage A', 'Northwest Passage A', '西北航道A'),
+    ('Méditerranée C', 'Mediterranee C', '陆间海C'),
+    ('Mediterranee A', 'Mediterranee A', '陆间海A'),
+])
+@pytest.mark.parametrize('case', ['ok', 'other', 'unknown', 'duplicate', 'shape'])
+def test_en_map_uses_installed_zone_identity_and_shape(monkeypatch, case, label, table_name, cn):
+    from dataclasses import replace
+    import sys
+    from types import SimpleNamespace
+    backend, oracle = setup_map()
+    package = 'com.YoStarEN.AzurLane'
+    oracle.fingerprint = replace(oracle.fingerprint, package=package)
+    for data in (backend.ui, backend.snapshot, backend.buttons):
+        data['package'] = package
+    row = dict(en=table_name, cn=cn, shape='C4' if case == 'shape' else 'C3')
+    zones = {101: row}
+    if case == 'duplicate':
+        zones[102] = dict(row, cn='西北航道B')
+    monkeypatch.setitem(sys.modules, 'module.os.map_data', SimpleNamespace(DIC_OS_MAP=zones))
+    backend.ui['texts'][0]['text'] = label + ' - ' + ('Unknown' if case == 'unknown' else 'Safe Zone')
+    if case == 'ok':
+        assert oracle.operation_siren_map_geometry(cn, rows=3, columns=3).zone_name == cn
+    else:
+        with pytest.raises(SemanticGateClosed):
+            oracle.operation_siren_map_geometry('西北航道B' if case == 'other' else cn, rows=3, columns=3)
+    assert not backend.taps and not backend.swipes
+
+
 @pytest.mark.parametrize('title', [
     '东北航道A','东北航道A-安全海域','东北航道A-普通海域',
     ' 东北航道A - 危险海域 ','东北航道A-新增状态描述',

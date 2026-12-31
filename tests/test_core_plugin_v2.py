@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -281,7 +282,17 @@ def test_record_availability(tmp_path, instance, case, expected):
 
 
 @pytest.fixture
-def managed(instance, tmp_path, monkeypatch):
+def managed_ports():
+    # The endpoint lock spans independent ALAS roots on the same host. Keep
+    # two disposable loopback ports reserved without running a listener.
+    with socket.socket() as cn, socket.socket() as en:
+        for endpoint in (cn, en):
+            endpoint.bind(("127.0.0.1", 0))
+        yield cn.getsockname()[1], en.getsockname()[1]
+
+
+@pytest.fixture
+def managed(instance, tmp_path, monkeypatch, managed_ports):
     class Morning(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -299,7 +310,7 @@ def managed(instance, tmp_path, monkeypatch):
             path = directory / "manifest.json"
             root = shutil.copytree(Path(read(path)["alas_root"]), tmp_path / "independent")
             write(path, {**read(path), "alas_root": str(root)})
-        complete(ManagedInstance(key, directory), project="queue" + str(idx), port=53901 + idx)
+        complete(ManagedInstance(key, directory), project="queue" + str(idx), port=managed_ports[idx])
         profile = Profile(key, "alas", f"private-account-{idx}")
         driver = factory(profile, {"bundle": str(directory)})
         fake = ExampleGame(key, clock)

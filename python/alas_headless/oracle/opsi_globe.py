@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import math
 from typing import Tuple
+from .opsi_zones import EN_MARKINGS, EN_SPECIAL_ZONES, en_zone_row
+from .opsi_file_selector import file_title, search_profile, verify_local_inputs
 from .contracts import (
     ActionReceipt,
     Bounds,
@@ -13,31 +15,49 @@ from .contracts import (
     Point,
     UiState,
 )
+from .errors import SemanticReadUnavailable
 from .errors import SemanticGateClosed, SemanticTargetMissing, SemanticViewportReanchorRequired, SemanticGlobeSelectionMissed, SemanticInputBlocked, SemanticTargetNotActionable
 
 
 class OpsiGlobeOracle:
     """Opsi globe operations sharing the oracle frame and input boundary."""
 
-    def _en_exploration(self):
+    def _en_globe_profile(self):
         if getattr(getattr(self, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane":
             from ..adapter.en_restart import current_profile
             from ..adapter.task_lifecycle import current_semantic_task
             profile = current_profile.get()
-            if (profile and profile.active_command == current_semantic_task() == "opsi_explore"
+            if (profile and profile.active_command and profile.active_command == current_semantic_task()
                     and profile.verified_pid and profile.verified_pid == self.fingerprint.expected_pid):
                 return profile
         return None
 
-    def _en_file_overlay(self, ui, expected, area_pos):
-        """A zero-cost File Zones pin can cover the ordinary Caribbean D pin.
+    def _en_exploration(self):
+        profile = self._en_globe_profile()
+        if profile and profile.active_command in ("opsi_explore", "opsi_stronghold"):
+            return profile
+        return None
 
-        Retain the original intent for ALAS' zone_has_safe selector. This
-        overlay proves neither the name of the underlying zone nor entry.
-        """
-        profile = self._en_exploration()
-        if not profile or expected != "卡利比安海D" or tuple(area_pos) != (378, 77):
+    def _en_file_overlay(self, ui, expected, area_pos):
+        """A zero-cost file overlay never proves a destination or permits zone entry."""
+        profile = search_profile(self)
+        if not profile or profile.pending_file_pin is not None or not self._en_file_panel(ui):
             return False
+        if profile.active_command == 'opsi_stronghold':
+            from .opsi_file_selector import stronghold_pin
+            verify_local_inputs(profile, 1)
+            pin = stronghold_pin(expected, ui.generation, area_pos, profile.verified_pid)
+            if pin is None:
+                return False
+            profile.pending_file_pin = pin
+            return True
+        # Explore uses its own zone_has_safe route.
+        if profile.active_command == 'opsi_explore' and expected == '卡利比安海D' and tuple(area_pos) == (378, 77):
+            profile.pending_file_pin = (expected, ui.generation)
+            return True
+        return False
+
+    def _en_file_panel(self, ui):
         root = "SVFloatPanel(Clone)/point/line/bg/"
 
         def texts(path):
@@ -46,13 +66,16 @@ class OpsiGlobeOracle:
                     and not t.truncated and t.bounds is not None]
 
         cost = texts("enter/cost/Text")
-        if (profile.pending_file_pin is not None or ui.skipped_count or ui.image_truncated
-                or texts("title/name/subText") != ["File Zones"]
-                or texts("icon/marking/Text") != ["File Zones"]
-                or len(cost) != 1 or not re.fullmatch(r"[0-9]+/0", cost[0])):
+        label = file_title(self)
+        if label == '档案海域' and (ui.snapshot.get('text_truncated') is not False
+                              or ui.snapshot.get('toggle_truncated') is not False
+                              or ui.snapshot.get('pid') != self.fingerprint.expected_pid):
             return False
-        profile.pending_file_pin = (expected, ui.generation)
-        return True
+        return (self.fingerprint.package in ("com.YoStarEN.AzurLane", "com.bilibili.azurlane")
+                and not ui.skipped_count and not ui.image_truncated
+                and texts("title/name/subText") == [label]
+                and texts("icon/marking/Text") == [label]
+                and len(cost) == 1 and re.fullmatch(r"[0-9]+/0", cost[0]) is not None)
 
     @staticmethod
     def _globe_reset_days(text: str, *, en=False) -> int:
@@ -75,10 +98,9 @@ class OpsiGlobeOracle:
         if self.fingerprint.package != "com.YoStarEN.AzurLane":
             return text
         # ALAS' shared globe ports use the CN labels for the zone type.
-        labels = {"Secured": "安全海域", "Explorable": "普通海域", "File Zones": "档案海域"}
-        if text not in labels:
+        if text not in EN_MARKINGS:
             raise SemanticGateClosed("unreviewed EN zone type: " + text)
-        return labels[text]
+        return EN_MARKINGS[text]
 
     def click_operation_siren_globe(self) -> ActionReceipt:
         """Open the world map from a proven Operation Siren local map."""
@@ -128,7 +150,7 @@ class OpsiGlobeOracle:
             path=target.path,
         )
 
-    def _operation_siren_globe_zone_name_from_ui(self, ui_state: UiState) -> str:
+    def _operation_siren_globe_zone_name_from_ui(self, ui_state: UiState, *, marking=None) -> str:
         path = "SVFloatPanel(Clone)/point/line/bg/title/name/subText"
         matches = tuple(
             text
@@ -152,12 +174,7 @@ class OpsiGlobeOracle:
                 return "档案海域"
             # Native globe selection passes zone.cn as the expected identity,
             # even when the local map reader uses the English zone title.
-            from module.os.map_data import DIC_OS_MAP
-            matches = [row["cn"] for row in DIC_OS_MAP.values()
-                       if row["en"] == zone_name.replace("é", "e")]
-            if len(matches) != 1:
-                raise SemanticGateClosed("unrecognized EN globe zone: " + zone_name)
-            return matches[0]
+            return en_zone_row(decorated, marking=marking)["cn"]
         return zone_name
 
     def operation_siren_globe_state(self) -> OperationSirenGlobeState:
@@ -202,13 +219,13 @@ class OpsiGlobeOracle:
                 )
             return re.sub(r"<[^>]*>", "", matches[0].text).strip()
 
-        zone_name = self._operation_siren_globe_zone_name_from_ui(ui_state)
         # The globe pin decorates the canonical zone name with its current
         # state (for example ``NA海域西北D-安全海域``).  ALAS owns
         # zone resolution and its Zone table contains the undecorated name,
         # just like the local-map OCR path after it removes the same suffix.
         # Keep the typed boundary equivalent by exposing only that base name.
         zone_type = self._globe_zone_label(suffix("SVFloatPanel(Clone)/point/line/bg/icon/marking/Text"))
+        zone_name = self._operation_siren_globe_zone_name_from_ui(ui_state, marking=zone_type)
         if self.fingerprint.package == "com.YoStarEN.AzurLane" and "档案海域" in (zone_name, zone_type):
             from ..adapter.task_lifecycle import current_semantic_task
             profile = self._en_exploration()
@@ -273,6 +290,10 @@ class OpsiGlobeOracle:
             or any(re.fullmatch(r"[0-9]+", value) is None for value in integer_values)
         ):
             raise SemanticGateClosed("operation siren globe summary is malformed")
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            levels = {"塞壬要塞": (7,), "深渊海域": range(3, 7), "隐秘海域": range(1, 7), "未知海域": (7,)}
+            if zone_type in levels and int(danger) not in levels[zone_type]:
+                raise SemanticGateClosed("EN special zone hazard does not match the selected type")
         if zone_type == "塞壬要塞":
             stronghold_images = {
                 "SVFloatPanel(Clone)/point/line/bg/icon": "daxuanwo",
@@ -289,13 +310,11 @@ class OpsiGlobeOracle:
                     image
                     for image in ui_state.images
                     if image.path.endswith(path)
-                    and image.sprite == sprite
                     and image.active_in_hierarchy
                     and image.active_and_enabled
-                    and not image.truncated
-                    and image.bounds is not None
                 )
-                if len(matches) != 1:
+                if (len(matches) != 1 or matches[0].sprite != sprite
+                        or matches[0].truncated or matches[0].bounds is None):
                     raise SemanticGateClosed(
                         "operation siren stronghold marker is absent or ambiguous"
                     )
@@ -343,6 +362,8 @@ class OpsiGlobeOracle:
     def operation_siren_globe_unpin(self, *, precondition_oracle=None) -> OperationSirenGlobeSwipeReceipt:
         """Dismiss one exact selected-zone pin with its required short drag."""
 
+        if self._swipe is None:
+            raise SemanticGateClosed("operation siren globe swipe backend is absent")
         source = self if precondition_oracle is None else precondition_oracle
         # Camera/panel easing can briefly cover every exported native anchor.
         # Retry only complete observation before input. The gesture and its
@@ -363,15 +384,29 @@ class OpsiGlobeOracle:
             if foreground != self.fingerprint.component:
                 raise SemanticGateClosed('game activity is not top-resumed before globe unpin: ' + foreground)
             # The explicit check above owns this adjacent state read.
-            blockers = self._blocking_rules(self.read_state(check_foreground=False), 'os/globe/map')
+            adjacent = self.read_state(check_foreground=False)
+            blockers = self._blocking_rules(adjacent, 'os/globe/map')
             if blockers:
+                names = tuple(rule.blocker_id for rule in blockers)
+                profile = self._en_exploration()
+                if (profile and profile.active_command == 'opsi_stronghold' and not profile.pending_file_pin
+                        and isinstance(blockers, tuple) and names
+                        and all(name in ('loading', 'guild-message') for name in names)
+                        and adjacent.snapshot.get('pid') == profile.verified_pid
+                        and adjacent.snapshot.get('package') == self.fingerprint.package
+                        and adjacent.generation >= ui_state.generation):
+                    # The immutable projection was clear but the next live
+                    # state is covered. Never reuse its old drag segments.
+                    cover = SemanticInputBlocked('os/globe/zone/unpin', adjacent.generation,
+                                                 names, observed_state=adjacent)
+                    return ui_state, candidates, cover
                 raise SemanticGateClosed(
                     'operation siren globe is obscured before unpin: foreground='
-                    + foreground + '; blockers='
-                    + ','.join(rule.blocker_id for rule in blockers))
-            return ui_state, candidates
+                    + foreground + '; blockers=' + ','.join(names))
+            return ui_state, candidates, None
 
-        ui_state, candidates = self._retry_transition_read(prepare)
+        ui_state, candidates, cover = self._retry_transition_read(prepare)
+        ui_state, candidates = self._settle_search_pin(ui_state, candidates, cover=cover)
         # Unknown path proofs remain outside the read retry. Each native
         # candidate must still own its complete segment before one gesture.
         for start, end in candidates:
@@ -379,9 +414,14 @@ class OpsiGlobeOracle:
                 break
         else:
             raise SemanticGateClosed('globe unpin path is outside the owned plane')
-        pin_path = "SVFloatPanel(Clone)/point"
         foreground = self._foreground_component()
-        blockers = self._blocking_rules(self.read_state(check_foreground=False), 'os/globe/map')
+        final = self.read_state(check_foreground=False)
+        blockers = self._blocking_rules(final, 'os/globe/map')
+        if foreground == self.fingerprint.component and blockers:
+            profile = self._en_exploration()
+            if profile and profile.active_command == 'opsi_stronghold' and not profile.pending_file_pin:
+                raise SemanticInputBlocked('os/globe/zone/unpin', final.generation,
+                                           tuple(r.blocker_id for r in blockers), observed_state=final)
         if foreground != self.fingerprint.component or blockers:
             raise SemanticGateClosed(
                 'globe changed after unpin drag proof: foreground=' + foreground
@@ -393,17 +433,14 @@ class OpsiGlobeOracle:
         for _ in range(16):
             self._sleep(0.25)
             after = self.read_ui_state(check_foreground=False)
-            remaining = tuple(image for image in after.images
-                              if image.path.endswith(pin_path) and image.active_in_hierarchy)
+            remaining = self._active_globe_pins(after)
             if after.generation > ui_state.generation and not remaining:
                 # Selecting another zone can briefly hide this panel too.
                 # Match ALAS' one-second absence confirmation, then require
                 # another fresh generation rather than accepting that gap.
                 self._sleep(1.0)
                 settled = self.read_ui_state()
-                if settled.generation <= after.generation or any(
-                        image.path.endswith(pin_path) and image.active_in_hierarchy
-                        for image in settled.images):
+                if settled.generation <= after.generation or self._active_globe_pins(settled):
                     continue
                 if not self.operation_siren_globe_visible():
                     # Pin and globe publication can settle on different ticks.
@@ -412,31 +449,137 @@ class OpsiGlobeOracle:
                     continue
                 return OperationSirenGlobeSwipeReceipt(
                     "os/globe/zone/unpin", ui_state.generation, settled.generation, start, end, duration_ms)
+        self._check_unchanged_search_pin(ui_state, start, end)
         raise SemanticGateClosed("operation siren selected-zone unpin was not proven; no repeated drag")
+
+    @staticmethod
+    def _active_globe_pins(ui):
+        # A partial projection may omit the selected pin. Even two advancing
+        # generations do not prove its absence when either view is incomplete.
+        if ui.image_truncated or ui.skipped_count:
+            raise SemanticGateClosed("operation siren globe pin observation is incomplete")
+        return tuple(image for image in ui.images if image.active_in_hierarchy
+                     and image.path.endswith("SVFloatPanel(Clone)/point"))
+
+    def _settle_search_pin(self, ui, candidates, *, cover=None):
+        """Do not start an EN search drag during the selected panel's opening animation."""
+        profile = self._en_exploration()
+        if not profile or profile.active_command != 'opsi_stronghold' or profile.pending_file_pin:
+            if cover is not None:
+                raise SemanticGateClosed('globe search owner changed under cover')
+            return ui, candidates
+
+        def selection(frame):
+            root = 'SVFloatPanel(Clone)/point/line/bg'
+            values = []
+            for suffix in ('/title/name/subText', '/icon/marking/Text'):
+                matches = [t for t in frame.texts if t.active_in_hierarchy and t.path.endswith(root + suffix)]
+                if (len(matches) != 1 or matches[0].truncated or not matches[0].active_and_enabled
+                        or not matches[0].bounds or not matches[0].text.strip()):
+                    raise SemanticGateClosed('globe search pin identity is incomplete')
+                values.append(matches[0].text)
+            return tuple(values)
+
+        def layout(frame, paths):
+            pins = self._active_globe_pins(frame)
+            panels = [i for i in frame.images if i.active_in_hierarchy
+                      and i.path.endswith('SVFloatPanel(Clone)/point/line/bg')]
+            if (len(pins) != 1 or len(panels) != 1 or not panels[0].active_and_enabled
+                    or panels[0].truncated or not panels[0].bounds):
+                raise SemanticGateClosed('globe search pin layout is incomplete')
+            return pins[0].sprite, pins[0].bounds, panels[0].bounds, frozenset(paths)
+
+        identity, previous = selection(ui), layout(ui, candidates)
+        inputs = self.input_dispatch_count
+        obstructed = cover
+        if cover is not None:
+            previous = None
+        for _ in range(8 if cover is not None else 4):
+            # A clear plane can already be published while the panel moves.
+            # Require a second settled observation before the live path proof.
+            self._sleep(.5)
+            reader, state, fresh = profile.bridge.frame()
+            if (fresh.generation != state.generation or fresh.generation <= ui.generation
+                    or cover is not None and (fresh.generation <= cover.generation
+                                             or state.scene_handle != cover.observed_state.scene_handle)):
+                raise SemanticGateClosed('globe search pin did not advance coherently')
+            if (state.snapshot.get('pid') != profile.verified_pid
+                    or state.snapshot.get('package') != self.fingerprint.package
+                    or self.input_dispatch_count != inputs or profile.active_command != 'opsi_stronghold'
+                    or profile.pending_file_pin):
+                raise SemanticGateClosed('globe search owner changed before unpin')
+            if selection(fresh) != identity:
+                raise SemanticGateClosed('globe search selection changed before unpin')
+            blockers = reader._blocking_rules(state, 'os/globe/map')
+            if blockers:
+                if not isinstance(blockers, tuple):
+                    raise SemanticGateClosed('globe search blocker identity is incomplete')
+                names = tuple(rule.blocker_id for rule in blockers)
+                obstructed = SemanticInputBlocked('os/globe/zone/unpin', state.generation,
+                                                  names, observed_state=state)
+                if any(name not in ('loading', 'guild-message') for name in names):
+                    raise obstructed
+                # Only wait for a transient cover; never dismiss it here. Its
+                # anchors and all earlier clear samples are no longer usable.
+                previous, ui = None, fresh
+                continue
+            current, paths = reader._operation_siren_globe_unpin_targets()
+            if current.generation != fresh.generation:
+                raise SemanticGateClosed('globe search pin and anchors are not coherent')
+            observed = layout(current, paths)
+            if observed == previous:
+                return current, paths
+            previous, ui = observed, current
+        if obstructed is not None:
+            raise obstructed
+        raise SemanticGateClosed('globe search pin did not settle before unpin')
+
+    def _check_unchanged_search_pin(self, before, start, end):
+        """Only an unchanged, healthy EN scan may yield to ALAS without re-dragging."""
+        from .errors import SemanticNavigationPending
+
+        profile = self._en_exploration()
+        if not profile or profile.active_command != 'opsi_stronghold' or profile.pending_file_pin:
+            return
+        expected = self._operation_siren_globe_zone_name_from_ui(before)
+        kinds = [t for t in before.texts if t.active_in_hierarchy
+                 and t.path.endswith('SVFloatPanel(Clone)/point/line/bg/icon/marking/Text')]
+        if (len(kinds) != 1 or kinds[0].truncated or not kinds[0].bounds or not kinds[0].active_and_enabled
+                or before.skipped_count or before.image_truncated):
+            return
+        kind = self._globe_zone_label(kinds[0].text.strip())
+        generation = before.generation
+        for _ in range(2):
+            self._sleep(.2)
+            reader, state, ui = profile.bridge.frame()
+            if (state.generation != ui.generation or ui.generation <= generation
+                    or ui.skipped_count or ui.image_truncated
+                    or state.snapshot.get('pid') != profile.verified_pid
+                    or state.snapshot.get('package') != self.fingerprint.package
+                    or reader._blocking_rules(state, 'os/globe/map')
+                    or not reader.operation_siren_globe_visible()
+                    or self._foreground_component() != self.fingerprint.component):
+                return
+            pin = reader.operation_siren_globe_state()
+            if (pin.zone_name, pin.zone_type) != (expected, kind):
+                return
+            generation = ui.generation
+        raise SemanticNavigationPending(
+            'os/globe/zone/unpin', dict(zone=expected, generation=before.generation,
+                                         start=list(start), end=list(end)), generation,
+            f'要塞搜索仍停在{expected}，已核实原海域，未重复拖动')
 
     def _operation_siren_globe_unpin_targets(self):
         """Read the exact pin and existing native anchors without input."""
         self.operation_siren_globe_state()
         ui_state = self.read_ui_state(check_foreground=False)
-        pin_path = "SVFloatPanel(Clone)/point"
-        pins = tuple(
-            image
-            for image in ui_state.images
-            if image.name == "point"
-            and image.path.endswith(pin_path)
-            and image.sprite
-            in {"click_point_safe", "click_point_danger", "click_point_normal"}
-            and image.active_in_hierarchy
-            and image.active_and_enabled
-            and not image.truncated
-            and image.bounds is not None
-        )
-        if len(pins) != 1:
+        pins = self._active_globe_pins(ui_state)
+        if (len(pins) != 1 or pins[0].name != "point"
+                or pins[0].sprite not in {"click_point_safe", "click_point_danger", "click_point_normal"}
+                or not pins[0].active_and_enabled or pins[0].truncated or pins[0].bounds is None):
             raise SemanticGateClosed(
                 "operation siren selected-zone pin is absent or ambiguous"
             )
-        if self._swipe is None:
-            raise SemanticGateClosed("operation siren globe swipe backend is absent")
         geometry = ui_state.snapshot.get("globe_geometry", {})
         if (geometry.get("status") != 1 or geometry.get("truncated") is not False
                 or geometry.get("error_count") != 0
@@ -487,6 +630,21 @@ class OpsiGlobeOracle:
                 if (all(Bounds(20, 220, 980, 620).contains(Point(*p))
                         and not pins[0].bounds.contains(Point(*p)) for p in (end, next_end))):
                     outside.append((end, next_end))
+            # On the translated globe the floating panel can extend back
+            # towards one candidate as it settles. Prefer the already
+            # projected segment entirely beyond the opposite edge of the
+            # selected pin. This creates no new gesture or fallback.
+            if self.fingerprint.package == 'com.YoStarEN.AzurLane' and len(outside) > 1:
+                panels = [i.bounds for i in ui_state.images
+                          if i.path.endswith('SVFloatPanel(Clone)/point/line/bg')
+                          and i.active_in_hierarchy and i.active_and_enabled
+                          and i.bounds and not i.truncated]
+                pin = pins[0].bounds
+                if len(panels) == 1:
+                    if panels[0].bottom < pin.top:
+                        outside.sort(key=lambda pair: min(p[1] for p in pair) <= pin.bottom)
+                    elif panels[0].top > pin.bottom:
+                        outside.sort(key=lambda pair: max(p[1] for p in pair) >= pin.top)
             candidates = outside + candidates
         return ui_state, candidates
 
@@ -655,6 +813,9 @@ class OpsiGlobeOracle:
                 return ActionReceipt('os/globe/zone/file-overlay', ui.generation,
                                      Point(x, y), Bounds(x, y, x, y), record['path'])
             if name != expected_zone_name:
+                if name == "档案海域" and self._en_file_panel(candidate):
+                    from .errors import SemanticFileZoneOverlay
+                    raise SemanticFileZoneOverlay(f'档案海域遮挡了{expected_zone_name}，无法确认实际海域，未进入')
                 raise SemanticGateClosed('native zone selection resolved a different zone: ' + name)
             return ActionReceipt('os/globe/zone/select', ui.generation,
                                  Point(x, y), Bounds(x, y, x, y), record['path'])
@@ -663,7 +824,8 @@ class OpsiGlobeOracle:
             'native zone input produced no pin: ' + repr({
                 'zone': expected_zone_name, 'area_pos': list(area_pos),
                 'input_generation': ui.generation, 'proof_generation': proof_generation,
-                'input_point': [x, y]}))
+                'input_point': [x, y]}),
+            unselected=('os/globe/zone/select', ui.generation, proof_generation))
 
     def _prove_unselected_globe_after_input(self, input_generation: int) -> int:
         # The original ALAS pin loop retries a missed selection. Only hand
@@ -786,7 +948,8 @@ class OpsiGlobeOracle:
                 'zone': expected_zone_name, 'zone_id': zone_id,
                 'input_generation': ui.generation, 'proof_generation': proof_generation,
                 'input_point': [x, y],
-                'port_path': marker['path'], 'port_anchor': anchor}))
+                'port_path': marker['path'], 'port_anchor': anchor}),
+            unselected=('os/globe/port/select', ui.generation, proof_generation))
 
     def click_operation_siren_globe_zone(
         self,
@@ -991,9 +1154,23 @@ class OpsiGlobeOracle:
         """Enter the exact currently pinned Operation Siren zone."""
 
         pinned = self.operation_siren_globe_state()
-        profile = self._en_exploration()
+        profile = search_profile(self)
         if profile and (pinned.zone_type == "档案海域" or profile.pending_file_pin):
-            raise SemanticGateClosed("EN exploration cannot enter an unresolved file overlay")
+            raise SemanticGateClosed("exploration cannot enter an unresolved file overlay")
+        if self.fingerprint.package == 'com.bilibili.azurlane':
+            from ..adapter.task_lifecycle import current_semantic_task
+            if (current_semantic_task() == 'opsi_stronghold'
+                    and (not getattr(pinned, 'zone_type', None) or pinned.zone_type == '档案海域')):
+                raise SemanticGateClosed("stronghold search cannot enter an unresolved file overlay")
+        if (self.fingerprint.package == "com.YoStarEN.AzurLane" and pinned.zone_type == "未知海域"
+                and expected_zone_name != "核心区前哨站"):
+            raise SemanticGateClosed("EN Arbiter entrance requires the named forward base")
+        if (self.fingerprint.package == "com.YoStarEN.AzurLane" and pinned.zone_type in EN_SPECIAL_ZONES
+                and (not expected_zone_name or expected_pin is None)):
+            raise SemanticGateClosed("EN special zone entrance requires the selected zone, type and hazard")
+        if (self.fingerprint.package == "com.YoStarEN.AzurLane" and pinned.zone_type in EN_SPECIAL_ZONES
+                and self._globe_zone_lock_visible(self.read_ui_state())):
+            raise SemanticGateClosed("EN special zone is locked")
         if expected_zone_name is not None and pinned.zone_name != expected_zone_name:
             raise SemanticGateClosed('operation siren pinned zone changed before entrance')
         if expected_pin is not None and (pinned.zone_type, pinned.danger_level) != expected_pin:
@@ -1046,12 +1223,17 @@ class OpsiGlobeOracle:
 
     def operation_siren_globe_zone_locked(self) -> bool:
         self.operation_siren_globe_state()
-        ui = self.read_ui_state()
+        return self._globe_zone_lock_visible(self.read_ui_state())
+
+    def _globe_zone_lock_visible(self, ui):
+        if ui.skipped_count or ui.snapshot.get("text_truncated") is not False:
+            raise SemanticGateClosed('operation siren zone lock observation is incomplete')
         values = [v for v in ui.texts if v.active_in_hierarchy and v.active_and_enabled
                   and v.path.endswith('SVFloatPanel(Clone)/point/line/bg/lock/Text')]
         if not values:
             return False
-        if len(values) != 1 or values[0].truncated or values[0].text != '周边海域未压制':
+        lock = 'Secure Nearby Zones' if self.fingerprint.package == 'com.YoStarEN.AzurLane' else '周边海域未压制'
+        if len(values) != 1 or values[0].truncated or values[0].text != lock:
             raise SemanticGateClosed('operation siren zone lock reason is unsupported')
         return True
 
@@ -1061,9 +1243,14 @@ class OpsiGlobeOracle:
         pinned = self.operation_siren_globe_state()
         state = self.read_state()
         target = self._unique(state, "os/globe/zone-switch")
-        profile = self._en_exploration()
+        profile = search_profile(self)
         if profile and profile.pending_file_pin:
+            if profile.active_command == 'opsi_stronghold':
+                from .opsi_file_selector import verify_search_pin
+                verify_search_pin(profile, profile.pending_file_pin)
+                verify_local_inputs(profile, 1)
             if (pinned.zone_type != "档案海域" or target.raycast_top is False
+                    or state.generation <= profile.pending_file_pin[1]
                     or self._blocking_rules(state, "os/globe/zone-switch")):
                 raise SemanticGateClosed("EN file overlay switch is covered or changed")
         if not (
@@ -1087,6 +1274,32 @@ class OpsiGlobeOracle:
             bounds=target.bounds,
             path=target.path,
         )
+
+    def en_file_selector_ready(self, ui):
+        """The zone selector mask can mount before its children."""
+        return self._en_zone_selector_ready(ui, file_title(self))
+
+    def _en_zone_selector_ready(self, ui, selected):
+        root = 'SVFloatPanel(Clone)/select_mask/marking/'
+        labels = [t for t in ui.texts if t.active_in_hierarchy
+                  and root + 'toggles/' in t.path and t.path.endswith('/Text')]
+        toggles = [t for t in ui.toggles if t.active_in_hierarchy and root + 'toggles/' in t.path]
+        if len(labels) < 2 or len(labels) != len(toggles):
+            return False
+        header = [t for t in ui.texts if t.active_in_hierarchy and t.path.endswith(root + 'Text')]
+        if (len(header) != 1 or header[0].truncated or not header[0].active_and_enabled
+                or not header[0].bounds or header[0].text != selected
+                or sum(t.checked for t in toggles) != 1):
+            raise SemanticGateClosed('EN file selector owner is ambiguous')
+        for label in labels:
+            matches = [t for t in toggles if t.path == label.path.removesuffix('/Text')
+                       and t.bounds == label.bounds and t.point and t.bounds and t.bounds.contains(t.point)]
+            if (label.truncated or not label.active_and_enabled or len(matches) != 1
+                    or not matches[0].active_and_enabled or not matches[0].interactable
+                    or matches[0].checked != (label.text == selected)
+                    or matches[0].raycast_top is False):
+                raise SemanticGateClosed('EN file selector control changed')
+        return True
 
     def operation_siren_globe_zone_types(self) -> Tuple[str, ...]:
         """Return the exact ALAS zone types offered by the open selector."""
@@ -1124,35 +1337,71 @@ class OpsiGlobeOracle:
         )
         names = tuple(self._globe_zone_label(t.text.strip()) for t in labels)
         if not names or any(name not in display_to_type for name in names):
-            raise SemanticGateClosed("operation siren zone-type label is unknown")
+            raise SemanticReadUnavailable("operation siren zone-type label is unknown")
         normalized = tuple(display_to_type[name] for name in names)
         if len(set(normalized)) != len(normalized):
             raise SemanticGateClosed("operation siren zone-type selector is ambiguous")
         return normalized
 
     def click_operation_siren_globe_zone_type(
-        self, expected_type: str
+        self, expected_type: str, *, expected_options=None, minimum_generation=None
     ) -> ActionReceipt:
         """Select one exact typed alternative from the open zone selector."""
 
-        profile = self._en_exploration()
+        profile = search_profile(self)
         pending = profile.pending_file_pin if profile else None
+        if expected_options is not None and (not pending or profile.active_command != 'opsi_stronghold'):
+            raise SemanticGateClosed("EN file selector has no pending search")
         if pending and expected_type not in ("SAFE", "DANGEROUS"):
             raise SemanticGateClosed("EN file overlay requires an ordinary zone")
+        if (pending and getattr(profile, 'active_command', None) == 'opsi_stronghold'
+                and (expected_options is None or minimum_generation is None)):
+            raise SemanticGateClosed('EN file selector needs the current fully observed stronghold search menu')
         if expected_type not in {
             "DANGEROUS", "SAFE", "OBSCURE", "ABYSSAL", "STRONGHOLD", "ARCHIVE"
         }:
             raise SemanticGateClosed("operation siren zone type is malformed")
-        if expected_type not in self.operation_siren_globe_zone_types():
+        options = self.operation_siren_globe_zone_types()
+        if expected_type not in options:
             raise SemanticGateClosed("operation siren zone type is unavailable")
+        special_zone = None
+        search_menu = None
         if pending:
             # The selector can animate while foreground checks run. Bind the
             # mask, label, toggle and blockers to one fresh EN projection.
             reader, state, ui_state = profile.bridge.frame()
+            if minimum_generation is not None:
+                for _ in range(5):
+                    if state.generation != ui_state.generation or ui_state.generation > minimum_generation:
+                        break
+                    self._sleep(.1)
+                    reader, state, ui_state = profile.bridge.frame()
+            if expected_options is not None:
+                from .opsi_file_selector import settle_search_menu
+                search_menu, reader, state, ui_state = settle_search_menu(
+                    self, profile, pending, expected_options, minimum_generation, reader, state, ui_state)
             if (ui_state.generation <= pending[1] or state.generation != ui_state.generation
                     or expected_type not in reader.operation_siren_globe_zone_types()
                     or reader._blocking_rules(state, "os/globe/zone-switch")):
                 raise SemanticGateClosed("EN file selector is blocked or stale")
+        elif (self.fingerprint.package == "com.YoStarEN.AzurLane"
+              and set(options).intersection(("STRONGHOLD", "OBSCURE", "ABYSSAL"))):
+            owner = self._en_globe_profile()
+            if not owner:
+                raise SemanticGateClosed("EN zone selector has no current task")
+            reader, state, ui_state = owner.bridge.frame()
+            if (state.generation != ui_state.generation
+                    or state.snapshot.get("pid") != owner.verified_pid
+                    or state.snapshot.get("package") != self.fingerprint.package
+                    or reader._blocking_rules(state, "os/globe/zone-switch")
+                    or set(reader.operation_siren_globe_zone_types()) != set(options)):
+                raise SemanticGateClosed("EN special zone selector changed")
+            selected = reader.operation_siren_globe_state()
+            special_zone = selected.zone_name
+            marking = next((label for label, kind in EN_MARKINGS.items() if kind == selected.zone_type), None)
+            if (not marking or not reader._en_zone_selector_ready(ui_state, marking)
+                    or selected.zone_type == '档案海域'):
+                raise SemanticGateClosed("EN special zone selector is incomplete")
         else:
             ui_state = self.read_ui_state()
         type_to_labels = {
@@ -1183,24 +1432,46 @@ class OpsiGlobeOracle:
             (target.bounds.left + target.bounds.right) / 2.0,
             (target.bounds.top + target.bounds.bottom) / 2.0,
         )
-        if pending:
+        if pending or special_zone:
             controls = [toggle for toggle in ui_state.toggles
                         if toggle.path == target.path.removesuffix("/Text")
                         and toggle.active_in_hierarchy and toggle.active_and_enabled
                         and toggle.bounds and toggle.bounds.contains(point)]
             if (len(controls) != 1 or not controls[0].interactable or controls[0].checked
                     or controls[0].raycast_top is False):
-                raise SemanticGateClosed("EN file selector lacks an available matching toggle")
+                raise SemanticGateClosed("EN zone selector lacks an available matching toggle")
+            if expected_options is not None or special_zone:
+                point = controls[0].point
+                if (not point or not target.bounds.contains(point)
+                        or not 0 <= round(point.x) < self.fingerprint.width
+                        or not 0 <= round(point.y) < self.fingerprint.height):
+                    raise SemanticGateClosed('EN zone selector has no exact control point')
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("game activity changed before zone-type input")
         self._tap(int(round(point.x)), int(round(point.y)))
+        if search_menu is not None:
+            receipt = ActionReceipt('os/globe/zone-type/' + expected_type.lower(),
+                                    ui_state.generation, point, target.bounds, target.path)
+            return search_menu.settle(self, receipt, type_to_labels[expected_type])
         for _ in range(12):
             self._sleep(0.25)
+            after_reader = self
+            if special_zone:
+                after_reader, state, current = owner.bridge.frame()
+                if (state.generation != current.generation or state.snapshot.get('pid') != owner.verified_pid
+                        or state.snapshot.get('package') != self.fingerprint.package):
+                    raise SemanticGateClosed("EN zone selector observation changed")
+                if (state.generation <= ui_state.generation
+                        or after_reader.observation_target_present("os/globe/zone-type-mask")
+                        or after_reader._blocking_rules(state, "os/globe/zone-switch")):
+                    continue
             try:
-                after = self.operation_siren_globe_state()
+                after = after_reader.operation_siren_globe_state()
             except SemanticGateClosed:
                 continue
             if after.zone_type in type_to_labels[expected_type]:
+                if special_zone and after.zone_name != special_zone:
+                    raise SemanticGateClosed("EN selected zone identity did not match")
                 if pending:
                     if after.zone_name != pending[0] or self.read_state().generation <= ui_state.generation:
                         raise SemanticGateClosed("EN file selector resolved another zone")

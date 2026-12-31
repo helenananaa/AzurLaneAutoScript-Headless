@@ -33,6 +33,27 @@ def test_known_tip_requires_exact_pending_owner_and_post_input_generation(drift)
     assert not b.taps
 
 
+@pytest.mark.parametrize('text,matched', [
+    ("You can't hold any more Oil. Unable to accept commission", True),
+    ("You can't hold any more Oil. Unable to collect rewards", False),
+    ("石油已经达到上限无法接受委托", False),
+])
+def test_en_start_oil_notice_is_process_specific_and_input_free(text, matched):
+    from dataclasses import replace
+    b, o, _ = pending()
+    package = 'com.YoStarEN.AzurLane'
+    o.fingerprint = replace(o.fingerprint, package=package)
+    for part in (b.snapshot, b.buttons, b.ui):
+        part['package'] = package
+    for t in b.ui['texts']:
+        if t['path'].endswith('/maskDetail/detailPanel/btn/start/text'):
+            t['text'] = 'Start'
+    add_tip(b, '<color=white>' + text + '</color>')
+    gen = b.snapshot['generation']
+    assert o.commission_start_oil_rejection_generation(SIGNATURE, 0, gen - 1) == (gen if matched else None)
+    assert not b.taps
+
+
 def test_known_rejection_defers_without_waiting_or_repeating_accepted_start(monkeypatch):
     b, _, a, receipt = accepted_start(monkeypatch)
     add_tip(b)
@@ -44,6 +65,7 @@ def test_known_rejection_defers_without_waiting_or_repeating_accepted_start(monk
         with semantic_task_scope(session, 'commission'):
             a.commission_start_confirmed()
     assert caught.value.cause.rejection == 'client oil capacity'
+    assert '石油已达上限' in str(caught.value.cause)
     assert caught.value.cause.receipt == receipt
     assert a._action_ledger.remaining('commission.start') == 0
     assert len(b.taps) == 1

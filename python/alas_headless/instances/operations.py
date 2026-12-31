@@ -164,7 +164,10 @@ def root_info(backend):
 
 def _probe(item, backend, *, wait=False, benchmark=False):
     stable = time.monotonic() + (5 if wait else 0)
-    end = time.monotonic() + (32 if wait else 4)
+    # On a cold MuMu start the resource updater can hold the first Unity
+    # generation for over 30 s. Never accept that single frame as readiness.
+    cold_timeout = 150 if mumu_angle.supported(item) else 32
+    end = time.monotonic() + (cold_timeout if wait else 4)
     while True:
         pid = device.current_pid(backend)
         activity = _foreground(backend)

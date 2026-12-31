@@ -27,7 +27,7 @@ export function ModernOverview({ packet, controls, children }: { children?: Reac
       }
     >
       <div className="instance-page-rail-wrap">
-        <ModernRail data={data} controls={controls} mode={mode} taskCenter={!!children} />
+        <ModernRail data={data} controls={controls} mode={mode} />
         <ModernRailResizeHandle side={schedulerPosition} />
       </div>
       <div className="instance-page-main">

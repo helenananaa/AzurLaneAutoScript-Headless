@@ -11,6 +11,7 @@ from types import MappingProxyType
 from collections.abc import Mapping
 from typing import Any, Callable
 
+from ..oracle.errors import ObserverForwardRestored, SemanticFrameTransition
 from ..semantic_oracle import SemanticGateClosed, SemanticOracle
 from .errors import ExpiredFrameError, StaleFrameError
 from .ports import RuntimeHandlePort, SemanticFrameIdentity
@@ -256,10 +257,17 @@ class SemanticFrameClock:
                     if attempt < 29:
                         time.sleep(0.05)
                 if ui_state is None:
-                    raise SemanticGateClosed(
+                    raise SemanticFrameTransition(
                         "semantic frame mixes UI and state generations"
                     )
-            if self._oracle._foreground_component() != self._oracle.fingerprint.component:
+            try:
+                foreground = self._oracle._foreground_component()
+            except ObserverForwardRestored:
+                # The replacement transport must advance beyond every
+                # projection already obtained on the lost connection.
+                self._invalidated_generation = max(self._invalidated_generation or 0, state.generation)
+                raise
+            if foreground != self._oracle.fingerprint.component:
                 raise SemanticGateClosed("game activity is not top-resumed")
             fingerprint_after, pid_after = self._runtime_identity()
             if (
@@ -422,6 +430,7 @@ class _FrameBoundSemanticOracle(SemanticOracle):
         # The live oracle owns the one actual dispatch and its preflight.
         if self._input_dispatch_counter is None:
             return super()._dispatch_tap(x, y)
+        self._require_visible_tap(x, y)
         return self._tap_backend(x, y)
 
     def _dispatch_swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
@@ -558,9 +567,16 @@ class SemanticFrameReader:
             # Recheck the real activity at the actual input boundary, even if
             # the immutable observation still describes the previous page.
             self._clock.borrow(frame_id, require_fresh=True)
-            if live._foreground_component() != live.fingerprint.component:
-                raise SemanticGateClosed("game activity changed before semantic input")
-            result = action(*args)
+            try:
+                if live._foreground_component() != live.fingerprint.component:
+                    raise SemanticGateClosed("game activity changed before semantic input")
+                result = action(*args)
+            except ObserverForwardRestored:
+                # The peer can disappear during either foreground or PID
+                # verification. Discard any lease not already spent on input.
+                if self._clock.current_frame_id == frame_id:
+                    self._clock.invalidate(frame_id)
+                raise
             input_completed = True
             return result
 

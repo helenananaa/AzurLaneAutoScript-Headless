@@ -84,6 +84,14 @@ from .resources import (
 class CoreAdapterPorts:
     """Core ports on the shared adapter context."""
 
+    _direct_action_sink: Optional[Callable[[str, ActionReceipt], None]] = None
+
+    def _record_direct_action(self, task: str, receipt: ActionReceipt) -> ActionReceipt:
+        """Report an input made by a native helper outside the normal click wrapper."""
+        if self._direct_action_sink is not None and not receipt.semantic_id.endswith('/already'):
+            self._direct_action_sink(task, receipt)
+        return receipt
+
     def __init__(
         self,
         oracle: SemanticOracle,
@@ -276,8 +284,17 @@ class CoreAdapterPorts:
     def _reset_storage_box(self, candidate=None) -> None:
         """Keep the item and its receipts scoped to one box operation."""
         self._storage_box_candidate = candidate
+        self._storage_box_inspection = None
+        self._storage_box_uncertain = False
+        self._storage_box_detail_offer = None
+        self._storage_box_amount_key = None
+        self._storage_box_dispatches = None
+        self._storage_box_detail_receipt = None
+        self._storage_box_adjustment = None
+        self._storage_box_amount_observed = None
         self._storage_box_use_receipt = None
         self._storage_box_use_quantity = None
+        self._storage_box_reward_receipt = None
         self._storage_box_equipment_receipt = None
         self._storage_box_destroy_receipt = None
 
@@ -285,8 +302,13 @@ class CoreAdapterPorts:
         """Discard task-owned contexts and proofs, retaining grants and runtime."""
 
         self._prepared_input_oracle = None
+        self._shipyard_selected_series = None
+        self._shipyard_focus = None
+        self._shipyard_purchase_context = None
+        self._shipyard_blueprint_use_context = None
         self._reset_storage_box()
         self._opsi_overview_accept_receipt = None
+        self._opsi_overview_pending = None
         self._opsi_expected_missions = None
         self._opsi_overview_remaining = 0
         self._mission_context: Optional[_MissionFlowContext] = None
@@ -313,6 +335,10 @@ class CoreAdapterPorts:
         self._daily_transition_until = 0.0
         self._current_raid_result_event: Optional[str] = None
         self._network_reconnect_transition_until = 0.0
+        self._network_reconnect_input_count = None
+        self._network_reconnect_receipt = None
+        self._retained_commission_exp_probe = None
+        self._main_navigation_pending = None
         self._main_battle_transition_receipt: Optional[ActionReceipt] = None
         self._main_shop_transition_receipt: Optional[ActionReceipt] = None
         self._main_shop_transition_until = 0.0
@@ -323,16 +349,27 @@ class CoreAdapterPorts:
         self._operation_siren_entry_transition_until = 0.0
         self._operation_siren_exit_receipt: Optional[ActionReceipt] = None
         self._operation_siren_exit_handoff = None
+        self._operation_siren_merchant_return = None
+        self._en_file_globe_opening = None
+        self._archive_exit_intent = None
+        self._archive_exit_question = None
+        self._archive_exit_overview = None
+        self._en_special_pin = None
+        self._en_abyssal_pending = None
         self._operation_siren_abyssal_entry_receipt: Optional[ActionReceipt] = None
         self._operation_siren_abyssal_entry_input_count: Optional[int] = None
         self._operation_siren_page_remount_until = 0.0
         self._operation_siren_entry_receipt: Optional[ActionReceipt] = None
+        self._zone_transfer = None
+        self._zone_dock_prompt = self._zone_dock_choice = None
+        self._opsi_dock_transition = None
         self._campaign_archive_entry_receipt: Optional[ActionReceipt] = None
         self._campaign_archive_entry_transition_until = 0.0
         self._operation_siren_globe_map_receipt: Optional[ActionReceipt] = None
         self._operation_siren_order_entry_receipt: Optional[ActionReceipt] = None
         self._operation_siren_adaptability_info_receipt: Optional[ActionReceipt] = None
         self._operation_siren_auto_search_transition_until = 0.0
+        self._operation_siren_off_sample = None
         self._operation_siren_auto_search_active = False
         self._operation_siren_strategic_search_owned = False
         self._operation_siren_startup_search_provisional = False
@@ -346,6 +383,7 @@ class CoreAdapterPorts:
         self._meta_precombat_start_until = 0.0
         self._meta_precombat_back_receipt = None
         self._meta_precombat_back_until = 0.0
+        self._meta_assist_return_probe = None
         self._meta_assist_entry_receipt = None
         self._meta_assist_entry_until = 0.0
         self._main_more_entry_receipt = None
@@ -358,6 +396,7 @@ class CoreAdapterPorts:
         self._guild_message_close_receipt = None
         self._dorm_return_transition_until = 0.0
         self._main_guild_entry_receipt = None
+        self._main_guild_entry_input_count = None
         self._main_guild_entry_until = 0.0
         self._guild_logistics_transition_until = 0.0
         self._shipyard_entry_receipt = None
@@ -365,8 +404,11 @@ class CoreAdapterPorts:
         self._meta_current_create_handoff = None
         self._orphan_tactical_prompt_probe = None
         self._meta_home_receipt = None
+        self._meta_home_input_count = None
+        self._meta_home_until = 0.0
         self._research_back_receipt = None
         self._inherited_home_return_receipt = None
+        self._bulletin_close_handoff = None
         self._inherited_home_return_until = 0.0
         self._shop_home_handoff = None
         self._commission_navigation_handoff = None
@@ -377,6 +419,8 @@ class CoreAdapterPorts:
         self._meta_current_entry_receipt = None
         self._meta_dossier_entry_receipt = None
         self._meta_reward_close_receipt = None
+        self._meta_reward_close_count = None
+        self._meta_reward_close_until = 0.0
         self._operation_siren_reward_close_receipt = None
         self._arbiter_awards = set()
         self._arbiter_clear_confirmed = False
@@ -385,6 +429,7 @@ class CoreAdapterPorts:
         self._daily_entry_transition_until = 0.0
         self._main_tech_entry_receipt = None
         self._main_storage_entry_receipt = None
+        self._main_storage_entry_inputs = None
         self._main_live_entry_receipt = None
         self._private_quarters_entry_receipt = None
         self._private_quarters_dialogue_receipt = None
@@ -393,6 +438,7 @@ class CoreAdapterPorts:
         self._private_quarters_entry_transition_until = 0.0
         self._research_menu_return_transition_until = 0.0
         self._operation_siren_pending_order: Optional[str] = None
+        self._en_order_proof = None
         self._exercise_pending = False
         self._exercise_execution_active = False
         self._exercise_chapter_back_transition_until = 0.0
@@ -411,6 +457,7 @@ class CoreAdapterPorts:
             _OperationSirenGlobeSwipeIntent
         ] = None
         self._operation_siren_camera_geometry = None
+        self._operation_siren_event_walk = None
         self._operation_siren_map_swipe_intent = None
         self._awaken_flow_active = False
         self._enhancement_flow_active = False

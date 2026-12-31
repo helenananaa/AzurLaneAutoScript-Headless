@@ -6,11 +6,67 @@ import re
 from collections.abc import Mapping
 from typing import Optional, Sequence, Tuple
 from .contracts import ActionReceipt, ButtonState, OperationSirenState, Point, UiState
+from .errors import SemanticReadUnavailable
 from .errors import SemanticGateClosed, SemanticInputBlocked
+from .opsi_zones import en_zone_row
 
 
 class OpsiStateOracle:
     """Opsi state operations sharing the oracle frame and input boundary."""
+
+    def zone_transfer_activity(self, state, zone, *, previously_active):
+        """Report automatic activity only. A battle never proves the destination."""
+        buttons = [b for b in state.buttons if b.active_in_hierarchy]
+        combat = 'UICamera/Canvas/UIMain/CombatUIStandard(Clone)/'
+        moving = 'top/adapt/right_stage/btn_list/auto_fight/on'
+        fighting = any(b.path.startswith(combat) for b in buttons)
+        sailing = any(b.path.endswith('/' + moving) for b in buttons)
+        if not fighting and not sailing and not previously_active:
+            return None
+        ui = self.read_ui_state()
+        if (ui.generation != state.generation or ui.snapshot.get('pid') != state.snapshot.get('pid')
+                or ui.snapshot.get('package') != state.snapshot.get('package') or ui.image_truncated
+                or ui.skipped_count or ui.snapshot.get('text_truncated') is not False
+                or ui.snapshot.get('toggle_truncated') is not False):
+            raise SemanticGateClosed('zone entrance observation is incomplete')
+        if any('/Msgbox(Clone)/' in b.path for b in buttons):
+            return None  # Let the original explicit popup handler inspect it.
+        if fighting:
+            if any('/WorldResPanel(Clone)/' in b.path for b in buttons):
+                raise SemanticGateClosed('mixed map and battle during zone transfer')
+            auto = [t for t in ui.toggles if t.path == combat + 'AutoBtn' and t.active_in_hierarchy]
+            if (len(auto) != 1 or not auto[0].active_and_enabled or not auto[0].checked
+                    or not auto[0].bounds or self._blocking_rules(state, 'os/map/globe')):
+                return None
+            if self.operation_siren_battle_statistics_visible() or self.operation_siren_battle_result_visible():
+                return 'result'
+            if self.combat_pause_visible():
+                return 'PAUSE'
+            skills = [b for b in buttons if b.active_and_enabled and b.interactable
+                      and b.path.startswith(combat + 'Weapon_button_container/') and b.path.endswith('/ActCtl')]
+            if len(skills) == 3 and {b.path for b in skills} == {
+                    combat + f'Weapon_button_container/Skill_{i}/ActCtl' for i in (1, 2, 3)}:
+                return 'battle'
+            return None
+        if not any('/WorldResPanel(Clone)/' in b.path for b in buttons):
+            return None
+        loading = [b for b in buttons if b.path == 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)']
+        if not previously_active and not (loading and sailing):
+            return None
+        title = self.operation_siren_state().zone_name
+        actual = (en_zone_row(title)['cn'] if self.fingerprint.package == 'com.YoStarEN.AzurLane'
+                  else title.split('-', 1)[0].strip())
+        if actual != zone:
+            raise SemanticGateClosed('zone after automatic battle differs from the selected pin')
+        blockers = [rule.blocker_id for rule in self._blocking_rules(state, 'os/map/globe')]
+        if blockers and blockers != ['loading']:
+            return None
+        active = [b for b in buttons if b.path.endswith('/' + moving) and b.active_and_enabled and b.interactable]
+        if len(active) == 1 and len(loading) <= 1 and any(
+                i.path == active[0].path and i.sprite == 'auto_fight_on' and i.active_in_hierarchy
+                and i.active_and_enabled and not i.truncated for i in ui.images):
+            return 'loading' if loading else 'automatic search'
+        return None
 
     def _operation_siren_energy_submission_prompt(self):
         state = self.read_state()
@@ -249,7 +305,6 @@ class OpsiStateOracle:
             and text.active_and_enabled
             and not text.truncated
             and text.bounds is not None
-            and re.fullmatch(r".+-塞壬要塞海域", text.text.strip())
         )
         percentage = tuple(
             text
@@ -265,6 +320,11 @@ class OpsiStateOracle:
             raise SemanticGateClosed(
                 "operation siren stronghold percentage is absent or ambiguous"
             )
+        name = title[0].text.strip()
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            en_zone_row(name, marking="塞壬要塞")
+        elif not re.fullmatch(r".+-塞壬要塞海域", name):
+            raise SemanticGateClosed("operation siren stronghold title is absent")
         return int(percentage[0].text.strip().rstrip("%"))
 
     def operation_siren_local_map_visible(self) -> bool:
@@ -1008,13 +1068,15 @@ class OpsiStateOracle:
             path=target.path,
         )
 
-    @staticmethod
-    def _require_exposed_fleet_control(state, target):
+    def _require_exposed_fleet_control(self, state, target):
+        if self._operation_siren_auto_search_reward_control_proven(state):
+            raise SemanticInputBlocked("os/map/fleet-selector", state.generation,
+                                       ("大世界结算奖励遮挡舰队选择，未切换舰队",))
         if (target.path.startswith("LevelCamera/Canvas/LevelOrigin/")
                 or target.raycast_top is False
                 or any(b.active_in_hierarchy and "/AwardInfoUI(Clone)/" in b.path
                        for b in state.buttons)):
-            raise SemanticGateClosed("operation siren fleet control is behind an overlay")
+            raise SemanticReadUnavailable("operation siren fleet control is behind an overlay")
 
     def click_operation_siren_fleet_bar(self) -> ActionReceipt:
         """Open the exact fleet bar whose Unity button has no raycast-top bit."""
@@ -1162,6 +1224,11 @@ class OpsiStateOracle:
         state = self.read_state()
         target = self._unique(state, "os/page/back")
         blockers = self._blocking_rules(state, "os/page/back")
+        # Only inspect an overview when this exact map read found that
+        # foreground. Preserve the original observation for all other refusals.
+        if (len(blockers) == 1 and blockers[0].blocker_id == 'operation-siren-overview'
+                and self.operation_siren_world_overview_visible()):
+            return self.click_operation_siren_world_overview()
         if blockers:
             # A modal may mount after ALAS selected the page graph edge.
             # Its native UI loop can refresh and run the owning popup handler;
@@ -1212,7 +1279,9 @@ class OpsiStateOracle:
         return click_reset_fleet(self)
 
     def operation_siren_map_overlay_present(self) -> bool:
-        return bool(self._blocking_rules(self.read_state(), 'os/map/order'))
+        state = self.read_state()
+        return (any(b.active_in_hierarchy and b.path.endswith('/SVGlobalBuff(Clone)') for b in state.buttons)
+                or bool(self._blocking_rules(state, 'os/map/order')))
 
     @staticmethod
     def _operation_siren_actionable_rows(

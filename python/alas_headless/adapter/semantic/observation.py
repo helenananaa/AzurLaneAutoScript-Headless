@@ -17,6 +17,7 @@ from ...semantic_oracle import (
 )
 from .contracts import AlasSemanticUnmapped
 from ...oracle.surfaces import ObservationSurface
+from ...oracle.errors import SemanticReadUnavailable
 from ...oracle.errors import SemanticViewportReanchorRequired, SemanticTargetNotActionable
 from ..errors import ExpiredFrameError
 from .resources import (
@@ -212,6 +213,9 @@ class ObservationAdapterPorts:
 
     def _goto_main_target(self) -> Optional[str]:
         oracle = self._frame_or_live_observation_oracle()
+        if getattr(oracle, 'operation_siren_shop_covers_map', lambda: False)() is True:
+            return ('os/shop/back' if self._operation_siren_merchant(oracle) is not None
+                    else None)
         if self._retained_commission_detail_visible(oracle):
             # Use ALAS' unknown-page recovery edge to dismiss one inherited
             # detail, then let its page graph rediscover the Commission list.
@@ -265,6 +269,7 @@ class ObservationAdapterPorts:
             ("settings/back", "settings/back"),
             ("player/profile/back", "player/profile/back"),
             ("archive/activity-list/home", "archive/activity-list/home"),
+            ("event/black-sun/home", "event/black-sun/home"),
             ("event-list/page/back", "event-list/page/back"),
             ("campaign-menu/page/back", "campaign-menu/page/back"),
             ("task/page/back", "task/page/back"),
@@ -492,7 +497,7 @@ class ObservationAdapterPorts:
                 seen.add(identity)
                 observed.append((text_state, value))
             if not observed:
-                raise SemanticGateClosed("semantic OCR area has no typed text")
+                raise SemanticReadUnavailable("semantic OCR area has no typed text")
 
             for index, (left_state, _) in enumerate(observed):
                 for right_state, _ in observed[index + 1 :]:

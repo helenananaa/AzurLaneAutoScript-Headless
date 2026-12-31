@@ -33,7 +33,9 @@ from .contracts import (
     UiState,
     _DeferredUiValue,
 )
-from .errors import ObserverTransportError, SemanticGateClosed, SemanticOracleError, SemanticSnapshotStale
+from .errors import (
+    ObserverTransportError, SemanticGateClosed, SemanticInputBlocked, SemanticOracleError, SemanticSnapshotStale,
+)
 from .surfaces import ObservationSurface, observation_surface_present, observation_prompt_kind
 from .transport import observer_snapshot_semantic_ready, request_observer_state
 from .ui_targets import (
@@ -68,6 +70,7 @@ class CoreOracle:
         self._input_preflight = input_preflight
         self._input_dispatch_lock = threading.Lock()
         self._input_dispatch_count = 0
+        self._uncertain_dispatch_number = 0
         self._tap = self._dispatch_tap
         self.fingerprint = fingerprint
         self._targets = self._index_targets(targets)
@@ -96,18 +99,28 @@ class CoreOracle:
         with self._input_dispatch_lock:
             return self._input_dispatch_count
 
-    def _mark_input_dispatched(self) -> None:
+    def _mark_input_dispatched(self) -> int:
         with self._input_dispatch_lock:
             self._input_dispatch_count += 1
+            return self._input_dispatch_count
+
+    def _require_visible_tap(self, x: float, y: float) -> None:
+        width, height = self.fingerprint.width, self.fingerprint.height
+        if (not 0 <= x < width or not 0 <= y < height or round(x) >= width or round(y) >= height):
+            raise SemanticInputBlocked('input/tap', self._last_generation, ('目标仍在画面外，未点击',))
 
     def _dispatch_tap(self, x: float, y: float) -> None:
+        self._require_visible_tap(x, y)
         if self._input_preflight is not None:
             self._input_preflight()
-        self._mark_input_dispatched()
+        dispatch = self._mark_input_dispatched()
         try:
             self._tap_backend(x, y)
-        except SemanticSnapshotStale as exc:
-            exc.input_outcome_uncertain = True
+        except Exception as exc:
+            if isinstance(exc, SemanticSnapshotStale):
+                exc.input_outcome_uncertain = True
+            if type(dispatch) is int:
+                self._uncertain_dispatch_number = dispatch
             raise
 
     def _dispatch_swipe(
@@ -116,11 +129,14 @@ class CoreOracle:
         assert self._swipe_backend is not None
         if self._input_preflight is not None:
             self._input_preflight()
-        self._mark_input_dispatched()
+        dispatch = self._mark_input_dispatched()
         try:
             self._swipe_backend(x1, y1, x2, y2, duration_ms)
-        except SemanticSnapshotStale as exc:
-            exc.input_outcome_uncertain = True
+        except Exception as exc:
+            if isinstance(exc, SemanticSnapshotStale):
+                exc.input_outcome_uncertain = True
+            if type(dispatch) is int:
+                self._uncertain_dispatch_number = dispatch
             raise
 
     def _retry_transition_read(
@@ -944,10 +960,11 @@ class CoreOracle:
             or ui_state.generation > state.generation + 2
         ):
             raise SemanticGateClosed("academy snapshots are not coherent")
+        en = self.fingerprint.package == "com.YoStarEN.AzurLane"
         required_text = {
-            "NavalAcademyUI/academyMap/map/supplyShop/name/Text": "补给商店",
-            "NavalAcademyUI/academyMap/map/tacticRoom/name/Text": "战术学院",
-            "NavalAcademyUI/academyMap/map/minigamehall/name/Text": "游戏屋",
+            "NavalAcademyUI/academyMap/map/supplyShop/name/Text": "Munition" if en else "补给商店",
+            "NavalAcademyUI/academyMap/map/tacticRoom/name/Text": "Tactical Class" if en else "战术学院",
+            "NavalAcademyUI/academyMap/map/minigamehall/name/Text": "Arcade" if en else "游戏屋",
         }
         for suffix, expected in required_text.items():
             matches = tuple(
@@ -958,9 +975,8 @@ class CoreOracle:
                 and text.active_and_enabled
                 and not text.truncated
                 and text.bounds is not None
-                and text.text.strip() == expected
             )
-            if len(matches) != 1:
+            if len(matches) != 1 or matches[0].text.strip() != expected:
                 return False
         return True
 

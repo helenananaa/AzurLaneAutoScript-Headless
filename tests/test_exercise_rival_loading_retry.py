@@ -26,6 +26,10 @@ def session():
 def test_loading_before_input_reuses_same_detail_deadline_then_inspects_all_rivals(monkeypatch):
     monkeypatch.setattr('alas_headless.adapter.semantic.session_tasks.time.sleep', lambda _: None)
     s, oracle = session()
+    # This test supplies no detail frame. Exercise the loading/selection
+    # boundary in isolation. Real panel identity is covered by the frame tests.
+    monkeypatch.setattr(s, "_close_inspected_rival",
+                        lambda reader, *args: reader.click_exercise_opponent_back())
     targets = []
 
     def click(target):
@@ -158,6 +162,10 @@ def test_real_oracle_never_taps_loading_and_revalidates_fresh_reviewed_rivals(mo
     s = AlasSemanticSession.__new__(AlasSemanticSession)
     s.open = lambda: SimpleNamespace(oracle=oracle, _require_frame_observation_oracle=lambda: oracle)
     s.refresh_frame = Mock()
+    # This test supplies no detail frame. Exercise the loading/selection
+    # boundary in isolation. Real panel identity is covered by the frame tests.
+    monkeypatch.setattr(s, "_close_inspected_rival",
+                        lambda reader, *args: reader.click_exercise_opponent_back())
     waits = []
 
     def loading_unmount(_):

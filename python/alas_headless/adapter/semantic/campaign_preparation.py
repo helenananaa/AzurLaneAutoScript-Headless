@@ -31,6 +31,15 @@ from ...oracle.errors import SemanticTargetNotActionable
 class CampaignPreparationAdapterPorts:
     """Campaign preparation ports on the shared adapter context."""
 
+    def _retain_preparation_receipt(self, receipts, receipt: ActionReceipt) -> None:
+        """Keep the original proof and expose direct duty controls to the active task log."""
+        from ..task_lifecycle import current_semantic_task
+
+        receipts.append(receipt)
+        task = current_semantic_task()
+        if task:
+            self._record_direct_action(task, receipt)
+
     @staticmethod
     def _campaign_two_surface_fleets(fleets: Tuple[int, int, int]) -> bool:
         """Fleet roles address slots; the selected fleet numbers may differ."""
@@ -329,6 +338,99 @@ class CampaignPreparationAdapterPorts:
             for key in ("fleet1", "fleet2", "submarine")
         )
 
+    @staticmethod
+    def _require_fleet_operation(context, semantic_id):
+        """Do not let a duplicate clear spend the last planned slot for a selection."""
+        if context.mode != "normal":
+            return
+        prior = tuple(item.semantic_id for item in context.fleet_mutation_receipts)
+        if context.expected_fleet_mutations[:len(prior) + 1] != prior + (semantic_id,):
+            raise SemanticGateClosed("campaign fleet change is outside the preflight sequence")
+
+    def _en_main_fleet_frame(self, context, row_key, reader):
+        """Read all rows from one immutable frame, including the other fleets and control owners."""
+        from ...oracle.en_dock import complete
+
+        state, ui = reader.read_state(), reader.read_ui_state()
+        if not complete(state, ui):
+            raise SemanticGateClosed("campaign fleet frame is incomplete")
+        panel = reader.campaign_fleet_selection_state(
+            self._campaign_resolved_entrance_stage(), fallback_oil_cost=context.map_preparation_oil_cost)
+        initial = context.initial_fleet_state
+        self._campaign_fleet_tuple(panel)
+        if (panel.generation != state.generation or panel.hard_mode
+                or (panel.stage_code, panel.title) != (initial.stage_code, initial.title)):
+            raise SemanticGateClosed("campaign fleet panel changed before confirmation")
+        rows = {row.row_key: row for row in panel.rows}
+        buttons = [panel.sortie_button]
+        for key in ("fleet1", "fleet2", "submarine"):
+            row = rows[key]
+            buttons.extend([row.select_button, row.clear_button])
+        ids = tuple(b.raw.get("instance_id") for b in buttons if b is not None)
+        target = rows[row_key]
+        if (len(rows) != len(panel.rows) or len(set(ids)) != len(ids)
+                or not all(type(i) is int and i for i in ids)
+                or target.clear_button is None or not target.clear_button.actionable):
+            raise SemanticGateClosed("campaign fleet row controls are not uniquely mounted")
+        rest = tuple((k, row.selected_fleet, row.ship_levels) for k, row in sorted(rows.items()) if k != row_key)
+        owner = (state.snapshot["pid"], state.scene_handle, ids, rest,
+                 target.clear_button.path, target.clear_button.bounds)
+        return state.generation, owner, (target.selected_fleet, target.ship_levels)
+
+    def _dispatch_fleet_clear(self, context, row_key, row):
+        semantic_id = {"fleet1": "campaign/fleet-preparation/fleet/1/clear",
+                       "fleet2": "campaign/fleet-preparation/fleet/2/clear",
+                       "submarine": "campaign/fleet-preparation/submarine/1/clear"}[row_key]
+        self._require_fleet_operation(context, semantic_id)
+        from .main_rollback import en_main
+        verify = en_main(self, context)
+        reader = self.oracle
+        if verify:
+            reader = self._fresh_input_oracle()
+            generation, owner, before = self._en_main_fleet_frame(context, row_key, reader)
+            if before != (row.selected_fleet, row.ship_levels) or not before[0] or not before[1]:
+                raise SemanticGateClosed("campaign fleet changed before clear")
+            sent = self._live_oracle.input_dispatch_count
+            # A panel can still be sliding into place on the first authorized
+            # read. Bind the actual input to a newer, matching immutable frame.
+            time.sleep(.12)
+            self._input_frame_refresher()
+            reader = self._require_frame_observation_oracle()
+            current, binding, value = self._en_main_fleet_frame(context, row_key, reader)
+            if (current <= generation or binding != owner or value != before
+                    or self._live_oracle.input_dispatch_count != sent):
+                raise SemanticGateClosed("campaign fleet clear target did not settle")
+            generation = current
+        receipt = self._dispatch_mutation(
+            "campaign.fleet_mutation", lambda: reader.click_campaign_fleet_row(row_key, "clear"))
+        self._retain_preparation_receipt(context.fleet_mutation_receipts, receipt)
+        context.passive_transition_until = time.monotonic() + 20.0
+        if not verify:
+            return receipt
+        if receipt.generation != generation or receipt.semantic_id != semantic_id:
+            raise SemanticGateClosed("campaign fleet clear receipt changed")
+        # ALAS clears the next row immediately and can ask for the first
+        # clear again. Never expose the still-mounted old row as a new target.
+        deadline = time.monotonic() + 6.0
+        ready = False
+        while time.monotonic() < deadline:
+            self._input_frame_refresher()
+            current, binding, value = self._en_main_fleet_frame(
+                context, row_key, self._require_frame_observation_oracle())
+            if (self._live_oracle.input_dispatch_count != sent + 1 or current < generation
+                    or (current == generation and value != ((None, ()) if ready else before))
+                    or binding != owner or value not in (before, (None, ()))):
+                raise SemanticGateClosed("campaign fleet changed while confirming clear")
+            if current > generation:
+                if value == (None, ()) and ready:
+                    return receipt
+                if ready:
+                    raise SemanticGateClosed("campaign fleet reappeared after clear")
+                ready = value == (None, ())
+                generation = current
+            time.sleep(.12)
+        raise SemanticGateClosed("campaign fleet clear not confirmed; not repeating input")
+
     def _campaign_fleet_row(self, row_key: str) -> CampaignFleetRowState:
         context = self._require_campaign_context()
         state = self.oracle.campaign_fleet_selection_state(
@@ -590,7 +692,7 @@ class CampaignPreparationAdapterPorts:
                     self._campaign_resolved_entrance_stage(), row_key
                 ),
             )
-            context.fleet_mutation_receipts.append(receipt)
+            self._retain_preparation_receipt(context.fleet_mutation_receipts, receipt)
             context.passive_transition_until = time.monotonic() + 5.0
             deadline = time.monotonic() + 8.0
             confirmed = False
@@ -903,7 +1005,7 @@ class CampaignPreparationAdapterPorts:
                 # this exception scoped to a typed hard event surface and
                 # never use it to authorize either of the role controls.
                 receipt = click_role_tab(mutation=False)
-                context.auto_search_role_receipts.append(receipt)
+                self._retain_preparation_receipt(context.auto_search_role_receipts, receipt)
                 context.passive_transition_until = time.monotonic() + 3.0
                 deadline = time.monotonic() + 5.0
                 while True:
@@ -929,7 +1031,7 @@ class CampaignPreparationAdapterPorts:
             "campaign/fleet-preparation/roles/tab"
         ):
             receipt = click_role_tab(mutation=True)
-            context.auto_search_role_receipts.append(receipt)
+            self._retain_preparation_receipt(context.auto_search_role_receipts, receipt)
             context.passive_transition_until = time.monotonic() + 3.0
 
             # The restored duty panel animates independently from the fleet
@@ -965,7 +1067,7 @@ class CampaignPreparationAdapterPorts:
                 "campaign.fleet_mutation",
                 lambda semantic_id=semantic_id: self.oracle.click(semantic_id),
             )
-            context.auto_search_role_receipts.append(receipt)
+            self._retain_preparation_receipt(context.auto_search_role_receipts, receipt)
             context.passive_transition_until = time.monotonic() + 3.0
             deadline = time.monotonic() + 5.0
             while True:
@@ -1002,7 +1104,7 @@ class CampaignPreparationAdapterPorts:
                 self._input_frame_refresher()
             receipt = self._dispatch_mutation('campaign.fleet_mutation',
                 lambda: self.oracle.click_toggle('campaign/fleet-preparation/roles/tab'))
-            context.auto_search_role_receipts.append(receipt)
+            self._retain_preparation_receipt(context.auto_search_role_receipts, receipt)
             deadline = time.monotonic() + 10.0
             while not self.oracle.toggle_selected('campaign/fleet-preparation/roles/tab'):
                 if time.monotonic() >= deadline:
@@ -1014,7 +1116,7 @@ class CampaignPreparationAdapterPorts:
                 self._input_frame_refresher()
             receipt = self._dispatch_mutation('campaign.fleet_mutation',
                 lambda: self.oracle.click_campaign_submarine_auto_mode(actual, desired))
-            context.auto_search_role_receipts.append(receipt)
+            self._retain_preparation_receipt(context.auto_search_role_receipts, receipt)
             deadline = time.monotonic() + 10.0
             while self.oracle.campaign_submarine_auto_mode() != desired:
                 if time.monotonic() >= deadline:
@@ -1292,7 +1394,30 @@ class CampaignPreparationAdapterPorts:
             raise SemanticGateClosed(
                 "campaign fleet dropdown rollback identity is absent"
             )
-        self.oracle.click_campaign_fleet_option(close_index)
+        from ..task_lifecycle import current_semantic_task
+        from . import main_rollback
+
+        source = None
+        reader = self.oracle
+        if main_rollback.en_main(self, context):
+            reader = self._fresh_input_oracle()
+            current = reader.campaign_fleet_dropdown_state()
+            if (not current or current.generation < state.generation
+                    or current.active_indices != state.active_indices
+                    or (context.fleet_dropdown_previous_index is None and len(current.active_indices) != 1)
+                    or (context.fleet_dropdown_previous_index is not None
+                        and context.fleet_dropdown_previous_index != close_index)):
+                raise SemanticGateClosed("campaign rollback option changed before close")
+            source = main_rollback.closing_prompt(reader, context, current)
+            sent = self._live_oracle.input_dispatch_count
+        receipt = reader.click_campaign_fleet_option(close_index)
+        if task := current_semantic_task():
+            self._record_direct_action(task, receipt)
+        if source is not None:
+            if (receipt.generation != current.generation
+                    or receipt.semantic_id != f"campaign/fleet-preparation/option/{close_index}"):
+                raise SemanticGateClosed("campaign rollback did not acknowledge the active option")
+            main_rollback.wait_for_close(self, context, receipt, source, sent + 1)
         context.fleet_dropdown_row = None
         context.fleet_dropdown_previous_index = None
         context.passive_transition_until = time.monotonic() + 20.0

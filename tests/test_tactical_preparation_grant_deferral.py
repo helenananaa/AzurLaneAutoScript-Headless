@@ -104,11 +104,35 @@ def test_consumed_reward_receipt_allows_exact_completion_ack():
     assert a._action_ledger.remaining('tactical.reward')==0
 
 
+def test_direct_book_receipt_only_records_new_input():
+    adapter, oracle, call, _ = tactical_port('book', 1)
+    issued = oracle.click_receipt('tactical/book/1')
+    book = oracle.tactical_book_values[0]
+    book.image = SimpleNamespace(path=issued.path, bounds=issued.bounds)
+    seen = []
+    adapter._direct_action_sink = lambda command, receipt: seen.append((command, receipt))
+
+    def select(position):
+        assert position == book.position
+        book.selected = True
+        return issued
+
+    oracle.click_tactical_book.side_effect = select
+    assert call() is issued
+    assert call().semantic_id == issued.semantic_id
+    oracle.click_tactical_book.assert_called_once_with(1)
+    assert seen == [('tactical', issued)]
+
+
 def test_typed_continue_cancel_without_reward_grant_does_not_start_a_course():
     a,o,_,_=tactical_port('ack')
+    a._direct_action_sink = Mock()
     o.tactical_prompt_text='「舰船」学习完成，「技能」技能获得450点经验是否继续学习该技能？'
     assert a.cancel_tactical_continue_if_present()
     assert o.click_calls==['tactical/continue/cancel']
+    a._direct_action_sink.assert_called_once()
+    assert a._direct_action_sink.call_args.args[0] == 'tactical'
+    assert a._direct_action_sink.call_args.args[1].semantic_id == 'tactical/continue/cancel'
     assert a._action_ledger.remaining('tactical.reward')==0
 
 

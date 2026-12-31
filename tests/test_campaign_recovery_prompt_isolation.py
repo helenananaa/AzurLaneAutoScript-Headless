@@ -21,7 +21,7 @@ def test_account_wide_dock_modal_keeps_native_task_ownership(campaign, opsi):
     oracle = SimpleNamespace(campaign_dock_full_visible=Mock(return_value=True),
         click_campaign_dock_full_choice=Mock(return_value='receipt'))
     host = SimpleNamespace(_campaign_context=SimpleNamespace(resolved_stage_code='12-4', stage_code='12-4') if campaign else None,
-        _build_context=None,
+        _build_context=None, _zone_dock_prompt=None, _live_oracle=oracle,
         _operation_siren_allows_passive_probe=lambda: opsi,
         _frame_or_live_observation_oracle=lambda: oracle, oracle=oracle, _package_gate=lambda: None)
     host.dock_full_recovery_owned = lambda: CampaignAdapterPorts.dock_full_recovery_owned(host)

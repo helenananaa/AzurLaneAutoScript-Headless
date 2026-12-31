@@ -21,6 +21,50 @@ def test_blocked_input_retains_typed_reason_and_never_sends_navigation():
     assert backend.taps == [(1204, 83)]
 
 
+@pytest.mark.parametrize('target', ['main/battle', 'main/more'])
+@pytest.mark.parametrize('after', ['bulletin', 'clear', 'foreign', 'other-input', 'pid'])
+def test_battle_waits_for_combined_post_login_bulletin_and_loading(monkeypatch, after, target):
+    from tests.test_frame_post_input_foreground import session_for_meta
+    b, session, _ = session_for_meta('main-tech-after-wait-r256.json')
+    a = session.open()
+    initial = b.snapshot['generation']
+    original = b.buttons['buttons'][:]
+    bulletin = make_button('close_btn', 'OverlayCamera/Overlay/UIMain/NewBulletinBoardUI(Clone)/bg/close_btn',
+                           1204, 83)
+    loading = make_button('Loading(Clone)', 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)')
+    b.buttons['buttons'] = original + [bulletin, loading]
+    b.buttons['button_count'] = len(b.buttons['buttons'])
+    def reveal(_):
+        assert not b.taps
+        for data in b.snapshot, b.buttons, b.ui:
+            data['generation'] += 1
+        buttons = original.copy()
+        if after == 'bulletin':
+            buttons.append(bulletin)
+        elif after == 'foreign':
+            buttons.append(make_button('custom_button_1(Clone)',
+                'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/button_container/custom_button_1(Clone)'))
+        elif after == 'pid':
+            b.snapshot['pid'] += 1
+        elif after == 'other-input':
+            a._live_oracle._input_dispatch_count += 1
+        b.buttons.update(buttons=buttons, button_count=len(buttons))
+    clock = SimpleNamespace(monotonic=Mock(side_effect=range(0, 60, 4)), sleep=Mock(side_effect=reveal))
+    monkeypatch.setattr('alas_headless.adapter.semantic.dispatch_actions.time', clock)
+    if after == 'clear':
+        receipt = a._click_main_ready(target)
+        assert receipt.generation > initial and receipt.semantic_id == target
+        assert len(b.taps) == 1
+    else:
+        with pytest.raises(SemanticGateClosed) as rejected:
+            a._click_main_ready(target)
+        assert not b.taps
+        if after == 'bulletin':
+            assert rejected.value.blockers == ('bulletin',)
+            assert rejected.value.generation > initial
+    assert clock.sleep.called
+
+
 @pytest.mark.parametrize('error', [
     SemanticInputBlocked('main/guild', 11, ['bulletin']),
     SemanticInputBlocked('os/page/back', 11, ['opsi-exit']),

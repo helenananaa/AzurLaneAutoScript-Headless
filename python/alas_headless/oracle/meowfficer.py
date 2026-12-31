@@ -283,7 +283,7 @@ class MeowfficerOracle:
         )
 
     def _meowfficer_purchase_prompt_proven(
-        self, button_state: ObserverState
+        self, button_state: ObserverState, *, expected=None, ui=None
     ) -> bool:
         controls = tuple(
             self._matches(button_state, semantic_id)
@@ -294,7 +294,13 @@ class MeowfficerOracle:
         )
         if any(len(matches) != 1 for matches in controls):
             return False
-        ui = self.read_ui_state()
+        strict = ui is not None or expected is not None
+        if ui is None:
+            ui = self.read_ui_state()
+        if strict and (ui.generation != button_state.generation
+                       or ui.snapshot.get('pid') != button_state.snapshot.get('pid')
+                       or ui.snapshot.get('package') != self.fingerprint.package):
+            return False
         if (ui.generation < button_state.generation
                 or ui.generation > button_state.generation + 2
                 or ui.snapshot.get('text_truncated') is not False):
@@ -310,17 +316,25 @@ class MeowfficerOracle:
         if content is None or count is None or price is None:
             return False
         content = re.sub(r'</?color(?:=[^>]+)?>', '', content)
-        paid = re.fullmatch(r'是否消耗([0-9]+)物资购买([0-9]+)个喵箱[？?]', content)
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            free = "Your daily first Cat Box is free of charge, nya!"
+            paid = re.fullmatch(
+                r'Would you like to spend ([1-9][0-9]*) Coins and purchase ([1-9][0-9]*) Cat Box\(es\)\?',
+                content,
+            )
+        elif self.fingerprint.package == "com.bilibili.azurlane":
+            free = '每天的第一次喵箱预定免费喵！'
+            paid = re.fullmatch(r'是否消耗([1-9][0-9]*)物资购买([1-9][0-9]*)个喵箱[？?]', content)
+        else:
+            return False
         if paid is not None:
             if (price, count) != paid.groups():
                 return False
-        elif content == '每天的第一次喵箱预定免费喵！':
-            if (count, price) != ('1', '0'):
-                return False
-        else:
+        elif content != free or (count, price) != ('1', '0'):
             return False
-        if (not count.isdecimal() or not price.isdecimal()
-                or not 1 <= int(count) <= 15 or int(price) > int(count)*1500):
+        if (len(count) > 2 or len(price) > 5 or not 1 <= int(count) <= 15
+                or int(price) > int(count) * 1500
+                or (expected is not None and (int(count), int(price)) != expected)):
             return False
         return all(
             not self._blocking_rules(button_state, semantic_id)

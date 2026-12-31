@@ -14,7 +14,8 @@ from .contracts import (
     TextState,
     UiState,
 )
-from .errors import DailyPlaceholder, SemanticGateClosed, SemanticInputBlocked
+from .errors import (DailyPlaceholder, PrecombatBackOffscreen, PrecombatMessagePending,
+                     SemanticGateClosed, SemanticInputBlocked)
 
 DAILY_KIND_BY_SPRITE = {
     'shangchuanhuwei_zi': 'escort_mission',
@@ -24,6 +25,14 @@ DAILY_KIND_BY_SPRITE = {
     'pojiaozuozhan_zi': 'supply_line_disruption',
     'bingzhuangDesc': 'module_development',
 }
+
+
+@dataclass(frozen=True)
+class MetaAssistStartReceipt(ActionReceipt):
+    """Counters from the final reviewed precombat frame, before this one input."""
+
+    attempts_before: int = 0
+    attempt_capacity: int = 0
 
 
 @dataclass(frozen=True)
@@ -532,22 +541,21 @@ class CombatOracle:
                         '/WorldBossUI(Clone)/pages/CurrentWorldBossChallengeUI(Clone)/'))
             if blockers:
                 raise SemanticGateClosed('daily precombat back is blocked: '+','.join(b.blocker_id for b in blockers))
-            return state
-        state = self._retry_transition_read(ready_state)
-        target = self._unique(state, "daily/precombat/back")
-        if (
-            not target.active_in_hierarchy
-            or not target.active_and_enabled
-            or not target.interactable
-            or target.raycast_top is not None
-            or target.point is None
-            or target.bounds is None
-            or not target.bounds.contains(target.point)
-        ):
-            raise SemanticGateClosed("daily precombat back is not actionable")
-        if not (0 <= target.point.x < self.fingerprint.width
-                and 0 <= target.point.y < self.fingerprint.height):
-            raise SemanticGateClosed('daily precombat back is outside the screen')
+            target = self._unique(state, "daily/precombat/back")
+            if (not target.active_in_hierarchy or not target.active_and_enabled
+                    or not target.interactable or target.raycast_top is not None
+                    or target.point is None or target.bounds is None
+                    or not target.bounds.contains(target.point)):
+                raise SemanticGateClosed("daily precombat back is not actionable")
+            # META can mount the bar above the viewport during its slide-in.
+            # Wait on the full owner proof, never clip the native event point.
+            if not (0 <= target.point.x < self.fingerprint.width
+                    and 0 <= target.point.y < self.fingerprint.height
+                    and round(target.point.x) < self.fingerprint.width
+                    and round(target.point.y) < self.fingerprint.height):
+                raise PrecombatBackOffscreen('daily precombat back is outside the screen')
+            return state, target
+        state, target = self._retry_transition_read(ready_state)
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed('foreground changed before daily precombat back')
         self._tap(int(round(target.point.x)), int(round(target.point.y)))
@@ -566,6 +574,37 @@ class CombatOracle:
 
     def combat_automation_info_visible(self, *, require_actionable: bool = True) -> bool:
         return self._combat_automation_info_state(require_actionable=require_actionable) is not None
+
+    def meta_assist_automation_info_key(self):
+        """Pair the one-choice tutorial with its exact assist owner. No input authority."""
+        state = self._combat_automation_info_state()
+        if state is None or not self._daily_precombat_visible(state):
+            return None
+        ui = self.read_ui_state()
+        if (state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('text_truncated') is not False
+                or ui.snapshot.get('toggle_truncated') is not False
+                or state.buttons_snapshot.get('truncated') is not False
+                or ui.snapshot.get('error_count') != 0 or state.buttons_snapshot.get('error_count') != 0):
+            return None
+        target = 'os/precombat/info/confirm'
+        blockers = {(b.blocker_id, b.path_fragment) for b in self._blocking_rules(state, target)}
+        if blockers != {('daily-precombat', '/PreCombatUI(Clone)/'),
+                        ('meta-assist', '/WorldBossUI(Clone)/pages/CurrentWorldBossChallengeUI(Clone)/')}:
+            return None
+        summary = self.meta_assist_state()
+        confirm = self._unique(state, target)
+        back = self._unique(state, 'daily/precombat/back')
+        start = self._unique(state, 'daily/precombat/start')
+        ids = tuple(b.raw.get('instance_id') for b in (confirm, back, start))
+        if (not all(type(v) is int and v for v in ids) or len(set(ids)) != 3
+                or any(not b.active_in_hierarchy or not b.active_and_enabled or not b.interactable
+                       or b.raycast_top is not None or not b.point or not b.bounds or not b.bounds.contains(b.point)
+                       for b in (back, start))
+                or not confirm.actionable or not confirm.bounds or not confirm.point
+                or not confirm.bounds.contains(confirm.point)):
+            return None
+        return state.snapshot['pid'], state.scene_handle, ids, summary
 
     def inherited_daily_automation_info_visible(self) -> bool:
         """Identify the ordinary Daily owner before a new task has its kind."""
@@ -633,6 +672,49 @@ class CombatOracle:
             raise SemanticGateClosed('automation information choices are ambiguous')
         return state if len(targets) == 1 and (not require_actionable or targets[0].actionable) else None
 
+    def _same_auto_battle_after_info(self, before, state, ui):
+        """Observe the dismissed tutorial between skill cut-ins, without a PauseBtn."""
+        pid = self.fingerprint.expected_pid
+        if (not pid or state.generation <= before.generation or state.generation != ui.generation
+                or before.scene_handle != state.scene_handle or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get("text_truncated") is not False
+                or ui.snapshot.get("toggle_truncated") is not False
+                or any(p.get('pid') != pid or p.get('package') != self.fingerprint.package
+                       for p in (before.snapshot, before.buttons_snapshot, state.snapshot,
+                                 state.buttons_snapshot, ui.snapshot))
+                or any(p.get('truncated') is not False or p.get('error_count') != 0
+                       for p in (before.buttons_snapshot, state.buttons_snapshot))
+                or ui.snapshot.get('error_count') != 0 or self._blocking_rules(state, 'os/precombat/info/confirm')):
+            return False
+        root = 'UICamera/Canvas/UIMain/CombatUIStandard(Clone)/'
+        skills = {root + f'Weapon_button_container/Skill_{i}/ActCtl' for i in (1, 2, 3)}
+
+        def owners(snapshot):
+            buttons = [b for b in snapshot.buttons if b.active_in_hierarchy and b.path in skills]
+            ids = [b.raw.get("instance_id") for b in buttons]
+            if (len(buttons) != 3 or {b.path for b in buttons} != skills
+                    or any(not b.active_and_enabled or not b.interactable for b in buttons)
+                    or not all(type(v) is int and v for v in ids) or len(set(ids)) != 3):
+                return None
+            return dict(zip((b.path for b in buttons), ids))
+
+        original = owners(before)
+        if not original or owners(state) != original:
+            return False
+        if (any(b.active_in_hierarchy and b.path not in skills
+                and b.path not in (root + 'chatBtnContainer/chatBtn', '__Pool__/MetaBtn(Clone)')
+                for b in state.buttons)
+                or any(i.active_in_hierarchy and (i.truncated or i.path.startswith('OverlayCamera/Overlay/'))
+                       for i in ui.images)):
+            return False
+        toggles = [v for v in ui.toggles if v.active_in_hierarchy]
+        timer = [v for v in ui.texts if v.active_in_hierarchy and v.path == root + 'Timer/Text']
+        return bool(len(toggles) == 1 and toggles[0].path == root + 'AutoBtn'
+                    and toggles[0].active_and_enabled and toggles[0].checked
+                    and len(timer) == 1 and timer[0].active_and_enabled and not timer[0].truncated
+                    and timer[0].bounds is not None and re.fullmatch(r'\d{1,3}:[0-5]\d', timer[0].text)
+                    and int(timer[0].text.replace(':', '')) > 0)
+
     def click_combat_automation_info(self, *, input_frame=None) -> ActionReceipt:
         # Retry only a complete read before dispatch, never the tap. Use that
         # same Button/UI pair for identity and the actionable target.
@@ -673,9 +755,11 @@ class CombatOracle:
                     # Pair a new post-input owner sample after the absence
                     # probe; never combine its later UI with the earlier state.
                     current = self.read_state()
-                    restored = (self._daily_combat_visible(current)
-                                or self._combat_automation_opening_visible(
-                                    current, self._paired_ui_after_state()))
+                    restored = self._daily_combat_visible(current)
+                    if not restored:
+                        ui = self._paired_ui_after_state()
+                        restored = (self._combat_automation_opening_visible(current, ui)
+                                    or self._same_auto_battle_after_info(state, current, ui))
                 if not restored:
                     raise SemanticGateClosed('automation information did not restore its combat page')
                 return receipt
@@ -687,9 +771,10 @@ class CombatOracle:
 
     def _click_shared_precombat_start(self, *, owned_meta_assist: bool, input_frame=None) -> ActionReceipt:
         previous_target = None
+        previous_assist = None
         observations = []
         def ready_state(reader=None):
-            nonlocal previous_target
+            nonlocal previous_target, previous_assist
             reader = self if reader is None else reader
             state = reader.read_state()
             observation = {'generation': state.generation}
@@ -700,6 +785,10 @@ class CombatOracle:
                 summary = reader.meta_assist_state()
                 if summary.remaining_attempts <= 0:
                     raise SemanticGateClosed('META assist has no remaining attempts')
+                counters = summary.remaining_attempts, summary.attempt_capacity
+                if previous_assist is not None and previous_assist != counters:
+                    raise SemanticGateClosed('META assist counters changed during preparation')
+                previous_assist = counters
                 state = reader.read_state()
                 if not reader._daily_precombat_visible(state):
                     raise SemanticGateClosed('META assist precombat changed during observation')
@@ -717,6 +806,9 @@ class CombatOracle:
                         '/WorldBossUI(Clone)/pages/CurrentWorldBossChallengeUI(Clone)/'))
             if len(blockers) == 1 and blockers[0].blocker_id == 'loading':
                 raise SemanticInputBlocked('daily/precombat/start', state.generation, ('loading',))
+            if (owned_meta_assist and len(blockers) == 1 and blockers[0].blocker_id == 'tactical-continue'):
+                # The shared Msgbox marker alone cannot identify its contents.
+                raise PrecombatMessagePending('META preparation has a message awaiting verification')
             if blockers:
                 raise SemanticGateClosed('daily precombat start is blocked: '+','.join(b.blocker_id for b in blockers))
             target = reader._unique(state, "daily/precombat/start")
@@ -769,6 +861,10 @@ class CombatOracle:
         input_reader._tap(int(round(target.point.x)), int(round(target.point.y)))
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed('foreground changed after daily precombat start')
+        if owned_meta_assist and input_frame is not None:
+            return MetaAssistStartReceipt(
+                "daily/precombat/start", state.generation, target.point, target.bounds, target.path,
+                attempts_before=previous_assist[0], attempt_capacity=previous_assist[1])
         return ActionReceipt(
             semantic_id="daily/precombat/start",
             generation=state.generation,
@@ -956,29 +1052,29 @@ class CombatOracle:
             "UICamera/Canvas/UIMain/DailyLevelUI(Clone)/desc_panel/main_mask/"
             "main/scrollview/content/stagetpl(Clone)/info"
         )
-        return tuple(
-            sorted(
-                (
-                    button
-                    for button in state.buttons
-                    if button.path == prefix
-                    and button.active_in_hierarchy
-                    and button.active_and_enabled
-                    and button.interactable
-                    and button.raycast_top is True
-                    and button.point is not None
-                    and button.bounds is not None
-                    and button.bounds.contains(button.point)
-                    and 110.0 <= button.point.y <= 650.0
-                ),
-                key=lambda button: button.point.y,
-            )
-        )
+        # Retain native row order even if an earlier row is covered. Filtering
+        # by raycast first could silently promote a different stage.
+        rows = [b for b in state.buttons if b.path == prefix and b.active_in_hierarchy]
+        if any(b.bounds is None for b in rows):
+            return ()
+        rows.sort(key=lambda b: b.bounds.top)
+        if any(a.bounds.bottom > b.bounds.top for a, b in zip(rows, rows[1:])):
+            return ()
+        ready = []
+        for button in rows:
+            if (not button.active_and_enabled or not button.interactable
+                    or button.raycast_top is not True or button.point is None
+                    or not button.bounds.contains(button.point)
+                    or not 110.0 <= button.point.y <= 650.0):
+                break
+            ready.append(button)
+        return tuple(ready)
 
     def daily_stage_available(self, index: int) -> bool:
-        if index not in (1, 2, 3) or not self.daily_detail_visible():
+        state = self.read_state()
+        if index not in (1, 2, 3) or not self._daily_detail_visible(state):
             return False
-        return len(self._daily_visible_stages()) >= index
+        return len(self._daily_visible_stages(state)) >= index
 
     def daily_selected_stage_visible(self, index: int) -> bool:
         """Prove that the requested row is mounted in the exact selected layer."""

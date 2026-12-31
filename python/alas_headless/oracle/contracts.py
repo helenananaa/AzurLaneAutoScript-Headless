@@ -401,6 +401,7 @@ class GuildExchangeItemState:
     required: int
     contribution: int
     button: ButtonState
+    owned_abbreviated: bool = False
 
     @property
     def enough(self) -> bool:
@@ -770,6 +771,7 @@ class EnhancementExecutionReceipt:
     equipment_policy: str = 'preserve'
     equipment_disassembled: bool = False
     equipment_rewards: Tuple[Tuple[str, int], ...] = ()
+    temporary_confirmation: Optional[ActionReceipt] = None
 
     def __post_init__(self) -> None:
         if not self.materials:
@@ -818,6 +820,7 @@ class EnhancementDockCandidate:
     ship_name: str
     level: int
     button: ButtonState
+    portrait: str = ""
 
 
 @dataclass(frozen=True)
@@ -1031,6 +1034,14 @@ class CommissionScrollProof:
     after_generation: int
     before_row_signatures: Tuple[Tuple[Union[int, str, None], ...], ...]
     after_row_signatures: Tuple[Tuple[Union[int, str, None], ...], ...]
+
+
+@dataclass(frozen=True)
+class BuildShipIdentity:
+    generation: int
+    pid: int
+    name: str
+    ship_type: str
 
 
 class BuildPool(str, Enum):

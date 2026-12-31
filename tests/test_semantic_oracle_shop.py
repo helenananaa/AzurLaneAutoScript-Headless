@@ -19,6 +19,99 @@ from tests.semantic_support.oracle_cases import SemanticOracleTestsSupport
 
 
 class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
+    def test_en_supply_catalogue_matches_title_and_inventory_sprite(self):
+        from alas_headless.oracle.en_items import shop_item_name
+
+        for label, sprite, item in (
+            ('T3 Royal Tech Pack', '30003', 'BoxT3'),
+            ('T1 Iron Blood Tech Pack', '30001', 'BoxT1'),
+            ('T3 Defensive Skill Book', '16013', 'BookBlueT3'),
+            ('T3 Support Skill Book', '16023', 'BookYellowT3'),
+            ('T4 Gear Part', '54014', 'PlateT4'),
+            ('T2 Skill Book', '54002', 'BookT2'),
+            ('T2 Retrofit Blueprint', '54032', 'RetrofitT2'),
+            ('Royal Gourmet', 'huangjialiaoli', 'FoodT5'),
+            ('Full Course', 'manhanquanxi', 'FoodT6'),
+            ('Elite Cat Box', '20012', 'CatT2'),
+            ('Cognitive Chips', '15008', 'Chip'),
+            ('Type 93 Pure Oxygen Torpedo', '2600', 'Type93PureOxygenTorpedo'),
+            ('Type 1 AP Shell', '600', 'Type1ArmorPiercingShell'),
+            ('Super Heavy Shell', '620', 'SuperHeavyShell'),
+            ('Specialized Core', 'specialarmor_prt', 'SpecializedCore'),
+            ('General Blueprint - Series 8', '42070', 'PR'),
+            ('T4 Tech Pack', '30004', 'BoxT4'),
+            ('Blueprint - Series 2', '52001', 'PR'),
+            ('Prototype Bulin MKII', 'kin', 'BulinT2'),
+            ('Universal Bulin', 'gin', 'BulinT1'),
+            ('Echo', 'huisheng', 'Echo'),
+            ('Wisdom Cube', '20001', 'Cube'),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(shop_item_name(label, sprite), item)
+                self.assertEqual(shop_item_name(label, sprite + '1'), 'DefaultItem')
+                self.assertEqual(shop_item_name(label + ' Pack', sprite), 'DefaultItem')
+        self.assertEqual(shop_item_name('T3 Support Skill Book', '16013'), 'DefaultItem')
+        self.assertEqual(shop_item_name('T2 Royal Tech Pack', '30003'), 'DefaultItem')
+
+    def test_en_shop_has_its_own_title_and_tab_controls(self):
+        from dataclasses import replace
+        root = "OverlayCamera/Overlay/UIMain/"
+        shop = root + "ShopSupplyShopUI(Clone)/"
+        tabs = shop + "toggleGroup/"
+        buttons = [make_button(name, root + "buttonList/top/" + name, raycast_top=None)
+                   for name in ("closeBtn", "homeBtn")]
+        buttons += [make_button(str(i), shop + f"scroll/content/{i}", raycast_top=None) for i in range(10)]
+        tab = make_button("Toggle(Clone)", tabs + "Toggle(Clone)", 142, 116, raycast_top=None,
+                          bounds=dict(left=90, top=88, right=192, bottom=140))
+        backend = FakeBackend(buttons + [tab])
+        backend.ui = make_ui([
+            make_text("Shop", root + "buttonList/top/title/Text"),
+            make_text("Supply", root + "buttonList/shop1List/supplyShop/shop2List/supplyShop/selected/name"),
+            make_text("Shop", tabs + "Toggle/selected/Label"),
+            make_text("Merit", tabs + "Toggle(Clone)/unselected/Label"),
+        ])
+        oracle = make_oracle(backend)
+        self.assertFalse(oracle.munitions_page_visible())
+        package = "com.YoStarEN.AzurLane"
+        oracle.fingerprint = replace(oracle.fingerprint, package=package)
+        for projection in (backend.ui, backend.snapshot, backend.buttons):
+            projection["package"] = package
+        self.assertTrue(oracle.munitions_page_visible())
+        self.assertTrue(oracle.shop_general_nav_selected())
+        self.assertTrue(oracle.shop_general_tab_selected())
+        self.assertEqual(oracle.shop_selected_tab_label(), "军火")
+        self.assertEqual(oracle.click_shop_tab("军需").semantic_id, "shop/tab/军需")
+        tab["raycast_top"] = False
+        with self.assertRaises(SemanticGateClosed):
+            oracle.click_shop_tab("军需")
+        self.assertEqual(backend.taps, [(142, 116)])
+
+    def test_en_gift_tab_does_not_admit_paid_or_unverified_items(self):
+        from dataclasses import replace
+        root = "OverlayCamera/Overlay/UIMain/"
+        gift = root + "ChargeGiftShopUI(Clone)/"
+        card = gift + "lScrollRect/content/0"
+        backend = FakeBackend([make_button("homeBtn", root + "buttonList/top/homeBtn"),
+                               make_button("closeBtn", root + "buttonList/top/closeBtn"),
+                               make_button("0", card)])
+        backend.ui = make_ui([make_text("Shop", root + "buttonList/top/title/Text"),
+                              make_text("All", gift + "toggleGroup/Toggle/selected/Label"),
+                              make_text("Limited Build Supplies", card + "/real_tpl/item_name_mask/item_name"),
+                              make_text("880", card + "/real_tpl/Price/Text")],
+                             toggles=[make_toggle(root + "buttonList/shop1List/giftPackShop/shop1Tg",
+                                                  checked=True, raycast_top=None)])
+        oracle = make_oracle(backend)
+        package = "com.YoStarEN.AzurLane"
+        oracle.fingerprint = replace(oracle.fingerprint, package=package)
+        for projection in (backend.ui, backend.snapshot, backend.buttons):
+            projection["package"] = package
+        self.assertTrue(oracle.gift_pack_page_visible())
+        self.assertFalse(oracle.free_weekly_supply_pack_available())
+        backend.ui["texts"][-1]["text"] = "0"
+        with self.assertRaises(SemanticGateClosed):
+            oracle.click_free_weekly_supply_pack()
+        self.assertFalse(backend.taps)
+
     def test_shop_gift_pack_toggle_uses_its_coherent_frame_pair(self):
         root = "OverlayCamera/Overlay/UIMain/"
         backend = FakeBackend(

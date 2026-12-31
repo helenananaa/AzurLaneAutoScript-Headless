@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import alas_headless.angle_routes as angle_routes
-from ..oracle.errors import SemanticGateClosed
+from ..oracle.errors import SemanticGateClosed, SemanticInputBlocked, SemanticSnapshotStale
+from ..oracle.opsi_file_selector import StrongholdPin
 from ..oracle.transport import AdbObserverBridge
 from ..semantic_oracle import OracleFingerprint, SemanticOracle
 
@@ -70,6 +71,195 @@ def home_ready(oracle, state):
             and all(oracle.enabled(k) for k in MARKERS))
 
 
+def bulletin_button(oracle, state, ui):
+    """Identify the unique EN announcement close button in a single projection."""
+    tag = "overlay/bulletin/close"
+    require(state.snapshot["package"] == PACKAGE and state.snapshot["pid"] == oracle.fingerprint.expected_pid
+            and state.generation == ui.generation and not ui.image_truncated and not ui.skipped_count
+            and ui.snapshot.get('text_truncated') is False and ui.snapshot.get('toggle_truncated') is False,
+            "incomplete announcement")
+    target = oracle._unique(state, tag)
+    images = [image for image in ui.images if image.path == BULLETIN_CLOSE and image.active_in_hierarchy]
+    require(target.path == BULLETIN_CLOSE and target.actionable and target.raw.get('instance_id') is not None
+            and not oracle._blocking_rules(state, tag) and len(images) == 1
+            and images[0].active_and_enabled and images[0].raycast_target and images[0].raycast_top is not False
+            and not images[0].truncated and images[0].sprite == 'close' and images[0].bounds == target.bounds,
+            "announcement is covered or incomplete")
+    return target
+
+
+def inherited_snack_lobby(pair):
+    """Unstarted EN snack screen. Only a restart can reclaim it, never a play."""
+    reader, state, ui = pair
+    if (reader is None or ui is None or state.generation != ui.generation
+            or state.snapshot.get('package') != PACKAGE or ui.snapshot.get('package') != PACKAGE
+            or state.snapshot.get('pid') != ui.snapshot.get('pid')
+            or ui.image_truncated or ui.skipped_count
+            or ui.snapshot.get('text_truncated') is not False
+            or ui.snapshot.get('toggle_truncated') is not False
+            or reader._blocking_rules(state, 'ui/absence-probe')):
+        return None
+    game = 'UICamera/Canvas/UIMain/GameRoomSnackUI(Clone)/'
+    coins = 'UICamera/Canvas/UIMain/GameRoomCoinUI(Clone)/ad/window/'
+    counter = [t for t in ui.texts if t.active_in_hierarchy and t.path == coins + 'text']
+    if (len(counter) != 1 or counter[0].truncated or not counter[0].active_and_enabled
+            or not counter[0].bounds or not re.fullmatch(r'0/(?:[1-9]|[1-3][0-9]|40)', counter[0].text.strip())):
+        return None
+    ids = []
+    for path in (game + 'ForNotch/BackBtn', game + 'GameContent/StartBtn',
+                 game + 'GameContent/RuleBtn', coins + 'add', coins + 'sub'):
+        buttons = [b for b in state.buttons if b.active_in_hierarchy and b.path == path]
+        if (len(buttons) != 1 or not buttons[0].active_and_enabled or not buttons[0].interactable
+                or not buttons[0].bounds or buttons[0].raycast_top is False):
+            return None
+        ids.append(buttons[0].raw.get('instance_id'))
+    if not all(type(i) is int and i for i in ids) or len(set(ids)) != len(ids):
+        return None
+    for suffix, sprite in (('ForNotch/BackBtn', 'top_backbtn'), ('GameContent/StartBtn/img', 'startGame'),
+                           ('GameContent/RuleBtn/img', 'ruleGame')):
+        images = [i for i in ui.images if i.active_in_hierarchy and i.path == game + suffix]
+        if (len(images) != 1 or images[0].truncated or not images[0].active_and_enabled
+                or images[0].sprite != sprite):
+            return None
+    return state.scene_handle, counter[0].text.strip(), tuple(ids)
+
+
+def inherited_research_page(pair):
+    """Match only the base list. Never inherit a card choice or payment."""
+    reader, state, ui = pair
+    if reader is None or ui is None or state.generation != ui.generation:
+        return None
+    pid = reader.fingerprint.expected_pid
+    if (not pid or reader.fingerprint.package != PACKAGE
+            or any(p.get('package') != PACKAGE or p.get('pid') != pid
+                   for p in (state.snapshot, state.buttons_snapshot, ui.snapshot))
+            or state.buttons_snapshot.get('truncated') is not False
+            or state.buttons_snapshot.get('error_count') != 0 or ui.snapshot.get('error_count') != 0
+            or ui.skipped_count or ui.image_truncated or ui.snapshot.get("text_truncated") is not False
+            or ui.snapshot.get("toggle_truncated") is not False):
+        return None
+    base = 'UICamera/Canvas/UIMain/TechnologyUI(Clone)/'
+    resources = 'OverlayCamera/Overlay/UIMain/ResPanel(Clone)/'
+    if (any(b.active_in_hierarchy and (not b.path.startswith((base, resources))
+             or b.path.startswith((base + 'main/base_page/selecte_panel/', base + 'main/queue_page/')))
+            for b in state.buttons)
+            or any(i.active_in_hierarchy and (i.truncated or
+                   i.path.startswith('OverlayCamera/Overlay/') and not i.path.startswith(resources))
+                   for i in ui.images)):
+        return None
+    if not reader.research_page_visible():
+        return None
+    controls = []
+    for target in ('research/page/back', 'research/queue/enter'):
+        matches = reader._matches(state, target)
+        if (len(matches) != 1 or not matches[0].actionable or reader._blocking_rules(state, target)):
+            return None
+        controls.append(matches[0])
+    cards = reader._research_projects_once()
+    controls.extend(c.button for c in cards)
+    ids = tuple(b.raw.get('instance_id') for b in controls)
+    if len(ids) != 7 or len(set(ids)) != 7 or any(type(v) is not int or not v for v in ids):
+        return None
+    return (pid, state.scene_handle, ids, reader.research_queue_indicator_empty_slots(),
+            tuple((p.slot, p.unity_index, p.code, p.series, p.status) for p in cards))
+
+
+def inherited_main_chapter(pair):
+    """A settled main chapter can be left for server verification, never played from this proof."""
+    reader, state, ui = pair
+    if (reader is None or ui is None or ui.generation != state.generation
+            or state.snapshot.get('package') != PACKAGE or ui.snapshot.get('package') != PACKAGE
+            or ui.snapshot.get('pid') != state.snapshot.get('pid') or ui.skipped_count or ui.image_truncated
+            or ui.snapshot.get('text_truncated') is not False
+            or ui.snapshot.get('toggle_truncated') is not False):
+        return None
+    root = 'UICamera/Canvas/UIMain/LevelMainScene(Clone)/'
+    try:
+        back = reader._unique(state, 'campaign-menu/page/back')
+        if (back.path != root + 'top/top_chapter/back_button' or not back.actionable
+                or reader._blocking_rules(state, 'campaign-menu/page/back')
+                or reader.exists('reward/campaign-total/exit')):
+            return None
+        page = reader.campaign_page_state()
+        destination = reader.campaign_mode_switch_state()
+    except SemanticGateClosed:
+        return None
+    switch = 'btn_elite' if destination == 'hard' else 'btn_normal'
+    if (page.generation != state.generation or not any(item.button.actionable for item in page.stages)
+            or not any(b.path == root + 'main/left_chapter/buttons/' + switch
+                       and b.active_in_hierarchy and b.active_and_enabled for b in state.buttons)):
+        return None
+    # The mode switch names the destination. The stage IDs identify the
+    # current mode. Event and archive selectors do not prove a main chapter.
+    stages = []
+    for item in page.stages:
+        match = re.fullmatch(r'([1-9][0-9]*)-([1-9][0-9]*)', item.stage_code)
+        if not match:
+            return None
+        chapter, stage = map(int, match.groups())
+        if item.stage_id != chapter * 100 + stage + (10000 if destination == 'normal' else 0):
+            return None
+        stages.append((chapter, item.stage_id, item.title))
+    if len({s[0] for s in stages}) != 1:
+        return None
+    return state.scene_handle, page.chapter_name, destination, tuple(stages)
+
+
+def inherited_main_formation(pair, stage):
+    """Identify a pre-sortie panel for re-login only. No selection is inherited."""
+    reader, state, ui = pair
+    if (reader is None or ui is None or not isinstance(stage, str)
+            or not re.fullmatch(r'[1-9][0-9]*-[1-9][0-9]*', stage)
+            or state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+            or ui.snapshot.get('text_truncated') is not False
+            or ui.snapshot.get('toggle_truncated') is not False
+            or ui.snapshot.get('package') != PACKAGE or ui.snapshot.get('pid') != state.snapshot['pid']):
+        return None
+    try:
+        selection = reader.campaign_fleet_selection_state(stage)
+    except SemanticGateClosed:
+        return None
+    if (selection.hard_mode or selection.generation != state.generation
+            or selection.stage_code != stage or not selection.sortie_button.actionable):
+        return None
+    return (state.scene_handle, stage, selection.title, selection.surface_fleets,
+            selection.submarine_fleets, selection.mob_oil_cost, selection.boss_oil_cost,
+            selection.submarine_oil_cost,
+            tuple((r.row_key, r.selected_fleet, r.ship_levels) for r in selection.rows))
+
+
+def inherited_home_bulletin(oracle, state, ui):
+    """Allow native re-login only. Never click a popup inherited by a new worker."""
+    bulletin_button(oracle, state, ui)
+    prefix = BULLETIN_CLOSE.split('/bg/')[0] + '/'
+    return (oracle.main_page_visible()
+            and all(len(oracle._matches(state, tag)) == 1
+                    and [r.blocker_id for r in oracle._blocking_rules(state, tag)] == ['bulletin']
+                    for tag in MARKERS)
+            and all(not button.actionable or button.path.startswith(prefix) for button in state.buttons))
+
+
+def activity_page(state, ui):
+    """Identify the active page inside the shared ActivityMainUI container."""
+    prefix = ACTIVITY_ROOT + "adapt/pages/"
+    pages = {item.path[len(prefix):].split("/", 1)[0]
+             for group in (state.buttons, getattr(ui, "images", ()), getattr(ui, "texts", ()))
+             for item in group if item.path.startswith(prefix) and item.active_in_hierarchy}
+    require(len(pages) <= 1, "ambiguous activity pages")
+    return next(iter(pages), "")
+
+
+def sdk_ready(state, ui):
+    """LoginUI2 can receive input before the SDK has mounted its prompt."""
+    buttons = state.buttons
+    return (state.generation == ui.generation and len(buttons) == 6
+            and all(x.path == ROOT or x.path.startswith(ROOT + "/") for x in buttons)
+            and {x.name for x in buttons} == {"LoginUI2(Clone)", "repair_button", "background",
+                                              "yostar_logout", "yostar_trans", "airi_login"}
+            and any(x.path == ROOT + "/background/press_to_login/press_to_login_bg"
+                    and x.active_in_hierarchy for x in ui.images))
+
+
 def login_surface(state, ui, expected_server):
     """Distinguish the SDK landing and the server entry sharing one button."""
     require(state.generation == ui.generation, "mixed login frames")
@@ -86,10 +276,7 @@ def login_surface(state, ui, expected_server):
         require(len(buttons) == 5 and names == {"LoginUI2(Clone)", "repair_button",
                 "opBtn", "current_server", "background"}, "unreviewed server controls")
         return "server"
-    require(len(buttons) == 6 and names == {"LoginUI2(Clone)", "repair_button", "background",
-            "yostar_logout", "yostar_trans", "airi_login"}
-            and any(x.path == ROOT + "/background/press_to_login/press_to_login_bg"
-                    and x.active_in_hierarchy for x in ui.images), "unreviewed SDK screen")
+    require(sdk_ready(state, ui), "unreviewed SDK screen")
     return "sdk"
 
 
@@ -108,7 +295,7 @@ class EnRestart:
     verify_dock: bool = False
     verify_storage: bool = False
     capacity_recovery: bool = False
-    pending_file_pin: Optional[tuple[str, int]] = None
+    pending_file_pin: Optional[tuple[str, int] | StrongholdPin] = None
 
     @classmethod
     def from_config(cls, profile, runtime, source, revision, budgets=None, *, native_schedule=False):
@@ -211,32 +398,57 @@ class EnRestart:
             self.active_command = None
 
     def verify_home(self):
+        self.verified_pid = None
         bridge = self.bridge
         require(bridge is not None and any(e["surface"] == "server" and
                 e["pid"] == bridge.pid for e in self.events), "no verified server entry")
-        log = bridge._run(("logcat", "-d", "--pid=" + str(bridge.pid), "-s", "ALAS_ARM:I"))
+        pid = bridge.pid
+        log = bridge._run(("logcat", "-d", "--pid=" + str(pid), "-s", "ALAS_ARM:I"))
         renderer = "ANGLE (NULL, NULL, )"
         require("vendor=Google Inc. (NULL) renderer=" + renderer in log, "missing NULL renderer evidence")
         samples = []
         # ALAS can see the home hierarchy before a returning page releases
         # its raycast blockers. Only wait on a live, advancing projection.
-        previous = None
-        for _ in range(18):
-            oracle, state, ui = bridge.frame()
-            require(previous is None or state.generation > previous, "frozen home")
-            previous = state.generation
-            if not home_ready(oracle, state):
-                samples.clear()
+        previous = previous_stamp = previous_ready = None
+        repeated = 0
+        expired = 0
+        for attempt in range(18):
+            if attempt:
                 time.sleep(0.2)
+            try:
+                oracle, state, ui = bridge.frame()
+            except SemanticSnapshotStale as exc:
+                # Only discard read-only samples. Never repeat server selection
+                # or carry a partial home proof across an expired observation.
+                if exc.input_outcome_uncertain or expired >= 4:
+                    raise
+                require(bridge is self.bridge and bridge.pid == pid, "home process changed")
+                samples.clear()
+                expired += 1
+                continue
+            require(bridge is self.bridge and bridge.pid == pid, "home process changed")
+            ready = home_ready(oracle, state)
+            stamp = ui.snapshot.get("snapshot_monotonic_ns")
+            if previous is not None and state.generation <= previous:
+                # Two polls may read one published Unity generation. Count
+                # it once only, with identical publication and home status.
+                require(state.generation == previous and type(stamp) is int and stamp > 0
+                        and stamp == previous_stamp and ready == previous_ready,
+                        f"frozen home ({previous} -> {state.generation})")
+                repeated += 1
+                continue
+            previous, previous_stamp, previous_ready = state.generation, stamp, ready
+            if not ready:
+                samples.clear()
                 continue
             samples.append(dict(generation=state.generation, age_ms=ui.snapshot["age_ms"],
                                 buttons=len(state.buttons), images=len(ui.images)))
             if len(samples) == 3:
                 break
-        require(len(samples) == 3, "home is absent or blocked")
-        self.verified_pid = bridge.pid
-        return dict(pid=bridge.pid, server=self.server, renderer=renderer,
-                    frames=samples, targets=list(MARKERS))
+        require(len(samples) == 3, f"frozen home ({previous})" if repeated else "home is absent or blocked")
+        self.verified_pid = pid
+        return dict(pid=pid, server=self.server, renderer=renderer,
+                    frames=samples, targets=list(MARKERS), repeated_samples=repeated, expired_samples=expired)
 
 
 class EnBridge(AdbObserverBridge):
@@ -246,10 +458,7 @@ class EnBridge(AdbObserverBridge):
         super().__init__(*args, **kwargs)
         self.profile = profile
 
-    def restart_game(self, component, **kwargs):
-        self.profile.verified_pid = None
-        require(component == COMPONENT and kwargs.get("required_primary_abi") == "arm64-v8a",
-                "incorrect launch target")
+    def verify_environment(self):
         expected = {angle_routes.DRIVER: "org.chromium.angle", angle_routes.PACKAGES: PACKAGE,
                     angle_routes.VALUES: "angle", angle_routes.DIALOG: "0"}
         actual = {key: self._run(("shell", "settings", "get", "global", key)) for key in expected}
@@ -269,6 +478,12 @@ class EnBridge(AdbObserverBridge):
             from ..instances.mumu_angle import PLATFORM
             require(self._run(("shell", "sha256sum", PLATFORM)).split()[0] == hashes["platform_egl"],
                     "MuMu platform EGL changed")
+
+    def restart_game(self, component, **kwargs):
+        self.profile.verified_pid = None
+        require(component == COMPONENT and kwargs.get("required_primary_abi") == "arm64-v8a",
+                "incorrect launch target")
+        self.verify_environment()
         previous = self.pid
         if previous is not None:
             require(self.package_pid() == previous and self.foreground_component() == COMPONENT,
@@ -277,6 +492,17 @@ class EnBridge(AdbObserverBridge):
         self.profile.events.append(dict(surface="launch", pid=self.pid, previous=previous))
 
     def request(self, line):
+        if line.startswith("GET /v1/storage-scrollbar-input "):
+            # The shared native material/equipment reader queries Unity's
+            # pointer receiver before planning a drag. This GET sends no
+            # input. The actual drag still needs its own proof and preflight.
+            point = re.fullmatch(r"GET /v1/storage-scrollbar-input ([0-9]{1,4}\.[0-9]{3}) ([0-9]{1,4}\.[0-9]{3})\n", line)
+            require(self.profile.native_schedule and point
+                    and float(point[1]) < OracleFingerprint.width
+                    and float(point[2]) < OracleFingerprint.height,
+                    "invalid native storage scrollbar observation")
+            self._native_input()
+            return super().request(line)
         if line not in ("GET /v1/state\n", "GET /v1/ui\n", "GET /v1/snapshot\n", "GET /v1/buttons\n"):
             # Only the native OS globe/map geometry readers may ask for these
             # read-only projections. TcpObserverTransport validates all arguments.
@@ -291,8 +517,15 @@ class EnBridge(AdbObserverBridge):
                     "unsupported observer operation")
         return super().request(line)
 
+    def startup_frame(self):
+        """Recognize an inherited map or command for native restart only, never for input."""
+        return self._paired_frame(startup=True)
+
     def frame(self):
         """Pair the two independent read-only endpoints before admitting an input."""
+        return self._paired_frame(startup=False)
+
+    def _paired_frame(self, *, startup):
         require(self.pid and self.package_pid() == self.pid, "process changed")
         with ThreadPoolExecutor(max_workers=1) as pool:
             for _ in range(8):
@@ -313,13 +546,23 @@ class EnBridge(AdbObserverBridge):
                 parsed = oracle.read_ui_state(check_foreground=False)
                 require(state.snapshot["abi"] == "arm64-v8a" and ui["error_count"] == 0
                         and state.snapshot["uid"] == state.buttons_snapshot["uid"] == ui["uid"]
-                        and not parsed.skipped_count and not parsed.image_truncated
+                        and not parsed.skipped_count
                         and not ui["text_truncated"] and not ui["toggle_truncated"]
                         and state.snapshot["snapshot_monotonic_ns"] == ui["snapshot_monotonic_ns"]
-                        == state.buttons_snapshot["snapshot_monotonic_ns"]
-                        and max(state.snapshot["age_ms"], state.buttons_snapshot["age_ms"], ui["age_ms"])
-                        + (time.monotonic() - started) * 1000 < fp.max_age_ms,
-                        "incomplete or expired projection")
+                        == state.buttons_snapshot["snapshot_monotonic_ns"],
+                        "incomplete or inconsistent projection")
+                if parsed.image_truncated:
+                    require(startup and any('/WorldResPanel(Clone)/' in b.path and b.active_in_hierarchy
+                                            for b in state.buttons), "incomplete image projection")
+                    from ..oracle.opsi_order import en_order_prompt, inherited_idle_map
+                    if any('/SVOrderPanel(Clone)/' in b.path and b.active_in_hierarchy for b in state.buttons):
+                        en_order_prompt(oracle, state, parsed, inherited=True)
+                    else:
+                        inherited_idle_map(oracle, state, parsed)
+                age = (max(state.snapshot["age_ms"], state.buttons_snapshot["age_ms"], ui["age_ms"])
+                       + (time.monotonic() - started) * 1000)
+                if age >= fp.max_age_ms:
+                    raise SemanticSnapshotStale(int(age), fp.max_age_ms)
                 return oracle, state, parsed
         raise SemanticGateClosed("EN Restart: no same-generation observation")
 
@@ -333,6 +576,13 @@ class EnBridge(AdbObserverBridge):
                 "daily task or process changed")
 
     def tap(self, x, y):
+        from .en_signin import admission
+        ship = admission(self, x, y)
+        if ship is not None:
+            require(self.package_pid() == self.pid and self.foreground_component() == COMPONENT,
+                    'identity changed before monthly acquisition')
+            self.profile.events.append(dict(pid=self.pid, surface='monthly_ship', generation=ship))
+            return super().tap(x, y)
         if self.profile.active_command:
             self._native_input()
             if self.profile.active_command == "dock_probe":
@@ -341,6 +591,10 @@ class EnBridge(AdbObserverBridge):
                 self._check_storage_probe(x, y)
             return super().tap(x, y)
         oracle, state, ui = self.frame()
+        # A late acquisition belongs to ALAS' GET_SHIP handler. An earlier
+        # activity Back must not become a login tap or close the new layer.
+        if any('/NewShipUI(Clone)/' in b.path and b.active_in_hierarchy for b in state.buttons):
+            raise SemanticInputBlocked('event-list/page/back', state.generation, ('new-ship',))
         dismissals = [(key, event, expected) for key, event, expected in LOGIN_DISMISSALS
                       if oracle._matches(state, key) and oracle.enabled(key)]
         # ALAS GOTO_MAIN after the sign-in award. The underlying event page
@@ -368,11 +622,22 @@ class EnBridge(AdbObserverBridge):
         actionable = oracle.enabled(tag) if surface == "activity_back" else target.actionable
         require(actionable and (path is None or target.path == path) and not oracle._blocking_rules(state, tag)
                 and (x, y) == (round(target.point.x), round(target.point.y)), "target changed")
-        require(not any(e["pid"] == self.pid and e["surface"] == surface
-                        for e in self.profile.events), "duplicate login input")
+        previous = [e for e in self.profile.events if e["pid"] == self.pid and e["surface"] == surface]
+        event = dict(pid=self.pid, surface=surface, generation=state.generation)
+        if surface == "activity_back":
+            page = activity_page(state, ui)
+            event["page"] = page
+            if previous:
+                # The monthly sign-in and an event can appear successively
+                # at reset. A new frame alone is not a change of page.
+                require(page and all(e.get("page") and e["page"] != page
+                                     and e["generation"] < state.generation for e in previous),
+                        "duplicate login input")
+        else:
+            require(not previous, "duplicate login input")
         require(self.package_pid() == self.pid and self.foreground_component() == COMPONENT,
                 "identity changed before input")
-        self.profile.events.append(dict(pid=self.pid, surface=surface, generation=state.generation))
+        self.profile.events.append(event)
         super().tap(x, y)
 
     def _check_storage_probe(self, x, y):

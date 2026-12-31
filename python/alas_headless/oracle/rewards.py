@@ -620,14 +620,14 @@ class RewardsOracle:
             and image.active_and_enabled
             and not image.truncated
         )
+        en = self.fingerprint.package == "com.YoStarEN.AzurLane"
+        path = "WorldCruiseUI(Clone)/top/title/Text" + ("" if en else "/en")
         titles = tuple(
             text
             for text in ui_state.texts
-            if text.path.endswith("WorldCruiseUI(Clone)/top/title/Text/en")
-            and text.text.strip() == "W O R L D  C R U I S E"
+            if text.path.endswith(path)
             and text.active_in_hierarchy
             and text.active_and_enabled
-            and not text.truncated
         )
         if (
             len(roots) > 1
@@ -635,7 +635,11 @@ class RewardsOracle:
             or len(titles) > 1
         ):
             raise SemanticGateClosed("Battle Pass page identity is ambiguous")
-        return len(roots) == len(award_tabs) == len(selected) == len(titles) == 1
+        if not (len(roots) == len(award_tabs) == len(selected) == len(titles) == 1) or titles[0].truncated:
+            return False
+        title = titles[0].text.strip()
+        return (re.fullmatch(r"Cruise Missions - S[1-9][0-9]*", title) is not None
+                if en else title == "W O R L D  C R U I S E")
 
     def battle_pass_claim_all_available(self) -> bool:
         """Admit only the ordinary claim-all button with its active notice."""
@@ -682,7 +686,11 @@ class RewardsOracle:
             raise SemanticGateClosed("Battle Pass claim-all reward is unavailable")
         state = self.read_state()
         target = self._unique(state, "battle-pass/claim-all")
-        assert target.point is not None and target.bounds is not None
+        if (not target.active_in_hierarchy or not target.active_and_enabled or not target.interactable
+                or target.raycast_top is not None or target.point is None or target.bounds is None
+                or not target.bounds.contains(target.point)
+                or self._blocking_rules(state, "battle-pass/claim-all")):
+            raise SemanticGateClosed("Battle Pass claim-all target changed")
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("foreground changed immediately before input")
         self._tap(int(round(target.point.x)), int(round(target.point.y)))

@@ -1,4 +1,4 @@
-"""One foreground ALAS channel plus a persistent local profile library, independent of Core scheduling."""
+"""Independent managed ALAS channels with one selected editor per desktop."""
 from __future__ import annotations
 
 import os
@@ -23,6 +23,11 @@ from .sources import Sources
 VERSION = "alas-headless.profiles/v1"
 DEVICE_ACTIONS = {"check", "benchmark", "initialize", "startDevice", "stopDevice", "launch", "login", "enterGame"}
 ACTIVE_ACTIONS = {"bind", "template", "edit", "import", "create", "switch", "deleteProfile"} | DEVICE_ACTIONS
+RUNNING = {"starting", "running", "stopping"}
+
+
+def released(report):
+    return report.state in IDLE or (report.state == "failed" and report.cleanup is True)
 
 
 def _start_check(bundle):
@@ -59,6 +64,7 @@ class Workspace:
         self.repo = repo
         self.file = self.home / "profiles.json"
         self.hub = ConsoleHub([])
+        self.channels = {}
         self.hub.mode = "control"
         self.lock = threading.RLock()
         self.revision = secrets.token_urlsafe(18)
@@ -114,17 +120,64 @@ class Workspace:
         return next((k for k, (_, path) in self.entries.items() if path == directory), "")
 
     def _bind(self):
+        previous = self.hub.channels[0] if self.hub.channels else None
+        old_label = previous.instance.label if previous else None
+        channels = {}
+        for key, (label, path) in self.entries.items():
+            channel = self.channels.get(key)
+            if not channel or channel.instance.directory != path:
+                instance = ManagedInstance(label, path, control_enabled=True, repo=self.repo)
+                instance.start_check = self._start_check
+                instance.resume_guard = self._resume_worker
+                channel = Channel(instance, 0)
+            channel.instance.label = label
+            channels[key] = channel
+        self.channels = channels
+        if previous and channels.get(self.active) is previous and previous.instance.label == old_label:
+            return
         self.report = None
         if self.active:
-            label, path = self.entries[self.active]
-            instance = ManagedInstance(label, path, control_enabled=True, repo=self.repo)
-            instance.start_check = self._start_check
-            self.hub.channels = [Channel(instance, 0)]
+            channel = channels[self.active]
+            channel.refocus()
+            self.hub.channels = [channel]
         else:
             self.hub.channels = []
 
+    def _resume_worker(self, instance, watch, proof, restarts):
+        # Use the same lock order as a manual launch, even on a background tab.
+        with self.lock:
+            check(not self.updating and not self.handing_off() and not (self.job and self.job["busy"])
+                  and any(channel.instance is instance for channel in self.channels.values()),
+                  "当前模板不可自动接续")
+            instance._resume(watch, proof, restarts)
+
+    def _activities(self, view=None):
+        for key, channel in self.channels.items():
+            if view and key == self.active:
+                yield key, view.bundle, view.report
+            else:
+                yield key, *channel.instance.activity()
+
+    def profile_states(self, view=None):
+        return {key: {"status": report.state, "currentTask": report.current_task}
+                for key, _, report in self._activities(view)}
+
+    def device_idle(self, serial, *, starting=None):
+        if serial == "auto":
+            return
+        for key, channel in self.channels.items():
+            if starting and channel.instance.directory == starting.directory:
+                continue
+            bundle, report = channel.instance.activity()
+            if not bundle or released(report):
+                continue
+            conflict = bundle.serial == serial or (starting and (
+                bundle.config_path == starting.config_path or bundle.session_path == starting.session_path))
+            check(not conflict, f"模板「{channel.instance.label}」正在使用该设备或配置，请先停止该模板。")
+
     def _start_check(self, bundle):
         _start_check(bundle)
+        self.device_idle(bundle.serial, starting=bundle)
         manifest = read_json(bundle.directory / "manifest.json", "配置清单")[0]
         key = manifest.get("device_id")
         item = self.library.get(key) if key else self.library.by_address(bundle.serial)
@@ -143,10 +196,10 @@ class Workspace:
     def _refresh_addresses(self):
         # MuMu can allocate a new loopback port on start. Its index alone can
         # be reused after a deletion, so also require an unchanged creation ID.
-        if self.active and self.hub.at(0).instance.snapshot().report.state not in IDLE:
-            return
+        occupied = {b.serial for _, b, report in self._activities() if b and not released(report)}
         for old in list(self.library.items.values()):
-            if old["kind"] != "mumu" or not old.get("created") or old.get("login"):
+            if (old["kind"] != "mumu" or not old.get("created") or old.get("login")
+                    or old["runtime"]["serial"] in occupied):
                 continue
             row = next((m for m in self.library.mumu if m["index"] == old["index"]
                         and m["created"] == old["created"]), None)
@@ -160,6 +213,8 @@ class Workspace:
             if not row["online"] or not row["serial"] or row["serial"] == old["runtime"]["serial"]:
                 continue
             address = host.endpoint(row["serial"])
+            if address in occupied:
+                continue
             check(not self.library.by_address(address), "新的 MuMu 地址已被占用，请检查设备列表。")
             item = self.library.get(old["id"])
             item["runtime"]["serial"] = address
@@ -206,11 +261,18 @@ class Workspace:
             return
         bundle = view.bundle
         item = self.library.get(key, client_id(bundle.package))
-        if (item.get("login") or (bundle.serial == item["runtime"]["serial"]
+        en_profile = item.get("enProfile")
+        en_file = manifest.get("scheduler_en_restart_profile")
+        if item.get("login"):
+            return
+        profile_matches = bool(en_profile) == bool(en_file)
+        if en_profile and en_profile.get("mumu") and en_file == "en-profile.json":
+            saved = read_json(directory / en_file, "美服启动配置")[0]
+            profile_matches = saved.get("hashes") == en_profile["hashes"]
+        if (bundle.serial == item["runtime"]["serial"]
                 and bool(item.get("pending")) == bool(manifest.get("create_project"))
                 and item.get("observer", {}) == manifest.get("observer", {})
-                and (bundle.package != sources.EN or bool(item.get("enProfile")) ==
-                     bool(manifest.get("scheduler_en_restart_profile"))))):
+                and (bundle.package != sources.EN or profile_matches)):
             return
         with control.native_owner(bundle):
             fresh, config = Bundle.load(directory)
@@ -295,7 +357,7 @@ class Workspace:
                                                          for key, (name, path) in entries.items()}})
             self.version = read_json(self.file, "本机实例列表")[1]
         with self.lock:
-            changed = self.active != active or self.entries.get(active) != entries.get(active)
+            changed = self.active != active or self.entries != entries
             self.entries, self.active, self.choices = entries, active, choices
             self.hidden_default = hidden_default
             if changed:
@@ -316,7 +378,7 @@ class Workspace:
                         machine["sshStatus"] = tunnel.status if tunnel else "请在管理主机中连接 SSH"
             if self.active:
                 view = view or self.hub.at(0).instance.snapshot()
-                data["running"] = bool(view.report.state in ("starting", "running", "stopping"))
+                data["running"] = view.report.state in RUNNING
                 try:
                     if document is not None:
                         bundle, config = view.bundle, document.data
@@ -330,6 +392,14 @@ class Workspace:
                             data["connection"]["device"] = legacy["id"]
                 except READ_ERRORS as exc:
                     data["problem"] = diagnostic(exc)
+            activities = list(self._activities(view))
+            data["profileStates"] = {key: {"status": r.state, "currentTask": r.current_task}
+                                     for key, _, r in activities}
+            data["anyRunning"] = any(r.state in RUNNING for _, _, r in activities)
+            occupied = {b.serial: self.entries[k][0] for k, b, r in activities if b and not released(r)}
+            for machine in data["machines"]:
+                if machine["serial"] in occupied:
+                    machine["occupiedBy"] = occupied[machine["serial"]]
             return data
 
     def handing_off(self):
@@ -338,11 +408,16 @@ class Workspace:
     def begin_update(self):
         """Recheck under the submission lock. A busy service ignores this stop signal."""
         with self.lock:
+            if self.remote_hosts and self.remote_hosts.job and self.remote_hosts.job["busy"]:
+                return False
             if (self.handing_off() or (self.job and self.job["busy"]) or self.login_windows
                     or any(item.get("login") for item in self.library.items.values())):
                 return False
             try:
                 self._idle()
+                for key in self.channels:
+                    if key != self.active:
+                        self._idle(key)
             except READ_ERRORS:
                 return False
             self.updating = True
@@ -358,13 +433,18 @@ class Workspace:
                       "正在更新实例连接，请稍后再试。")
             return self.hub.at(index).execute(revision, action, changes)
 
-    def _idle(self):
-        if not self.active:
+    def _idle(self, key=None):
+        key = key or self.active
+        if not key:
             return
-        view = self.hub.at(0).instance.snapshot()
-        if view.bundle:
-            check(view.report.state in IDLE or (view.report.state == "failed" and view.report.cleanup is True),
-                  "请先停止当前 ALAS，等待调度器退出后再操作实例。")
+        if key == self.active:
+            view = self.hub.at(0).instance.snapshot()
+            bundle, report = view.bundle, view.report
+        else:
+            check(key in self.channels, "配置不存在，请刷新。")
+            bundle, report = self.channels[key].instance.activity()
+        if bundle:
+            check(released(report), "请先停止当前 ALAS，等待调度器退出后再操作实例。")
 
     def submit(self, spec):
         with self.lock:
@@ -379,7 +459,7 @@ class Workspace:
                 return {"id": self.job["id"]}
             check(not self.job or not self.job["busy"], "已有操作正在进行。")
             self.stop_login.clear()
-            if spec.action in ACTIVE_ACTIONS:
+            if spec.action in DEVICE_ACTIONS | {"bind", "edit"}:
                 self._idle()
             if spec.action in DEVICE_ACTIONS | {"edit", "notify", "bind"}:
                 check(self.active, "请先创建或选择实例。")
@@ -498,6 +578,7 @@ class Workspace:
 
     def _device(self, action):
         bundle, _ = Bundle.load(self.entries[self.active][1])
+        self.device_idle(bundle.serial)
         self._check_tunnel(self.library.by_address(bundle.serial))
         with control.native_owner(bundle):
             self._idle()
@@ -521,6 +602,14 @@ class Workspace:
         elif spec.mode == "import":
             check(spec.importId and self.import_id == spec.importId and self.imported, "请重新选择 ALAS 配置文件。")
             data = self.imported
+            # Keep newer task fields in the same sidecar used by profile exchange.
+            # Machine settings and notification credentials stay on the original host.
+            retained = {
+                task: {group: {k: v for k, v in fields.items() if k != "OnePushConfig"}
+                       for group, fields in groups.items() if isinstance(fields, dict)}
+                for task, groups in data.items()
+                if task not in ("Alas", "Benchmark") and isinstance(groups, dict)
+            }
         selected = self._discover()
         if not selected.root or not selected.python:
             install.prepare(selected, self._progress)
@@ -535,6 +624,9 @@ class Workspace:
 
     def _delete_profile(self, key):
         check(key in self.entries, "该配置已不存在，请刷新。")
+        target, report = self.channels[key].instance.activity()
+        if target and target.backend != "unbound":
+            check(released(report), "请先停止该模板的调度，等待退出后再删除。")
         _, directory = self.entries[key]
         remaining = self.entries.copy()
         del remaining[key]
@@ -577,8 +669,11 @@ class Workspace:
             if shared:
                 remove()
                 return "已从列表移除配置，其他运行包共用的配置和日志已保留。"
-        with control.native_owner(bundle):
-            self._idle()
+        # A setup poll or live heartbeat must not open a file mid-rename
+        # (Windows sharing violation) or see the old index with files missing.
+        with self.lock, control.native_owner(bundle):
+            if bundle.backend != "unbound":
+                self._idle(key)
             check(Bundle.load(directory)[0] == bundle, "配置已变化，请刷新后重试。")
             templates.delete_files(bundle, remove)
         return "已永久删除模板配置、运行记录和专属日志。模拟器和游戏数据保留。"
@@ -769,10 +864,9 @@ class Workspace:
         with ExitStack() as stack:
             for address in sorted({original_serial} | ({origin["runtime"]["serial"]} if origin else set())):
                 stack.enter_context(endpoint_lock(address))
-            if self.active:
-                current = self.hub.at(0).instance.snapshot()
-                if current.bundle and current.bundle.serial == original_serial:
-                    self._idle()
+            self.device_idle(original_serial)
+            if origin:
+                self.device_idle(origin["runtime"]["serial"])
             if operation == "copyUpgrade":
                 from .commands import AddDevice
                 from .mumu_angle import copy_upgrade

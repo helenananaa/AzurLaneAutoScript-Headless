@@ -8,17 +8,80 @@ from typing import Optional
 from .contracts import (ActionReceipt, ShipyardState, ShipyardStrengthenPanel,
                         ShipyardPurchaseState, ShipyardPurchaseResult,
                         ShipyardBlueprintUseState, ShipyardBlueprintUseResult)
-from .errors import SemanticGateClosed
+from .errors import SemanticGateClosed, SemanticInputBlocked, SemanticReadUnavailable
 from .input_outcome import input_result_scope
+
+
+_EN_PACKAGE = 'com.YoStarEN.AzurLane'
 
 
 class ShipyardOracle:
     """Shipyard operations sharing the oracle frame and input boundary."""
 
+    def shipyard_home_coin_text(self) -> Optional[str]:
+        """Read this frame's exact Main gold counter, never a previous visit's balance."""
+        state = self.read_state()
+        blockers = {rule.blocker_id for rule in self._blocking_rules(state, 'main/tech')}
+        if blockers:
+            if blockers <= {'loading', 'research-menu'}:
+                return None
+            raise SemanticGateClosed('shipyard home balance is obscured')
+        if not self.main_page_visible():
+            raise SemanticGateClosed('shipyard home identity is absent')
+        ui = self.read_ui_state()
+        if (ui.generation != state.generation or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('text_truncated') is not False):
+            raise SemanticGateClosed('shipyard home balance frame is incomplete')
+        path = 'OverlayCamera/Overlay/UIMain/NewMainMellowTheme(Clone)/frame/top/res/gold/Text'
+        rows = [t for t in ui.texts if t.path == path and t.active_in_hierarchy]
+        if not rows:
+            return None
+        if len(rows) != 1 or rows[0].truncated or rows[0].bounds is None:
+            raise SemanticGateClosed('shipyard home coin counter is ambiguous or truncated')
+        if not rows[0].active_and_enabled or not rows[0].text.strip() or not self.enabled('main/build'):
+            return None
+        return str(self.main_gold())
+
+    def shipyard_series_entry(self):
+        """Read the current series and whether the closed selector can be opened."""
+        key = 'shipyard/series/open'
+        state = self.read_state()
+        blockers = tuple(rule.blocker_id for rule in self._blocking_rules(state, key))
+        if blockers:
+            raise SemanticInputBlocked(key, state.generation, blockers, observed_state=state)
+        if self._shipyard_series_choices(state):
+            raise SemanticGateClosed('shipyard series selector is already open')
+        root = self._unique(state, 'shipyard/page/root')
+        back = self._unique(state, 'shipyard/page/back')
+        entry = self._unique(state, key)
+        ui = self.read_ui_state()
+        if (ui.generation != state.generation or ui.skipped_count or ui.image_truncated
+                or not root.active_in_hierarchy or not root.active_and_enabled
+                or entry.path != self._mapping(key).path_suffix
+                or not entry.active_in_hierarchy or entry.bounds is None):
+            raise SemanticGateClosed('shipyard series entry frame is incomplete')
+        icons = [i for i in ui.images if i.path == entry.path and i.active_in_hierarchy]
+        # During the EN loading handoff the selector button is mounted
+        # before receiving either its series icon or a top hit. Absence
+        # on this exact, closed panel can only request a newer observation.
+        mounts = [i for i in ui.images if i.path.endswith(
+            '/blur_panel/adapt/bottom_panel/ships/bg/version/version_btn')]
+        if (entry.raycast_top is False and back.actionable and entry.active_and_enabled
+                and entry.interactable and type(entry.raw.get('instance_id')) is int
+                and (not mounts or len(mounts) == 1 and mounts[0].path == entry.path
+                     and not mounts[0].truncated and not mounts[0].active_and_enabled)):
+            return None, False
+        if not mounts:
+            raise SemanticReadUnavailable('shipyard series icon is missing before selection')
+        series = self._shipyard_series_from_ui(ui)
+        if len(icons) != 1 or icons[0].bounds != entry.bounds:
+            raise SemanticGateClosed('shipyard series icon does not belong to the entry')
+        return series, back.actionable and entry.actionable
+
     @staticmethod
     def _shipyard_series_choices(state, series=None):
-        pattern = r'/version_panel/window/content/version_([1-9][0-9]*)$'
-        return [b for b in state.buttons if (m := re.search(pattern, b.path))
+        pattern = r'OverlayCamera/Overlay/UIMain/version_panel/window/content/version_([1-9][0-9]*)'
+        return [b for b in state.buttons if (m := re.fullmatch(pattern, b.path))
                 and (series is None or int(m.group(1)) == series)
                 and b.name == 'version_' + m.group(1)
                 and b.active_in_hierarchy and b.active_and_enabled]
@@ -183,13 +246,16 @@ class ShipyardOracle:
             raise SemanticGateClosed('shipyard quantity is malformed')
         panel = quantity.path.removesuffix('/calc/base/count/Text')
         inventory = text(panel + '/item_bg/kc')
-        match = re.fullmatch(r'[^:：]+[:：]\s*([0-9]+)', inventory)
+        en = self.fingerprint.package == _EN_PACKAGE
+        inventory_label = r'Inventory:' if en else r'[^:：]+[:：]'
+        match = re.fullmatch(inventory_label + r'\s*([0-9]+)', inventory)
         if match is None:
             raise SemanticGateClosed('shipyard displayed resource inventory is malformed')
         resource = text(panel + '/item_bg/name/Text')
         # The game swaps this exact panel from the selected ship's blueprint
         # inventory to ordinary gold only when its inventory reaches zero.
-        currency = 'coins' if resource == '物资' else 'blueprints'
+        currency = 'coins' if resource == ('Coins' if en else '物资') else 'blueprints'
+        blueprint_label = r'Blueprint [-–] ' if en else r'蓝图[：:·]'
         price = None
         if currency == 'coins':
             if owned != 0:
@@ -203,7 +269,7 @@ class ShipyardOracle:
                     raise SemanticGateClosed('shipyard quote currency is unknown')
                 price = int(raw_price)
         elif (int(match.group(1)) != owned or
-              re.fullmatch(r'蓝图[：:·]' + re.escape(name), resource) is None):
+              re.fullmatch(blueprint_label + re.escape(name), resource) is None):
             raise SemanticGateClosed('shipyard resource does not belong to the selected ship')
         return ShipyardStrengthenPanel(ui.generation, int(version.group(1)), index,
             name, phase, int(quantity.text.strip()), owned, currency, int(match.group(1)),
@@ -436,6 +502,33 @@ class ShipyardOracle:
     def shipyard_purchase_prompt(self, expected: ShipyardPurchaseState) -> bool:
         return self._shipyard_purchase_prompt_state(expected) is not None
 
+    def _verify_en_shipyard_prompt(self, state, ui, fields, expected):
+        """Bind the localized coin quote to both buttons on a newly opened dialog."""
+        amount = expected.panel.total_price
+        if (type(amount) is not int or amount < 0 or state.generation <= expected.panel.generation
+                or ui.image_truncated or ui.skipped_count):
+            raise SemanticGateClosed('EN shipyard purchase prompt is stale or incomplete')
+        # Only the quoted number may have a Unity color decoration. Never
+        # remove arbitrary markup from a price, currency or confirmation.
+        price = rf'(?:{amount}|<color=#[0-9a-fA-F]{{6}}(?:[0-9a-fA-F]{{2}})?>{amount}</color>)'
+        if (not re.fullmatch(r'Enhancing will cost ' + price + r' Coins\. Do you wish to continue\?',
+                             fields[0].strip())
+                or [t.strip() for t in fields[1:]] != ['Cancel', 'Confirm']):
+            raise SemanticGateClosed('EN shipyard purchase prompt has different cost or meaning')
+        root = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/button_container/'
+        choices = {root + 'custom_button_1(Clone)': 'btn_big_blue',
+                   root + 'custom_button_2(Clone)': 'btn_big_grey'}
+        buttons = [b for b in state.buttons if b.active_in_hierarchy and b.path.startswith(root)]
+        if len(buttons) != 2 or {b.path for b in buttons} != set(choices):
+            raise SemanticGateClosed('EN shipyard purchase choices changed')
+        for button in buttons:
+            graphics = [i for i in ui.images if i.active_in_hierarchy and i.path == button.path]
+            if (not button.actionable or len(graphics) != 1 or graphics[0].truncated
+                    or not graphics[0].active_and_enabled or not graphics[0].raycast_target
+                    or graphics[0].raycast_top is False or graphics[0].color[3] != 1
+                    or graphics[0].sprite != choices[button.path] or graphics[0].bounds != button.bounds):
+                raise SemanticGateClosed('EN shipyard purchase control is inconsistent or covered')
+
     def _shipyard_purchase_prompt_state(self, expected):
         state = self.read_state()
         if not any('/Msgbox(Clone)/' in b.path for b in state.buttons):
@@ -448,13 +541,19 @@ class ShipyardOracle:
                        and t.active_in_hierarchy and t.active_and_enabled]
             if len(matches) != 1 or matches[0].truncated or matches[0].bounds is None:
                 raise SemanticGateClosed('shipyard purchase prompt is incomplete or ambiguous')
+            if (self.fingerprint.package == _EN_PACKAGE and matches[0].path !=
+                    'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/' + suffix):
+                raise SemanticGateClosed('EN shipyard purchase label belongs to a different dialog')
             fields.append(matches[0].text)
-        message = re.sub(r'<[^>]*>', '', fields[0]).strip()
-        cancel, confirm = (''.join(t.split()) for t in fields[1:])
-        match = re.fullmatch(r'本次强化操作需要消耗([0-9]+)物资，是否确认[？?]', message)
-        if (match is None or int(match.group(1)) != expected.panel.total_price
-                or cancel != '取消' or confirm != '确定'):
-            raise SemanticGateClosed('shipyard purchase prompt has different cost or meaning')
+        if self.fingerprint.package == _EN_PACKAGE:
+            self._verify_en_shipyard_prompt(state, ui, fields, expected)
+        else:
+            message = re.sub(r'<[^>]*>', '', fields[0]).strip()
+            cancel, confirm = (''.join(t.split()) for t in fields[1:])
+            match = re.fullmatch(r'本次强化操作需要消耗([0-9]+)物资，是否确认[？?]', message)
+            if (match is None or int(match.group(1)) != expected.panel.total_price
+                    or cancel != '取消' or confirm != '确定'):
+                raise SemanticGateClosed('shipyard purchase prompt has different cost or meaning')
         current = self._shipyard_purchase_state(state, ui, expected.panel.ship_index)
         self._shipyard_quote_unchanged(expected, current)
         latest = self.read_state()
@@ -597,7 +696,8 @@ class ShipyardOracle:
         blueprint_count = int(counts[0].text.strip())
         status_text = exact_text(
             "ShipBluePrintUI(Clone)/main/center_panel/state_info/progress/label")
-        if status_text == "研究进行中...":
+        researching = 'Developing...' if self.fingerprint.package == _EN_PACKAGE else '研究进行中...'
+        if status_text == researching:
             markers = [image for image in ui_state.images
                        if image.path == selected_toggle.path + '/state/research/1'
                        and image.active_in_hierarchy and image.active_and_enabled
@@ -680,15 +780,7 @@ class ShipyardOracle:
             # second requirement for observing this already identified pane.
             fate_stage = native['fate_level']
 
-        status_text = exact_text(
-            "ShipBluePrintUI(Clone)/main/center_panel/state_info/progress/label"
-        )
-        if status_text == "研究进行中...":
-            research_status = "in-progress"
-        elif status_text:
-            research_status = "incomplete"
-        else:
-            research_status = "complete"
+        research_status = "incomplete" if status_text else "complete"
         return ShipyardState(
             generation=max(state.generation, ui_state.generation),
             ship_index=index,
@@ -708,7 +800,8 @@ class ShipyardOracle:
             raise SemanticGateClosed("shipyard page identity is absent")
         state = self.read_state()
         ui_state = self.read_ui_state()
-        if not state.generation <= ui_state.generation <= state.generation + 2:
+        if (state.generation != ui_state.generation or ui_state.skipped_count
+                or ui_state.snapshot.get("toggle_truncated") is not False):
             raise SemanticGateClosed("shipyard input snapshots are not coherent")
         toggles = tuple(
             sorted(

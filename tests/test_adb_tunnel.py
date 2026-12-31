@@ -31,6 +31,7 @@ class Node(paramiko.ServerInterface):
         self.destinations = []
         self.expect_key_rejection = False
         self.auth_attempts = 0
+        self.reply_closed = threading.Event()
 
     def check_auth_password(self, username, password):
         self.auth_attempts += 1
@@ -83,6 +84,10 @@ def node():
                                     break
                                 seen += data
                             chan.sendall(b"reply:" + seen)
+                        # Receiving the reply does not mean Paramiko has sent
+                        # CHANNEL_CLOSE. Let the test close the SSH transport
+                        # only after this disposable server is ready to listen.
+                        node.reply_closed.set()
 
     worker = threading.Thread(target=serve, daemon=True)
     worker.start()
@@ -124,6 +129,7 @@ def test_real_ssh_local_device_reconnect_and_pinned_identity(node, standalone, m
         assert not node.node.destinations
         exchange()
         first = registry.tunnels[key].link
+        assert node.node.reply_closed.wait(3), "fixture did not close the first reply channel"
         node.connections[0].close()
         wait_for(lambda: registry.tunnels[key].link and registry.tunnels[key].link is not first)
         exchange()

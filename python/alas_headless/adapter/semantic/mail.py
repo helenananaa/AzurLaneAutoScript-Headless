@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
+
+from ...oracle.mail import COLLECTED_MAIL
 from ...alas_mail_config_contract import (
     AlasMailConfigSnapshot,
     validate_alas_mail_config,
 )
 from ...semantic_oracle import SemanticGateClosed, SemanticTargetMissing
-from .contracts import AlasSemanticUnmapped, _MailFlowContext
+from .contracts import AlasSemanticActionDeferred, AlasSemanticUnmapped, _MailFlowContext
 from .dispatch_result import UNHANDLED
 from .resources import (
     MAIL_CLICK_RESOURCES,
@@ -20,6 +23,18 @@ from .resources import (
 
 class MailAdapterPorts:
     """Mail ports on the shared adapter context."""
+
+    def _pending_mail_kind(self, reader=None):
+        reader = self.oracle if reader is None else reader
+        context = self._mail_context
+        if context.confirmation_consumed and context.pending_confirmation is None:
+            # A delayed popup after our own acknowledgement is not an
+            # inherited request. Wait for ALAS to start its next batch.
+            return None
+        if (context.pending_confirmation == 'delete' and context.collected_delete_request is not None
+                or context.pending_confirmation == 'claim' and context.selected_claim_request is not None):
+            return reader.mail_confirmation_kind(inspect_only=True)
+        return reader.mail_confirmation_kind()
 
     def mail_reward_active(self) -> bool:
         """Return whether ALAS currently owns the white-mail flow."""
@@ -127,7 +142,11 @@ class MailAdapterPorts:
                 or self.oracle.enabled("mail/manage/back")
             )
         if self._mail_context is not None and name in ("POPUP_CONFIRM", "POPUP_CANCEL"):
-            kind = self.oracle.mail_confirmation_kind()
+            kind = self._pending_mail_kind()
+            if kind == 'selected-claim':
+                return self._mail_context.selected_claim_request is not None
+            if kind == 'collected-only':
+                return self._mail_context.collected_delete_request is not None
             if (
                 kind is not None
                 and self._mail_context.pending_confirmation is None
@@ -258,15 +277,67 @@ class MailAdapterPorts:
 
     def _click_mail_manager(self, name):
         if self._mail_context is not None and name == "MAIL_MANAGE":
-            if self.oracle.enabled("mail/manage/back"):
-                return self.oracle.click("mail/manage/back")
-            return self.oracle.click("mail/manage")
+            # The same ALAS resource opens and closes management. Never
+            # invert its original direction while waiting for the raycast.
+            before = self._frame_or_live_observation_oracle()
+            closing = before.enabled("mail/manage/back")
+            target = 'mail/manage/back' if closing else 'mail/manage'
+            reader = self._fresh_input_oracle()
+            for _ in range(5):
+                if reader.enabled('mail/manage/back') and not closing:
+                    raise SemanticTargetMissing('mail management already opened')
+                if reader.enabled(target):
+                    break
+                state = reader.read_state()
+                if not reader.exists(target) or reader._blocking_rules(state, target):
+                    break
+                time.sleep(.15)
+                reader = self._fresh_input_oracle()
+                current = reader.read_state()
+                if (current.scene_handle != state.scene_handle
+                        or current.snapshot['pid'] != state.snapshot['pid'] or current.generation < state.generation):
+                    raise SemanticGateClosed('mail manager owner changed while opening')
+            if not closing and reader.enabled('mail/manage/back'):
+                raise SemanticTargetMissing('mail management already opened')
+            return reader.click(target)
         if self._mail_context is not None and name == "POPUP_CONFIRM":
             # Route the shared ALAS popup asset through the owned mail flow
             # before the generic mapping can interpret it as a network
             # reconnect confirmation.
             context = self._mail_context
-            kind = self.oracle.mail_confirmation_kind()
+            # Classify and confirm on the very same prepared frame. A live
+            # second read may have crossed into the next manager or reward.
+            reader = self._fresh_input_oracle()
+            kind = self._pending_mail_kind(reader)
+            if kind == 'selected-claim':
+                request, filters = context.selected_claim_request, context.claim_selection
+                if context.pending_confirmation != 'claim' or request is None or not filters:
+                    raise SemanticGateClosed('邮件领取缺少本次筛选请求')
+                context.selected_claim_request = context.pending_confirmation = None
+                context.claim_selection = ()
+                context.confirmation_consumed = True
+                context.recovered_confirmation = False
+                return reader.click_selected_mail_confirm(request, filters)
+            if kind == 'collected-only':
+                request = context.collected_delete_request
+                if context.pending_confirmation != 'delete' or request is None:
+                    raise SemanticGateClosed('邮件清理缺少本次任务请求')
+                # Consume before dispatch. Never replay a confirmation on
+                # transport failure, stale frames, or a delayed server reply.
+                context.collected_delete_request = None
+                context.pending_confirmation = None
+                context.confirmation_consumed = True
+                context.recovered_confirmation = False
+                receipt = reader.click_collected_mail_confirm(request)
+                for _ in range(30):
+                    after = self._live_oracle.read_state()
+                    if (after.generation > receipt.generation
+                            and not any(b.active_in_hierarchy and '/MailConfirmationMsgboxUI(Clone)/' in b.path
+                                        for b in after.buttons)
+                            and self._live_oracle.enabled('mail/manage/delete')):
+                        return receipt
+                    time.sleep(.2)
+                raise SemanticGateClosed('邮件清理结果尚未核实，未重复确认')
             if kind is None:
                 # The positive screenshot may precede an already accepted
                 # confirmation producing its reward. No current prompt means
@@ -280,16 +351,24 @@ class MailAdapterPorts:
                 )
             ):
                 raise SemanticGateClosed("mail confirmation identity changed")
-            if context.recovered_confirmation and kind != "empty":
-                receipt = self._dispatch_mutation(
-                    "mail.mutation",
-                    lambda: self.oracle.click("mail/confirm/claim"),
-                )
-            else:
-                receipt = self.oracle.click("mail/confirm/claim")
+            if kind not in ('claim', 'empty'):
+                raise SemanticGateClosed('邮件领取不能用于确认清理')
+            recovered = context.recovered_confirmation
             context.pending_confirmation = None
+            context.collected_delete_request = context.selected_claim_request = None
+            context.claim_selection = ()
             context.recovered_confirmation = False
-            return receipt
+            context.confirmation_consumed = True
+
+            def confirm():
+                if reader.mail_confirmation_kind() != kind:
+                    raise SemanticGateClosed('邮件确认内容有变化，未重复提交')
+                result = reader.click('mail/confirm/claim')
+                return replace(result, semantic_id='mail/confirm/empty') if kind == 'empty' else result
+
+            if recovered and kind != 'empty':
+                return self._dispatch_mutation('mail.mutation', confirm)
+            return confirm()
         return UNHANDLED
 
     def _click_mail(self, name):
@@ -340,13 +419,29 @@ class MailAdapterPorts:
                     award_target = self._award_close_target()
                     if award_target is not None:
                         return self.oracle.click(award_target)
-                receipt = self._dispatch_mutation(
-                    "mail.mutation",
-                    lambda: self.oracle.click(target),
-                )
+                known_client = getattr(getattr(self.oracle, 'fingerprint', None), 'package', None) in COLLECTED_MAIL
+                claiming = name == 'MAIL_BATCH_CLAIM'
+                native = self._action_ledger.in_native_task
+                requested = self._mail_context.requested_filters
+                self._mail_context.requested_filters = ()
+                if native and (not known_client or not requested or self._mail_context.pending_confirmation is not None):
+                    raise AlasSemanticActionDeferred('邮件缺少原版本次筛选结果，未领取或清理')
+                reader = self._fresh_input_oracle() if known_client else self.oracle
+                filters = reader.mail_selection(manager_request=True) if known_client and claiming else ()
+                if native:
+                    active = filters if claiming else reader.mail_selection(all_mail=True, manager_request=True)
+                    if set(requested) != set(active):
+                        raise AlasSemanticActionDeferred('邮件实际筛选与原版请求不符，未领取或清理')
+                receipt = self._dispatch_mutation('mail.mutation', lambda: reader.click(target))
+                self._mail_context.selected_claim_request = receipt if filters else None
+                self._mail_context.claim_selection = filters
                 self._mail_context.pending_confirmation = (
                     "claim" if name == "MAIL_BATCH_CLAIM" else "delete"
                 )
+                self._mail_context.confirmation_consumed = False
+                self._mail_context.recovered_confirmation = False
+                self._mail_context.collected_delete_request = (
+                    receipt if not claiming and known_client else None)
                 return receipt
             if name == "GOTO_MAIN_WHITE":
                 if self._mail_context.surface_kind == "manager" or self.oracle.enabled("mail/manage/back"):

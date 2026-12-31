@@ -79,6 +79,55 @@ def test_reward_arriving_after_native_probe_returns_to_original_reward_branch(mo
     assert not backend.taps
 
 
+@pytest.mark.parametrize('finish', ['reward', 'stable-off', 'repeated-frame', 'new-scene', 'new-input'])
+def test_native_search_waits_for_reward_before_reenabling_from_off(monkeypatch, finish):
+    import alas_headless
+    from alas_headless import AlasSemanticSession
+
+    backend, oracle = scene()
+    now = [10.0]
+    monkeypatch.setattr('alas_headless.adapter.semantic.opsi.time.monotonic', lambda: now[0])
+    adapter = AlasSemanticAdapter(oracle, package_gate=lambda: None,
+                                  frame_observation_oracle=lambda: oracle)
+    adapter._operation_siren_auto_search_active = True
+    session = object.__new__(AlasSemanticSession)
+    session.open = lambda: adapter
+    monkeypatch.setattr(alas_headless, 'current_semantic_session', lambda: session)
+    host = SimpleNamespace(
+        device=SimpleNamespace(semantic_adapter=SimpleNamespace(operation_siren_map_visible=lambda: True),
+                               screenshot_interval_set=Mock(), click=Mock()),
+        appear=Mock(return_value=False), match_template_color=Mock(return_value=False),
+        os_auto_search_quit=Mock(return_value=True), info_bar_count=Mock(return_value=0))
+    handle = method()
+    handle.__globals__['Timer'] = Mock()
+    assert handle(host) is False
+    assert not getattr(host, '_semantic_auto_search_enable_attempted', False)
+    assert adapter._operation_siren_auto_search_active
+    assert not adapter.operation_siren_auto_search_completed_empty()
+    host.device.click.assert_not_called()
+    now[0] += 0.5
+    if finish != 'repeated-frame':
+        for part in (backend.snapshot, backend.buttons, backend.ui):
+            part['generation'] += 1
+    if finish == 'new-scene':
+        backend.snapshot['scene_handle'] += 1
+    if finish == 'new-input':
+        oracle._mark_input_dispatched()
+    if finish == 'reward':
+        host.appear = lambda button, **kwargs: button == 'AUTO_SEARCH_REWARD'
+        with pytest.raises(CampaignEnd):
+            handle(host)
+        host.os_auto_search_quit.assert_called_once_with(drop=None)
+        host.device.click.assert_not_called()
+    elif finish == 'stable-off':
+        assert handle(host)
+        host.device.click.assert_called_once_with('AUTO_SEARCH_OS_MAP_OPTION_OFF')
+    else:
+        assert handle(host) is False
+        host.device.click.assert_not_called()
+    assert not backend.taps
+
+
 def test_retained_cl1_reward_replay_rejects_covered_off_without_input():
     source = Path(__file__).resolve().parents[1] / 'artifacts/full-feature-live-20261024/native-r6.json'
     if not source.exists():

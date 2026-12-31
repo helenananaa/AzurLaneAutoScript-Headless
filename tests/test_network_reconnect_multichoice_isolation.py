@@ -49,6 +49,17 @@ def test_real_network_prompt_keeps_unique_target_and_input_boundary(code, duplic
         assert not backend.taps
 
 
+@pytest.mark.parametrize('confirmation, expected', [('Confirm', True), ('Purchase', False)])
+def test_english_reconnect_checks_package_and_button_labels(confirmation, expected):
+    from types import SimpleNamespace as NS
+    from alas_headless.semantic_oracle import SemanticOracle
+    prompt = ('Network connection failed. Reconnect now?\n[ConnectionReset]', 'Cancel', confirmation)
+    reader = NS(fingerprint=NS(package='com.YoStarEN.AzurLane'), _msgbox_prompt_parts=lambda _: prompt)
+    assert SemanticOracle._network_reconnect_prompt_matches(reader, None) is expected
+    reader.fingerprint.package = 'com.bilibili.azurlane'
+    assert not SemanticOracle._network_reconnect_prompt_matches(reader, None)
+
+
 @pytest.mark.parametrize('damage', ['foreign', 'truncated', 'stale'])
 def test_non_network_modal_does_not_hide_invalid_runtime(damage):
     backend, oracle, _ = host(fixture='research-equipment-full-20261027.json')

@@ -74,7 +74,7 @@ export function DevicePage({store,refreshing,setup}:{store:SetupStore;refreshing
       setSelected(m)
     }
   }
-  const lock = (m:Machine) => busy || data.running && data.connection?.serial === m.serial
+  const lock = (m:Machine) => busy || !!m.occupiedBy || data.running && data.connection?.serial === m.serial
   const seen = new Set(data.machines.map(m=>m.serial))
   const candidates = new Set(data.candidates.map(m=>m.serial))
   const others = data.devices.filter(d=>!seen.has(d.serial)&&!candidates.has(d.serial))
@@ -112,7 +112,7 @@ export function DevicePage({store,refreshing,setup}:{store:SetupStore;refreshing
       if(m.canBoot) extras.push('restart','stop')
       if(m.managed) extras.push('forget')
       const report=m.report
-      const state=data.running && data.connection?.serial===device.serial?'调度中':m.login?'临时登录中':m.pending?'待启动':
+      const state=m.occupiedBy?'占用中 · '+m.occupiedBy:data.running && data.connection?.serial===device.serial?'调度中':m.login?'临时登录中':m.pending?'待启动':
         scanning?'检测中':m.online===false?(m.canBoot?'已停止':'未连接'):on?'在线':'待检测'
       function tool(op:Action) {
         return <button className="button secondary" key={op} disabled={lock(m) || (m.login && !['finishLogin','check','mirror'].includes(op))}

@@ -34,6 +34,52 @@ def test_native_loop_stop_exit_preserves_real_failure_codes(code, requested):
     app.loop.assert_called_once_with()
 
 
+@pytest.mark.parametrize('command,probe', [
+    ('commission', 'REWARD_1'), ('commission', 'REWARD_1_WHITE'),
+    ('tactical', 'REWARD_2'), ('tactical', 'REWARD_2_WHITE'),
+])
+def test_operator_stop_yields_at_reward_poll_without_returning_success(command, probe):
+    import threading
+    from types import SimpleNamespace
+
+    stop = threading.Event()
+    task = {'command': command, 'actions': ['previous input'], 'return': None}
+    module.poll_reward_stop(stop, task, probe)
+    stop.set()
+    module.poll_reward_stop(stop, dict(command='reward'), probe)
+    module.poll_reward_stop(stop, task, 'GET_ITEMS_1')
+    assert 'operator_interrupted' not in task
+    app = SimpleNamespace(stop_event=stop, loop=lambda: module.poll_reward_stop(
+        stop, task, SimpleNamespace(name=probe)))
+    assert module.run_native_loop(app)
+    assert task['operator_interrupted'] == command + '-reward'
+    assert task['actions'] == ['previous input'] and task['return'] is None
+
+
+@pytest.mark.parametrize("command", ["commission", "tactical"])
+def test_operator_stop_before_reward_at_home_notice_only(command):
+    import threading
+
+    stop = threading.Event()
+    task = dict(command=command, actions=[{"semantic_id": name} for name in (
+        "reward/award-info/close", "event-list/page/back", "overlay/bulletin/close", "overlay/bulletin/close"
+    )], native_taps=[{"returned": True} for _ in range(4)])
+    module.poll_reward_stop(stop, task, "GET_MISSION")
+    stop.set()
+    for changes in [
+        dict(command="guild"), dict(actions=[]), dict(native_taps=[]), dict(failed_click={"name": "go"}),
+        dict(native_taps=[{"returned": False}] * 4),
+        dict(actions=[{"semantic_id": "reward/commission/finish"}] * 4),
+        dict(actions=[{"semantic_id": "tactical/course/confirm"}] * 4),
+    ]:
+        module.poll_reward_stop(stop, {**task, **changes}, "GET_MISSION")
+    assert "operator_interrupted" not in task
+    with pytest.raises(SystemExit) as stopped:
+        module.poll_reward_stop(stop, task, "GET_MISSION")
+    assert stopped.value.code == 0
+    assert task["operator_interrupted"] == command + "-reward"
+
+
 def test_operator_stop_file_requests_native_stop_and_preserves_request(tmp_path):
     import threading
     stop, finished = threading.Event(), threading.Event()
@@ -49,6 +95,15 @@ def test_operator_stop_file_requests_native_stop_and_preserves_request(tmp_path)
         finished.set()
         watcher.join(timeout=2)
     assert not watcher.is_alive()
+
+
+@pytest.mark.parametrize('policy,force', [([], False), (['--restart-before-loop'], True),
+                                         (['--restart-before-loop', 'if-missing'], False)])
+def test_managed_restart_policy_preserves_explicit_force_and_defaults_to_attach(policy, force):
+    _, args = module.parse_args(['--alas-root', 'alas', '--seed-config', 'test', '--persistent-config', 'test',
+                                 '--driver-revision', 'revision', '--runtime-config', 'runtime.json',
+                                 '--output', 'run.json', '--stop-file', 'run.stop', '--continuous', *policy])
+    assert args.native_task_settings and args.restart_before_loop is force
 
 
 @pytest.mark.parametrize('requested', [False, True])
@@ -141,14 +196,35 @@ def test_diagnostic_receipt_failure_or_no_input_does_not_change_native_return():
     assert len(record['action_recording_errors']) == 1
 
 
+def test_idle_resume_refuses_to_start_a_stopped_emulator(monkeypatch):
+    from types import SimpleNamespace as NS
+    from unittest.mock import Mock
+    from alas_headless.instances import emulators
+
+    monkeypatch.setattr(emulators, "running", lambda _: False)
+    start = Mock(side_effect=AssertionError("auto-resume must not start a stopped emulator"))
+    monkeypatch.setattr(emulators, "start", start)
+    backend = NS(desktop_machine={"kind": "mumu"}, local_profile={"auto_start": True},
+                 start=start, stop=Mock())
+    project = {}
+    with pytest.raises(ValueError, match="等待期间模拟器已退出"):
+        with module.managed_project(backend, project, require_running=True):
+            pytest.fail("unexpected owner")
+    assert not start.called and not backend.stop.called
+    assert project["cleanup_completed"] is True and project["owned"] is False
+    assert project["not_acquired"] == "emulator-stopped"
+
+
 def test_oracle_rebuild_keeps_one_session_failure_diagnostic():
     import ast
+    import gc
+    import weakref
     from types import SimpleNamespace
     from unittest.mock import Mock
     from tests.semantic_support.observer_fixtures import FakeBackend, make_oracle
     tree = ast.parse(Path(module.__file__).read_text(encoding='utf8'))
     bind = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == 'bind_runtime')
-    harness = 'def fixture(app, current):\n    session = oracle = last_observed_state = None\n    instrumented, instrumented_sessions, action_receipts_seen = [], [], []\n'
+    harness = 'def fixture(app, current):\n    session = oracle = last_observed_state = None\n    instrumented, action_receipts_seen = object(), []\n'
     harness += '\n'.join('    ' + line for line in ast.unparse(bind).splitlines())
     harness += '\n    return bind_runtime\n'
     namespace = dict(module.__dict__)
@@ -175,8 +251,14 @@ def test_oracle_rebuild_keeps_one_session_failure_diagnostic():
     session.open.assert_not_called()
     session.open = open_ready
     bind_runtime()
-    selected.oracle = make_oracle(FakeBackend([]))
-    bind_runtime()
+    retired = []
+    for _ in range(32):
+        retired.append(weakref.ref(selected.oracle))
+        selected.oracle = make_oracle(FakeBackend([]))
+        bind_runtime()
+        bind_runtime()
+    gc.collect()
+    assert all(ref() is None for ref in retired), "A retired game reader and its retained UI should be reclaimable"
     monitor.bind.assert_called_once_with(session)
     assert session.click_operation_siren_port_repair(True) is repair_receipt
     native_repair.assert_called_once_with(True)
@@ -196,6 +278,132 @@ def test_explicit_startup_recovery_uses_native_restart_without_changing_default(
     module.request_startup_restart(app, requested)
     assert calls == (['Restart'] if requested else [])
     assert app.is_first_task is (not requested)
+
+
+@pytest.mark.parametrize('case', ['cn', 'en', 'stale', 'changed', 'foreign', 'background', 'pinned', 'login',
+                                  'overflow', 'pinned_home', 'pinned_globe', 'covered_globe', 'mission',
+                                  'temporary', 'unknown_ship_dialog', 'guild_choice', 'reward_sidebar',
+                                  'missing_sidebar', 'covered_sidebar', 'foreign_sidebar'])
+def test_running_client_requires_live_foreground_frames_before_native_loop(monkeypatch, case):
+    from types import SimpleNamespace as NS
+    from unittest.mock import Mock
+    from alas_headless.instances import device
+
+    en = case in ('en', 'pinned', 'changed', 'login', 'overflow', 'pinned_home', 'mission', 'pinned_globe',
+                  'covered_globe', 'guild_choice') or case.endswith('_sidebar')
+    package = 'com.YoStarEN.AzurLane' if en else 'com.bilibili.azurlane'
+    runtime = NS(component=package + '/main', package=package)
+    handle = NS(pid=34, foreground_component=lambda: 'other' if case == 'background' else runtime.component)
+    monkeypatch.setattr(device, 'current_pid', lambda _: 55 if case == 'changed' else 34)
+    ticks = iter(range(100))
+    monkeypatch.setattr(module.time, 'monotonic', lambda: next(ticks))
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    path = 'LoginUI2(Clone)' if case == 'login' else 'EventUI(Clone)'
+    if case in ('overflow', 'mission'):
+        path = 'TaskScene(Clone)'
+    if case == 'pinned_home':
+        path = 'NewMainUI(Clone)'
+    if case.endswith('_globe'):
+        path = 'WorldResPanel(Clone)'
+    if case in ('temporary', 'unknown_ship_dialog'):
+        path = 'ShipMainScene(Clone)'
+    if case == 'guild_choice':
+        path = 'NewShopUI(Clone)'
+    if case.endswith('_sidebar'):
+        path = 'NewMainMellowTheme(Clone)'
+    def sample():
+        gen = 10 if case == 'stale' else 10 + next(ticks)
+        buttons = [NS(active_in_hierarchy=True, path='UICamera/Canvas/UIMain/' + path + '/button')]
+        if case.endswith('_sidebar'):
+            buttons.append(NS(active_in_hierarchy=True,
+                              path='OverlayCamera/Overlay/UIMain/CommissionInfoUI4Mellow(Clone)'))
+            if case == 'foreign_sidebar':
+                buttons.append(NS(active_in_hierarchy=True, path='OverlayCamera/Overlay/UIMain/Msgbox(Clone)'))
+        if case == 'guild_choice':
+            buttons.append(NS(active_in_hierarchy=True,
+                              path='OverlayCamera/Overlay/UIMain/GuildShopPurchaseMsgUI(Clone)/confirm'))
+        if case in ('overflow', 'temporary', 'unknown_ship_dialog'):
+            buttons.append(NS(active_in_hierarchy=True, path='OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window'))
+        return NS(generation=gen, snapshot=dict(pid=34, generation=gen,
+                  package='other' if case == 'foreign' else package),
+                  buttons=buttons)
+    bridge = NS(pid=34, verify_environment=Mock(), frame=lambda: (None, sample(), None))
+    profile = NS(bridge=bridge, native_schedule=True, verified_pid=None, events=[],
+                 server='Washington' if case in ('pinned', 'pinned_home', 'overflow', 'pinned_globe', 'covered_globe')
+                 or case.endswith('_sidebar') else '')
+    oracle = NS(read_state=sample, mission_overflow_prompt_visible=lambda: case == 'overflow',
+                munitions_page_visible=lambda: case == 'guild_choice',
+                reward_sidebar_entry_ready=lambda frame: case != 'missing_sidebar',
+                _blocking_rules=lambda *_: ('other',) if case == 'covered_sidebar' else (),
+                temporary_ship_warning_visible=lambda: case == 'temporary',
+                operation_siren_globe_visible=lambda: case == 'pinned_globe',
+                operation_siren_local_map_visible=lambda: False,
+                main_page_visible=lambda: case == 'pinned_home', enabled=lambda name: name == 'main/battle')
+    session = NS(runtime_handle=handle, open=lambda: NS(oracle=oracle))
+    def probe():
+        return module.verify_running_client(runtime, session, 34, en_profile=profile if en else None)
+    if case == 'guild_choice':
+        assert probe()['reason'] == 'inherited-shop-exchange'
+    elif case == 'temporary':
+        record = probe()
+        assert record['mode'] == 'restart'
+        assert record['reason'] == 'inherited-temporary-enhancement'
+    elif case in ('overflow', 'pinned_home', 'pinned_globe', 'reward_sidebar'):
+        record = probe()
+        assert record['mode'] == 'restart'
+        assert record['reason'] == ('inherited-mission-overflow' if case == 'overflow' else 'verify-selected-server')
+    elif case in ('cn', 'en', 'login', 'mission'):
+        record = probe()
+        assert record['mode'] == ('login' if case == 'login' else 'attach')
+        assert record['generations'][1] > record['generations'][0]
+    else:
+        with pytest.raises(RuntimeError):
+            probe()
+    assert profile.verified_pid == (34 if case in ('en', 'mission') else None)
+
+
+@pytest.mark.parametrize('case', ['recognized', 'unknown', 'covered', 'stale', 'pid', 'package', 'split',
+                                  'classroom', 'classroom_blocked', 'classroom_lesson', 'classroom_missing'])
+def test_pinned_en_classroom_restart_observes_but_never_answers_inherited_prompt(case, monkeypatch):
+    from types import SimpleNamespace as NS
+    from unittest.mock import Mock
+    from alas_headless.instances import device
+
+    package = 'com.YoStarEN.AzurLane'
+    runtime = NS(component=package + '/main', package=package)
+    handle = NS(pid=73, foreground_component=lambda: runtime.component)
+    monkeypatch.setattr(device, 'current_pid', lambda _: handle.pid)
+    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    reader = NS(tactical_continue_prompt_text=lambda: None if case == 'unknown' else 'finished',
+                _blocking_rules=lambda *_: ('covered',) if case in ('covered', 'classroom_blocked') else (),
+                enabled=lambda target: target == 'tactical/page/back',
+                tactical_slots=lambda: () if case == 'classroom_missing' else (NS(ship_id=100002),), click=Mock())
+    buttons = [NS(active_in_hierarchy=True, path=p) for p in (
+        'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/button_container/custom_button_2(Clone)',
+        'UICamera/Canvas/UIOrigin/NewNavalTacticsUI(Clone)/adpter/NewNavalTacticsStudentsPage(Clone)/info',
+    )]
+    if case.startswith('classroom'):
+        buttons.pop(0)
+    if case == 'classroom_lesson':
+        buttons.append(NS(active_in_hierarchy=True,
+                          path='OverlayCamera/Overlay/UIMain/NewNavalTacticsLessonPage(Clone)/confirm_btn'))
+    def frame(n):
+        generation = 2 if case == 'stale' and n >= 3 else n
+        state = NS(generation=generation, buttons=buttons, snapshot=dict(generation=generation,
+                   pid=99 if case == 'pid' and n >= 3 else handle.pid,
+                   package='other' if case == 'package' and n >= 3 else package))
+        return reader, state, NS(generation=generation + int(case == 'split'))
+    bridge = NS(pid=73, verify_environment=Mock(), frame=Mock(side_effect=[frame(i) for i in range(1, 18)]))
+    profile = NS(bridge=bridge, native_schedule=True, server='Washington', verified_pid=None)
+    session = NS(runtime_handle=handle, open=lambda: NS(oracle=reader))
+    if case in ('recognized', 'classroom'):
+        result = module.verify_running_client(runtime, session, handle.pid, en_profile=profile)
+        assert result['mode'] == 'restart' and result['reason'] == 'verify-selected-server'
+    else:
+        with pytest.raises(RuntimeError):
+            module.verify_running_client(runtime, session, handle.pid, en_profile=profile)
+    reader.click.assert_not_called()
+    assert profile.verified_pid is None
 
 
 def test_resuming_native_login_preserves_running_client_and_scheduler_state(monkeypatch):

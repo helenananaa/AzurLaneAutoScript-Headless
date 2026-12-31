@@ -103,7 +103,7 @@
     {
       "order": 21,
       "path": "integration/alas/series/dock/equipment.patch",
-      "sha256": "261f672069ac6434be6262ffaca5e1963348d5f810bdba5c69e6223374fd1693"
+      "sha256": "54d9e42d70077550deff0e40f522aaa19457af479cd8b7cd662f2996852a835c"
     },
     {
       "order": 22,
@@ -143,7 +143,7 @@
     {
       "order": 29,
       "path": "integration/alas/series/opsi/globe.patch",
-      "sha256": "595f589c9e795fe3b6936cb108ed032132670e3432c1ee0f99b07a5a3596ec4f"
+      "sha256": "e397f0332bfcba36eecea543e69a0bd4b327ccae5e49f82b76cda13092cb5862"
     },
     {
       "order": 30,
@@ -158,7 +158,7 @@
     {
       "order": 32,
       "path": "integration/alas/series/opsi/map.patch",
-      "sha256": "b0574183319ba8421308de4cbc1f8a94150323c0969de6edbb0b182147a3b059"
+      "sha256": "25d995855ada9b3e49f70a64d2965f814503ec702847ecbcfd17444c9b8db3d9"
     },
     {
       "order": 33,
@@ -168,12 +168,12 @@
     {
       "order": 34,
       "path": "integration/alas/series/opsi/shop.patch",
-      "sha256": "062e700cbcc3a2589e9d912e3dd4a4dd2be69c19105f5334c07cb2eb5dcc753b"
+      "sha256": "78ec21829287a3bd4691196c1d5cc58c7c8aada391e3c6fb73778f5759b33bae"
     },
     {
       "order": 35,
       "path": "integration/alas/series/opsi/tasks.patch",
-      "sha256": "ace879941482108add3ad01c2abf41985c4baf88405797db1a57c48d6d945c77"
+      "sha256": "80a00f9d70984a696ad3fc15193bf15aa34ee066c93862613ebd07264d560de2"
     }
   ],
   "schema": "alas-headless.alas-patch-series/v1",

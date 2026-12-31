@@ -25,6 +25,7 @@ export type ClientState = {
   supported: boolean; recover?: boolean; report: Setup['report']
 }
 export type Machine = ClientState & {
+  occupiedBy?: string
   sshPort?: number
   sshStatus?: string
   windowError?: string; androidVersion?: string; clients: Record<Client, ClientState>; loginClient: Client | null
@@ -52,6 +53,8 @@ export type Setup = {
   profileView?: number
   active: string
   profiles: { id: string; name: string }[]
+  profileStates?: import('./types').ProfileStates
+  anyRunning?: boolean
   revision: string
   connection: Connection | null
   devices: { serial: string; state: 'device' | 'offline' | 'unauthorized' | 'published' }[]
@@ -168,9 +171,8 @@ export function useSetup(session: string, workspace?: string, hostId = remoteId,
 
   useEffect(()=>{
     if(!session || !data || busy || data.job?.busy)return
-    const tunnel=library&&data.machines.some(m=>m.sshPort)
-    if(!tunnel&&!data.machines.some(m=>m.login) && data.job?.operation!=='mirror')return
-    const timer=window.setTimeout(()=>{if(!lock.current)void refresh().catch(()=>undefined)},tunnel?5000:2000)
+    if(!library&&!data.machines.some(m=>m.login) && data.job?.operation!=='mirror')return
+    const timer=window.setTimeout(()=>{if(!lock.current)void refresh().catch(()=>undefined)},library&&!data.anyRunning?5000:2000)
     return ()=>window.clearTimeout(timer)
   },[session,data,busy,refresh,library])
   async function run(action: Operation) {

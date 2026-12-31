@@ -95,20 +95,26 @@ class DockAdapterPorts:
             candidate.ship_name,
             candidate.level,
         )
-        cost, _ = self.oracle.open_awaken_confirmation(detail)
+        options = {}
+        if getattr(getattr(self.oracle, 'fingerprint', None), 'package', None) == en_inventory.EN:
+            options['fresh'] = self._fresh_input_oracle
+        cost, entry = self.oracle.open_awaken_confirmation(detail, **options)
         self._awaken_cost_observations.append(cost)
+        if options:
+            self._record_direct_action('awaken', entry)
+            options['report'] = lambda receipt: self._record_direct_action('awaken', receipt)
         if cost.use_array != use_array:
-            self.oracle.cancel_awaken_confirmation(cost)
+            self.oracle.cancel_awaken_confirmation(cost, **options)
             raise SemanticGateClosed(
                 "awaken modal resource mode differs from configuration"
             )
         if not cost.sufficient:
-            self.oracle.cancel_awaken_confirmation(cost)
+            self.oracle.cancel_awaken_confirmation(cost, **options)
             self.oracle.return_from_awaken_detail_to_dock()
             return "insufficient"
         receipt = self._dispatch_mutation(
             "awaken.execute",
-            lambda: self.oracle.commit_awaken_confirmation(cost),
+            lambda: self.oracle.commit_awaken_confirmation(cost, **options),
         )
         self._awaken_receipts.append(receipt)
         self.oracle.return_from_awaken_detail_to_dock()
@@ -161,7 +167,7 @@ class DockAdapterPorts:
     def _open_next_enhancement_candidate(self) -> bool:
         candidates = tuple(
             item
-            for item in self.oracle.enhancement_dock_candidates()
+            for item in self.oracle.enhancement_dock_candidates(settled=True)
             if self._enhancement_candidate_key(item)
             not in self._enhancement_no_material_cards
         )
@@ -169,12 +175,19 @@ class DockAdapterPorts:
             self._enhancement_current_candidate = None
             return False
         candidate = candidates[0]
-        self.oracle.open_enhancement_dock_candidate(
+        receipt = self.oracle.open_enhancement_dock_candidate(
             candidate.position,
             candidate.ship_id,
             candidate.ship_name,
             candidate.level,
+            expected=candidate,
         )
+        self._enhancement_detail_identity = None
+        if getattr(candidate, "portrait", ""):
+            proven = receipt.detail_identity
+            if not proven or proven[1] != candidate.portrait:
+                raise SemanticGateClosed("Dock detail portrait verification missing")
+            self._enhancement_detail_identity = proven
         self._enhancement_current_candidate = candidate
         return True
 
@@ -208,10 +221,12 @@ class DockAdapterPorts:
             candidate = self._enhancement_current_candidate
             if candidate is None:
                 return False, ship_count
+            options = self._dock_equipment_options()
+            if getattr(candidate, "portrait", ""):
+                options["detail_identity"] = self._enhancement_detail_identity
             receipt = self._dispatch_mutation(
                 "enhancement.execute",
-                lambda: self.oracle.enhance_with_official_recommendation(
-                    **self._dock_equipment_options()),
+                lambda: self.oracle.enhance_with_official_recommendation(**options),
             )
             self._enhancement_receipts.append(receipt)
             if isinstance(receipt, EnhancementExecutionReceipt):
@@ -221,9 +236,11 @@ class DockAdapterPorts:
             )
             # Native ALAS skips a target in battle without consuming its
             # candidate-check count. The rejected action still burns its grant.
-            if not isinstance(receipt, EnhancementRejectedReceipt):
+            if isinstance(receipt, EnhancementRejectedReceipt):
+                self.oracle.return_to_enhancement_dock(rejected=receipt)
+            else:
                 ship_count -= 1
-            self.oracle.return_to_enhancement_dock()
+                self.oracle.return_to_enhancement_dock()
             self._enhancement_current_candidate = None
             if not self.enhancement_allowed():
                 return False, ship_count

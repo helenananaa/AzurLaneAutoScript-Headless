@@ -4,6 +4,105 @@ from alas_headless import SemanticGateClosed, SemanticTargetMissing
 from tests.semantic_support.observer_fixtures import FakeBackend, make_button, make_oracle, make_text, make_ui, make_image
 
 
+@pytest.mark.parametrize('drift', ['ok', 'cn', 'wrong', 'no-owner', 'extra', 'covered', 'cancel'])
+def test_en_ticket_limit_requires_arcade_and_exact_two_choices(drift):
+    from dataclasses import replace
+    from alas_headless import AlasSemanticAdapter
+    root = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/'
+    buttons = [make_button('btnPlay', 'root/GameHallUI(Clone)/ad/adapt/btnPlay'),
+               make_button('btnBack', 'root/GameHallUI(Clone)/ad/topPanel/btnBack')]
+    if drift == 'no-owner':
+        buttons.pop()
+    message = ("You've reached the maximum number of Game Tickets, and will not be able to earn any more. "
+               "Continue playing the minigame?")
+    texts = [make_text('Buy more?' if drift == 'wrong' else message, root + 'msg_panel/content')]
+    for i, label in enumerate(('Confirm', 'Buy' if drift == 'cancel' else 'Cancel'), 1):
+        name = f'custom_button_{i}(Clone)'
+        path = root + 'button_container/' + name
+        buttons.append(make_button(name, path, 790 if i == 1 else 490, 515, raycast_top=drift != 'covered'))
+        texts.append(make_text(label, path + '/pic'))
+    if drift == 'extra':
+        buttons.append(make_button('other', root + 'button_container/other'))
+    backend = FakeBackend(buttons)
+    backend.ui = make_ui(texts)
+    oracle = make_oracle(backend)
+    if drift != 'cn':
+        package = 'com.YoStarEN.AzurLane'
+        oracle.fingerprint = replace(oracle.fingerprint, package=package)
+        for frame in (backend.snapshot, backend.buttons, backend.ui):
+            frame['package'] = package
+    assert oracle.minigame_ticket_prompt_visible() == (drift == 'ok')
+    if drift == 'ok':
+        adapter = AlasSemanticAdapter(oracle, lambda: None)
+        adapter.begin_minigame()
+        assert adapter.appear('POPUP_CONFIRM')
+        assert adapter.click('POPUP_CONFIRM_TICKETS_FULL').semantic_id == 'minigame/tickets/confirm'
+        assert backend.taps == [(790, 515)]
+    else:
+        with pytest.raises(SemanticGateClosed):
+            oracle.click('minigame/tickets/confirm')
+        assert not backend.taps
+
+
+@pytest.mark.parametrize("button, target", [
+    ("POPUP_CONFIRM_TICKETS_FULL", "minigame/tickets/confirm"),
+    ("POPUP_CANCEL", "minigame/tickets/cancel"),
+])
+@pytest.mark.parametrize("change", ["ok", "stale", "wrong-text", "covered", "duplicate"])
+def test_ticket_check_and_input_use_one_new_frame(button, target, change):
+    """The arcade can mount its ticket cap notice between two live reads."""
+    from unittest.mock import Mock
+    from alas_headless import AlasSemanticAdapter
+    from alas_headless.adapter import StaleFrameError
+    from alas_headless.adapter.frame import _FrameBoundSemanticOracle
+
+    root = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/'
+    buttons = [make_button('btnPlay', 'root/GameHallUI(Clone)/ad/adapt/btnPlay'),
+               make_button('btnBack', 'root/GameHallUI(Clone)/ad/topPanel/btnBack')]
+    message = '本月可获取游戏奖券数量即将达到上限，继续游玩可能会有部分奖券无法获得，是否继续游玩？'
+    texts = [make_text('Buy more?' if change == 'wrong-text' else message, root + 'msg_panel/content')]
+    for i, label in enumerate(('确 定', '取 消'), 1):
+        name = f'custom_button_{i}(Clone)'
+        path = root + 'button_container/' + name
+        buttons.append(make_button(name, path, 790 if i == 1 else 490, 515, raycast_top=change != 'covered'))
+        texts.append(make_text(label, path + '/pic'))
+    backend = FakeBackend(buttons)
+    backend.ui = make_ui(texts)
+    live = make_oracle(backend)
+
+    def frozen():
+        return _FrameBoundSemanticOracle(backend.request, backend.foreground_component,
+            live._tap, live.fingerprint, frame_guard=lambda: None,
+            input_dispatch_counter=lambda: live.input_dispatch_count)
+
+    frame = frozen()
+
+    def acquire():
+        nonlocal frame
+        backend.requests.clear()
+        if change == 'stale':
+            raise StaleFrameError()
+        if change == 'duplicate':
+            backend.ui = make_ui([*texts, dict(texts[0])])
+        frame = frozen()
+
+    refresh = Mock(side_effect=acquire)
+    adapter = AlasSemanticAdapter(live, lambda: None, frame_observation_oracle=lambda: frame,
+                                  input_frame_refresher=refresh)
+    adapter.begin_minigame()
+    live.minigame_ticket_prompt_visible = Mock(side_effect=AssertionError("split live prompt"))
+    if change == 'ok':
+        live.click = Mock(side_effect=AssertionError("split live input"))
+        assert adapter.click(button).semantic_id == target
+        assert len(backend.taps) == 1
+        assert backend.requests == ['GET /v1/state\n', 'GET /v1/ui\n']
+    else:
+        with pytest.raises((StaleFrameError, SemanticGateClosed)):
+            adapter.click(button)
+        assert not backend.taps
+    refresh.assert_called_once()
+
+
 def prepare_backend(counter='0/40'):
     root = 'UICamera/Canvas/UIMain/'
     buttons = [make_button(name, root + suffix, raycast_top=None) for name, suffix in (

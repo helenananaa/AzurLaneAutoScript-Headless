@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple, Union
+from ...oracle.contracts import BuildPool, BuildShipIdentity
 from ...alas_combat_admission import (
     AlasCampaignCombatAdmission,
     AlasCampaignCombatProof,
@@ -25,6 +26,10 @@ from ...semantic_oracle import (
     ResearchProjectStatus,
     SemanticGateClosed,
 )
+
+
+if TYPE_CHECKING:
+    from ...oracle.en_tech_pack import Inspection
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,14 @@ class StorageBoxCandidate:
     icon_sprite: str
     rarity: int
     quantity: int
+    requested: Optional[int] = None
+    inspection: Optional[Inspection] = None
+
+    def for_requested_quantity(self, remaining):
+        """Carry the native storage loop's *remaining* need, not a quota."""
+        if type(remaining) is not int or remaining <= 0 or self.requested is not None:
+            raise SemanticGateClosed('storage box request is invalid or already bound')
+        return replace(self, requested=remaining)
 
     @property
     def name(self):
@@ -76,17 +89,31 @@ class StorageBoxCandidate:
 
 
 class AlasSemanticActionDeferred(SemanticGateClosed):
-    """No input was dispatched because the task's action grant is exhausted."""
+    """The current action must yield to the original task's failure interval."""
+
+
+class CommissionOilFull(AlasSemanticActionDeferred):
+    """An EN oil rejection may follow a successful part of a batch."""
+
+    def __init__(self, *, remaining=None, award_seen=False):
+        self.remaining = remaining
+        self.award_seen = award_seen
+        detail = '本轮已出现结算页。' if award_seen else ''
+        pending = f'仍有 {remaining} 项待领取。' if remaining is not None else ''
+        super().__init__(f'石油已达上限，游戏拒绝领取委托奖励。{detail}{pending}已延后委托，未重复领取。')
 
 
 class AlasSemanticDormFeedResultUnproven(SemanticGateClosed):
     """Accepted food input, healthy typed panel, but its resource proof failed."""
 
-    def __init__(self, message, receipt, requested_count, consumed, food):
+    def __init__(self, message, receipt, requested_count, consumed, food, *,
+                 verified_count=0, observed_generation=None):
         self.receipt = receipt
         self.requested_count = requested_count
         self.observed_consumed = consumed
         self.observed_food = food
+        self.verified_count = verified_count
+        self.observed_generation = observed_generation
         super().__init__(f'{message} (native request={requested_count}, inventory debit={consumed}, food={food})')
 
 
@@ -109,6 +136,9 @@ class AlasSemanticCommissionStartUnproven(SemanticGateClosed):
         self.generation = generation
         self.signature = tuple(signature)
         self.rejection = rejection
+        if rejection == 'client oil capacity':
+            super().__init__('石油已达上限，游戏拒绝派遣该委托。已确认仍待派遣，未重复点击。')
+            return
         reason = (f'commission start rejected: {rejection}; ' if rejection is not None
                   else 'commission start did not reach running state; ')
         super().__init__(reason +
@@ -239,6 +269,11 @@ class _MailFlowContext:
     surface_kind: Optional[str] = None
     leaving_page_until: float = 0.0
     pending_confirmation: Optional[str] = None
+    collected_delete_request: Optional[ActionReceipt] = None
+    confirmation_consumed: bool = False
+    requested_filters: Tuple[str, ...] = ()
+    selected_claim_request: Optional[ActionReceipt] = None
+    claim_selection: Tuple[str, ...] = ()
     recovered_confirmation: bool = False
     passive_transition_until: float = 0.0
 
@@ -246,6 +281,7 @@ class _MailFlowContext:
 @dataclass
 class _CommissionFlowContext:
     flow_kind: str = "commission"
+    tab_receipt: Optional[ActionReceipt] = None
     reward_detected_count: Optional[int] = None
     reward_claim_receipt: Optional[ActionReceipt] = None
     reward_close_receipts: List[ActionReceipt] = field(default_factory=list)
@@ -258,6 +294,8 @@ class _CommissionFlowContext:
     start_clicked_at: float = 0.0
     start_proof: Optional[CommissionStartProof] = None
     selected_oil_cost: Optional[int] = None
+    start_oil_binding: Optional[tuple] = None
+    start_input_ui: Any = None
     start_confirm_receipt: Optional[ActionReceipt] = None
     passive_transition_until: float = 0.0
     cancelled_tactical_prompts: Set[str] = field(default_factory=set)
@@ -269,7 +307,10 @@ class _CommissionFlowContext:
     tactical_entry_receipt: Optional[ActionReceipt] = None
     tactical_entry_input_count: Optional[int] = None
     tactical_confirm_receipt: Optional[ActionReceipt] = None
-    tactical_confirm_before_slots: Optional[Set[Tuple[int, int]]] = None
+    tactical_confirm_input_count: Optional[int] = None
+    tactical_selected_student: Optional[int] = None
+    tactical_confirm_student: Optional[int] = None
+    tactical_confirm_before_slots: Optional[Set[int]] = None
     tactical_confirmed_at: float = 0.0
 
 
@@ -335,12 +376,28 @@ class _DormFlowContext:
 
 
 @dataclass
+class _BuildShipHandoff:
+    receipt: ActionReceipt
+    ship: BuildShipIdentity
+    input_count: int
+    until: float
+    award_probe: Optional[str] = None
+
+
+@dataclass
 class _BuildFlowContext:
+    ship_handoff: Optional[_BuildShipHandoff] = None
     entry_receipt: Optional[ActionReceipt] = None
     queue_entry_receipt: Optional[ActionReceipt] = None
+    empty_offer: Optional[tuple] = None
+    empty_return: bool = False
     prep_opened: bool = False
     prep_validated: bool = False
     warning_confirmed: bool = False
+    warning_proof: Optional[tuple] = None
+    prep_entry: Optional[ActionReceipt] = None
+    prep_pool: Optional[BuildPool] = None
+    prep_order: Optional[tuple] = None
     coins_owned: Optional[int] = None
     submit_receipt: Optional[ActionReceipt] = None
     submit_transition_until: float = 0.0
@@ -352,6 +409,7 @@ class _BuildFlowContext:
 class _SupplyPackFlowContext:
     cached_oil: Optional[int] = None
     gift_pack_selected: bool = False
+    weekly_pack_receipt: Optional[ActionReceipt] = None
     passive_transition_until: float = 0.0
 
 
@@ -439,6 +497,8 @@ class _CampaignFlowContext:
     stage_code: str
     withdrawal_open_receipt: Optional[ActionReceipt] = None
     withdrawal_confirm_receipt: Optional[ActionReceipt] = None
+    fleet_notice_probe: Optional[Tuple[int, int]] = None
+    fleet_notice_receipt: Optional[ActionReceipt] = None
     repair_open_receipt: Optional[ActionReceipt] = None
     repair_use_receipt: Optional[ActionReceipt] = None
     repair_count_before: Optional[int] = None

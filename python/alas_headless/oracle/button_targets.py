@@ -43,6 +43,11 @@ DEFAULT_TARGETS: Tuple[SemanticTarget, ...] = (
         "Msgbox(Clone)/window/button_container/custom_button_1(Clone)",
     ),
     SemanticTarget(
+        "event/black-sun/home",
+        "btn_home",
+        "UICamera/Canvas/UIMain/BlackSunCoreActivityUI(Clone)/adapt/TopPage/top/btn_home",
+    ),
+    SemanticTarget(
         "event-list/page/back",
         "back_btn",
         "ActivityMainUI(Clone)/adapt/blur_panel/adapt/top/back_btn",

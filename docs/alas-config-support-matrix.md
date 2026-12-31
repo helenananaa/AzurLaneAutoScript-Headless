@@ -391,7 +391,7 @@ Daily 组的 7 个关卡选择、6 个舰队选择和 `UseDailySkip` 现在会�
 
 `OpsiAshBeacon.OneHitMode`、`RequestAssist` 和 `DossierAutoAttackMode` 均精确接受布尔值，并分别回放原 `_satisfy_attack_condition()` / `_pre_attack()` 的 inspect-and-delay、求助选择和档案自动攻击选择。错误类型在页面观察前 fail-closed；求助、自动攻击、战斗和领奖均由记录桩代替，仍没有实机动作或 Android 输入。
 
-`OpsiFleetFilter.Filter` 直接使用固定上游 `FLEET_FILTER/Filter` 并回放原 `OSFleet.parse_fleet_filter()` 与 `AzurLaneConfig.opsi_task_delay()`。舰队顺序、`CallSubmarine`、Unicode 分隔符和连字符、重复去重、前三舰队待机位、不可用舰队形成空选择，以及潜艇任务延迟均保持原语义；未知或空 token、错误类型在过滤器状态、调度写入、舰队选择或任务输入前 fail-closed。调度器对没有该配置组的任务继续把缺省空值解释为“不调用潜艇”，不把缺省字段误判为非法用户配置。
+`OpsiFleetFilter.Filter` 直接使用固定上游 `FLEET_FILTER/Filter` 并回放原 `OSFleet.parse_fleet_filter()` 与 `AzurLaneConfig.opsi_task_delay()`。舰队顺序、`CallSubmarine`、Unicode 分隔符和连字符、重复去重、前三舰队待机位、不可用舰队形成空选择，以及潜艇任务延迟均保持原语义。导入的选择串允许末尾有一个多余的分隔符，解析前在副本中去掉，保留模板原文。未知项、开头或中间的空项、重复尾分隔符及错误类型仍在修改过滤器、调度或舰队状态前拒绝。调度器对没有该配置组的任务继续把缺省空值解释为“不调用潜艇”，不把缺省字段误判为非法用户配置。
 
 共享 `OpsiFleet.Fleet` 的四个声明值直接回放原 `OSFleet.fleet_set()`，保留 selector 与相机稳定等待；非法值在 selector 或设备状态前拒绝。`OpsiFleet.Submarine` 的真假值直接回放原 `MapOrderHandler.os_order_execute()`，保留侦察/潜艇指令、潜艇完成等待与调度延迟参数；同时把非布尔 `recon_scan` 也挡在同一最终指令边界。连同此前字段，本契约共覆盖 31 个字段、170 个合法类并拒绝 246 个非法值，mutation budget 为 0；没有真实舰队切换、潜艇调用、行动力购买、维修、战斗、仓库消耗、兑换或 Android 输入，因此只提升 `offline=complete`。
 

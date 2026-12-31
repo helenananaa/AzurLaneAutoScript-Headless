@@ -35,6 +35,50 @@ def test_inherited_foreground_reward_hides_underlay_probes(name):
     assert backend.taps==[]
 
 
+@pytest.mark.parametrize('case', ['prepared', 'late', 'changed', 'unknown', 'other-input'])
+def test_search_switch_yields_only_to_a_verified_reward_without_input(case):
+    from alas_headless import AlasSemanticSession
+    from alas_headless.oracle.errors import SemanticInputBlocked
+    from tests.semantic_support.observer_fixtures import DRIVER_REVISION
+    from unittest.mock import Mock
+
+    backend, reader = setup()
+    if case == 'unknown':
+        backend.ui['texts'][0]['text'] = 'other'
+    plain = make_oracle(FakeBackend([]))
+    readers = iter([reader if case == 'prepared' else plain, reader])
+    adapter = AlasSemanticAdapter(plain, package_gate=lambda: None, frame_observation_oracle=lambda: next(readers))
+    session = AlasSemanticSession(serial='offline', driver_revision=DRIVER_REVISION)
+    session.open = lambda: adapter
+    session.refresh_frame = Mock(return_value=SimpleNamespace(generation=10, pid=1234))
+    def blocked(_):
+        if case == 'other-input':
+            plain._mark_input_dispatched()
+        raise SemanticInputBlocked('os/map/auto-search/off', 10,
+                                   ['another' if case == 'changed' else 'operation-siren-auto-reward'])
+    adapter.click = Mock(side_effect=blocked)
+    if case in ('prepared', 'late'):
+        assert session.click('AUTO_SEARCH_OS_MAP_OPTION_OFF') is None
+    else:
+        with pytest.raises(SemanticInputBlocked):
+            session.click('AUTO_SEARCH_OS_MAP_OPTION_OFF')
+    assert adapter.click.call_count == int(case != 'prepared')
+    assert not backend.taps
+
+
+def test_foreground_reward_defers_fleet_switch_only_on_exact_overlay():
+    from alas_headless.oracle.errors import SemanticInputBlocked
+    backend, oracle = setup()
+    state = oracle.read_state()
+    fleet = SimpleNamespace(path="LevelCamera/Canvas/LevelOrigin/top/adapt/left_stage/other/fleet_bar")
+    with pytest.raises(SemanticInputBlocked):
+        oracle._require_exposed_fleet_control(state, fleet)
+    backend.ui["texts"][0]["text"] = "unknown"
+    with pytest.raises(SemanticGateClosed, match="behind an overlay"):
+        oracle._require_exposed_fleet_control(state, fleet)
+    assert backend.taps == []
+
+
 def test_foreground_reward_blocks_underlay_input_targets():
     backend,oracle=setup()
     assert any(rule.blocker_id=='operation-siren-auto-reward' for rule in

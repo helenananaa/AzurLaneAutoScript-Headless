@@ -11,6 +11,46 @@ from tests.semantic_support.observer_fixtures import FakeBackend
 from tests.semantic_support.adapter_fixtures import FakeOracle
 
 
+@pytest.mark.parametrize('case', ['complete', 'stale', 'unclaimed', 'foreign', 'expired', 'intervening',
+                                  'owner-ended', 'still-covered'])
+def test_get_items_disappearing_during_final_meta_probe_uses_only_the_same_close(case):
+    o = FakeOracle()
+    o.input_dispatch_count = 13
+    o.meta_character_sync_page_visible = lambda: True
+    o.meta_character_sync_rewards = lambda: (6885, 16, 16)
+    o.award_info_page_visible = lambda: False
+    o.exists = lambda _: False
+    o.click = Mock()
+    a = AlasSemanticAdapter(o, package_gate=lambda: None)
+    a.begin_meta_assist()
+    receipt = SimpleNamespace(path='AwardInfoUI(Clone)/items/close', generation=10846,
+                              semantic_id='reward/award-info/close')
+    a._remember_meta_reward_close(receipt)
+    old = SimpleNamespace(observation_target_present=lambda _: True)
+    final = SimpleNamespace(observation_target_present=lambda _: case == 'still-covered',
+        read_state=lambda: SimpleNamespace(generation=10846 if case == 'stale' else 10849),
+        meta_character_sync_page_visible=lambda: case != 'foreign',
+        meta_character_sync_rewards=lambda: (6885, 16, 15 if case == 'unclaimed' else 16))
+    a._fresh_input_oracle = Mock(side_effect=[old, final])
+    a._award_close_target = lambda: None
+    if case == 'expired':
+        a._meta_reward_close_until = 0
+    if case == 'intervening':
+        o.input_dispatch_count += 1
+    if case == 'owner-ended':
+        a.end_meta_assist()
+    if case == 'complete':
+        assert a._click_priority('GET_ITEMS_1') is receipt
+        assert a._fresh_input_oracle.call_count == 2
+        assert a._meta_reward_close_receipt is None
+        with pytest.raises(SemanticGateClosed):
+            a._click_priority('GET_ITEMS_2')
+    else:
+        with pytest.raises(SemanticGateClosed):
+            a._click_priority('GET_ITEMS_1')
+    o.click.assert_not_called()
+
+
 @pytest.mark.parametrize('name', ['GET_ITEMS_1', 'GET_ITEMS_2'])
 @pytest.mark.parametrize('change', [None, 'no_receipt', 'old_generation', 'owner'])
 def test_retained_sync_return_consumes_only_existing_close_receipt(name, change):

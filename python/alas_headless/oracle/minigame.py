@@ -216,7 +216,7 @@ class MinigameOracle:
             raise SemanticGateClosed("game-room scrollbar position is invalid")
         return min(1.0, max(0.0, position))
 
-    def minigame_scroll_to(self, position: float) -> bool:
+    def minigame_scroll_to(self, position: float, *, live=None) -> bool:
         if isinstance(position, bool) or not isinstance(position, (int, float)):
             raise TypeError("minigame scroll target must be numeric")
         position = float(position)
@@ -224,10 +224,17 @@ class MinigameOracle:
             raise ValueError("minigame scroll target must be within [0, 1]")
         if self._swipe is None:
             raise SemanticGateClosed("semantic minigame swipe backend is unavailable")
+        state = self.read_state()
+        if self._blocking_rules(state, 'minigame/new-year/entry'):
+            raise SemanticGateClosed('game-room list is covered before scrolling')
         before = self.minigame_scroll_position()
         if abs(position - before) < 0.05:
             return False
         ui_state = self.read_ui_state()
+        if (ui_state.generation != state.generation or ui_state.image_truncated or ui_state.skipped_count
+                or ui_state.snapshot.get('text_truncated') is not False
+                or ui_state.snapshot.get('toggle_truncated') is not False):
+            raise SemanticGateClosed('game-room scrollbar projection is incomplete')
         tracks = tuple(
             image
             for image in ui_state.images
@@ -259,18 +266,24 @@ class MinigameOracle:
         x = int(round((handle.left + handle.right) / 2.0))
         start_y = int(round((handle.top + handle.bottom) / 2.0))
         end_y = int(round(track.top + position * travel + height / 2.0))
+        if (not track.contains(Point(x, start_y)) or not handle.contains(Point(x, start_y))
+                or not track.contains(Point(x, end_y)) or not 0 <= x < self.fingerprint.width
+                or not 0 <= start_y < self.fingerprint.height or not 0 <= end_y < self.fingerprint.height
+                or start_y == end_y):
+            raise SemanticGateClosed('game-room scrollbar input is outside the observed control')
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("foreground changed before minigame scroll")
         self._swipe(x, start_y, x, end_y, 350)
-        deadline = self._monotonic() + 5.0
-        while self._monotonic() < deadline:
+        observe = live if live is not None else self
+        deadline = observe._monotonic() + 5.0
+        while observe._monotonic() < deadline:
             try:
-                after = self.minigame_scroll_position()
-                if abs(after - position) < 0.08:
+                after = observe.minigame_scroll_position()
+                if observe.read_state().generation > state.generation and abs(after - position) < 0.08:
                     return True
             except SemanticOracleError:
                 pass
-            self._sleep(0.2)
+            observe._sleep(0.2)
         raise SemanticGateClosed("game-room scrollbar transition was not proven")
 
     def new_year_challenge_entry_target(self):
@@ -353,6 +366,23 @@ class MinigameOracle:
         if parts is None:
             return False
         plain, cancel, confirm = parts
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            # The shared Msgbox also handles paid offers. Only the exact
+            # ticket-cap notice on the mounted arcade owns this ALAS probe.
+            if (plain != ("You've reached the maximum number of Game Tickets, and will not be able to earn "
+                          "any more. Continue playing the minigame?")
+                    or (cancel, confirm) != ("Cancel", "Confirm")):
+                return False
+            choices = [b for b in state.buttons if b.active_in_hierarchy and
+                       "/Msgbox(Clone)/window/button_container/" in b.path]
+            if len(choices) != 2 or not all(b.actionable for b in choices):
+                return False
+            for key in ("game-room/play", "game-room/back"):
+                owners = self._matches(state, key)
+                if len(owners) != 1 or not (owners[0].active_in_hierarchy and owners[0].active_and_enabled
+                                             and owners[0].bounds):
+                    return False
+            return True
         prompts = {
             "本月可获取游戏奖券数量即将达到上限，继续游玩可能会有部分奖券无法获得，是否继续游玩？",
             "本月可获取游戏奖券数量已达到上限，继续游玩将无法获得游戏奖券，是否继续游玩？",

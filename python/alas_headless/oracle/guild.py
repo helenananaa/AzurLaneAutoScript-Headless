@@ -18,6 +18,7 @@ from .contracts import (
     UiState,
 )
 from .errors import SemanticGateClosed, SemanticTargetNotActionable, SemanticInputBlocked
+from .en_items import PART_SPRITES
 from .input_outcome import input_result_scope
 
 
@@ -184,6 +185,21 @@ class GuildOracle:
 
     def guild_page_visible(self) -> bool:
         return self._guild_page_identity(require_back_raycast=True)
+
+    def guild_navigation_identity(self, target):
+        """Describe a complete guild navigation frame without authorizing a switch."""
+        state, ui = self.read_state(), self.read_ui_state()
+        if (ui.generation != state.generation or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('toggle_truncated') is not False
+                or not self._guild_page_visible_from_states(state, ui)):
+            return None
+        toggle = self.toggle_state(target)
+        parent = toggle.path.rsplit('/', 1)[0]
+        active = [t.path for t in ui.toggles if t.checked and t.active_in_hierarchy
+                  and t.active_and_enabled and t.path.rsplit('/', 1)[0] == parent]
+        if toggle.checked or len(active) != 1:
+            return None
+        return state.generation, active[0], toggle.path
 
     def guild_page_mounted(self) -> bool:
         """Read page ownership for passive probes, without granting input."""
@@ -737,17 +753,18 @@ class GuildOracle:
             ),
             key=lambda button: button.bounds.left if button.bounds else -1,
         )
-        if len(submits) != 3:
+        if len(submits) != 3 or any(a.bounds.right > b.bounds.left for a, b in zip(submits, submits[1:])):
             raise SemanticGateClosed("guild exchange buttons are absent or ambiguous")
         items = []
         for index, submit in enumerate(submits):
             assert submit.bounds is not None
             center_x = (submit.bounds.left + submit.bounds.right) / 2.0
+            row_path = submit.path.rsplit("/", 1)[0]
             icon_matches = tuple(
                 image
                 for image in ui_state.images
                 if image.name == "icon"
-                and image.path.endswith("/item/icon_bg/icon")
+                and image.path == row_path + "/item/icon_bg/icon"
                 and image.active_in_hierarchy
                 and image.active_and_enabled
                 and not image.truncated
@@ -759,7 +776,7 @@ class GuildOracle:
             count_matches = tuple(
                 text.text
                 for text in ui_state.texts
-                if text.path.endswith("/item/Text")
+                if text.path == row_path + "/item/Text"
                 and text.active_in_hierarchy
                 and text.active_and_enabled
                 and not text.truncated
@@ -769,12 +786,14 @@ class GuildOracle:
             reward_matches = tuple(
                 text.text
                 for text in ui_state.texts
-                if text.path.endswith("/award/Text")
+                if text.path == row_path + "/award/Text"
                 and text.active_in_hierarchy
                 and text.active_and_enabled
                 and not text.truncated
                 and text.bounds is not None
-                and abs((text.bounds.left + text.bounds.right) / 2.0 - center_x) < 45.0
+                # EN's longer Rewards label shifts the amount right. Match
+                # the whole amount inside its own non-overlapping column.
+                and submit.bounds.left <= text.bounds.left < text.bounds.right <= submit.bounds.right
             )
             if len(icon_matches) != 1 or len(count_matches) != 1 or len(reward_matches) != 1:
                 raise SemanticGateClosed("guild exchange row identity is ambiguous")
@@ -790,6 +809,7 @@ class GuildOracle:
                     index=index,
                     icon_sprite=icon_matches[0].sprite,
                     owned=self._guild_parse_amount(count.group(1)),
+                    owned_abbreviated=count.group(1).strip().upper().endswith("K"),
                     required=self._guild_parse_amount(count.group(2)),
                     contribution=int(reward_matches[0]),
                     button=submit,
@@ -951,6 +971,8 @@ class GuildOracle:
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("game activity changed before guild exchange input")
         self._tap(int(round(point.x)), int(round(point.y)))
+        if self.fingerprint.package == "com.YoStarEN.AzurLane":
+            self._en_guild_selection = (self.input_dispatch_count, state.generation, item)
         return ActionReceipt(
             semantic_id="guild/logistics/exchange/{0}".format(index),
             generation=state.generation,
@@ -1047,9 +1069,75 @@ class GuildOracle:
             and button_sprites == {"btn_big_blue", "btn_big_grey"}
         )
 
+    def _en_guild_quote_matches(self, state, content):
+        selection = getattr(self, "_en_guild_selection", None)
+        if not selection:
+            return False
+        dispatch, generation, item = selection
+        if dispatch != self.input_dispatch_count or state.generation <= generation:
+            return False
+        return self._en_guild_contribution_matches(item, content)
+
+    @staticmethod
+    def _en_guild_contribution_matches(item, content):
+        prompt = re.fullmatch(
+            r"You are about to contribute ([1-9][0-9]{0,8}) ([A-Za-z0-9 -]+) to the Guild "
+            r"\(Currently held: ([1-9][0-9]{0,8})\)\. Are you sure you want to continue\?", content)
+        if not prompt:
+            return False
+        amount, name, held = prompt.groups()
+        sprite = PART_SPRITES.get(name) or {
+            "Coins": "gold", "Oil": "oil", "Merit": "exploit", "Coolant": "mizhilengqueshui",
+            "Secret Coolant": "mizhilengqueshui", "Oxy-cola": "suansukele",
+        }.get(name)
+        # The row can abbreviate inventory as 21K while the quote says 21090.
+        owned = int(held)
+        return (sprite == item.icon_sprite and int(amount) == item.required
+                and owned >= item.required and item.enough
+                and (owned == item.owned or (item.owned_abbreviated and owned // 1000 * 1000 == item.owned)))
+
+    @staticmethod
+    def _en_guild_contribution_buttons(state, ui):
+        root = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/button_container/'
+        choices = {root + 'custom_button_1(Clone)': 'btn_big_blue',
+                   root + 'custom_button_2(Clone)': 'btn_big_grey'}
+        buttons = [b for b in state.buttons if b.active_in_hierarchy
+                   and '/Msgbox(Clone)/window/button_container/' in b.path]
+        if len(buttons) != 2 or {b.path for b in buttons} != set(choices):
+            return False
+        for button in buttons:
+            icons = [i for i in ui.images if i.active_in_hierarchy and i.path == button.path]
+            if (not button.actionable or len(icons) != 1 or icons[0].truncated
+                    or icons[0].bounds != button.bounds or icons[0].sprite != choices[button.path]
+                    or not icons[0].active_and_enabled or not icons[0].raycast_target
+                    or icons[0].raycast_top is False or icons[0].color[3] != 1):
+                return False
+        return True
+
+    def en_inherited_guild_contribution_visible(self):
+        """Identify a stale contribution for native Restart only. Do not create a selection."""
+        if self.fingerprint.package != 'com.YoStarEN.AzurLane':
+            return False
+        state = self.read_state()
+        ui = self.read_ui_state()
+        if (state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('text_truncated') is not False
+                or not self._en_guild_contribution_buttons(state, ui)
+                or self._blocking_rules(state, 'guild/exchange/confirm')):
+            return False
+        parts = self._msgbox_prompt_parts(state)
+        if parts is None or parts[1:] != ('Cancel', 'Confirm'):
+            return False
+        office = self.guild_logistics_state()
+        return (office.generation == state.generation and office.exchange_remaining > 0
+                and len(office.exchange_items) == 3
+                and sum(self._en_guild_contribution_matches(item, parts[0])
+                        for item in office.exchange_items) == 1)
+
     def _guild_exchange_prompt_matches(self, state: OracleState) -> bool:
         parts = self._msgbox_prompt_parts(state)
-        if parts is None or parts[1:] != ("取消", "确定"):
+        english = self.fingerprint.package == "com.YoStarEN.AzurLane"
+        if parts is None or parts[1:] != (("Cancel", "Confirm") if english else ("取消", "确定")):
             return False
         ui_state = self._stable_msgbox_ui_state(state)
         logistics_roots = tuple(
@@ -1070,6 +1158,10 @@ class GuildOracle:
                 "Msgbox(Clone)/window/button_container/custom_button_2(Clone)"
             )
         }
+        if english:
+            return (len(logistics_roots) == 3 and not ui_state.skipped_count and not ui_state.image_truncated
+                    and self._en_guild_contribution_buttons(state, ui_state)
+                    and self._en_guild_quote_matches(state, parts[0]))
         prompt = re.fullmatch(
             r"即将提交(.+?)([1-9][0-9]*)个\(目前拥有([1-9][0-9]*)个\)，"
             r"为大舰队提供后勤补给，是否确定？",

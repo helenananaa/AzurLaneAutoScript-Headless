@@ -87,3 +87,49 @@ def test_same_generation_does_not_prove_storage_entry_completion():
     adapter._main_storage_entry_receipt=SimpleNamespace(generation=oracle.read_state().generation)
     assert adapter._main_storage_entry_completed() is None
     assert not backend.taps
+
+
+@pytest.mark.parametrize('case', ['arrived', 'timeout', 'unknown-page', 'interrupted', 'new-visit'])
+def test_main_and_white_aliases_wait_for_one_depot_transition(monkeypatch, case):
+    from types import SimpleNamespace as NS
+    from alas_headless.oracle.errors import SemanticNavigationPending
+    from tests.semantic_support.observer_fixtures import make_button
+    b, o, a = host(fixture='research-empty-queue-r32.json')
+    b.buttons['buttons'] = [make_button('storage',
+        'OverlayCamera/Overlay/UIMain/NewMainMellowTheme(Clone)/frame/bottom/frame/storage')]
+    b.buttons['button_count'] = 1
+    first = a.click('MAIN_GOTO_STORAGE')
+    assert len(b.taps) == 1
+    if case == 'new-visit':
+        o._mark_input_dispatched()
+        for doc in (b.snapshot, b.buttons, b.ui):
+            doc['generation'] += 30
+        second = a.click('MAIN_GOTO_STORAGE_WHITE')
+        assert len(b.taps) == 2 and second.generation > first.generation
+        return
+    attempts = []
+    def read():
+        attempts.append(1)
+        if case == 'interrupted':
+            o._mark_input_dispatched()
+        return NS(generation=first.generation + len(attempts)), (
+            {'material': object()} if len(attempts) == 3 and case == 'arrived' else None)
+    monkeypatch.setattr(o, '_storage_page_snapshot', read)
+    monkeypatch.setattr(o, '_blocking_rules', lambda *_: ())
+    monkeypatch.setattr(o, 'main_page_visible', lambda: case != 'unknown-page')
+    monkeypatch.setattr(o, 'enabled', lambda _: True)
+    clock = NS(monotonic=Mock(side_effect=range(60)), sleep=Mock())
+    monkeypatch.setattr('alas_headless.adapter.semantic.dispatch_actions.time', clock)
+    if case == 'arrived':
+        assert a.click('MAIN_GOTO_STORAGE_WHITE') is first
+        assert len(attempts) == 3
+    elif case == 'timeout':
+        with pytest.raises(SemanticNavigationPending) as caught:
+            a.click('MAIN_GOTO_STORAGE_WHITE')
+        assert caught.value.receipt['generation'] == first.generation
+        assert caught.value.receipt['observed_generation'] > first.generation
+    else:
+        with pytest.raises(SemanticGateClosed) as caught:
+            a.click('MAIN_GOTO_STORAGE_WHITE')
+        assert type(caught.value) is SemanticGateClosed
+    assert len(b.taps) == 1

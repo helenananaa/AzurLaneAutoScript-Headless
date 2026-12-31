@@ -1543,6 +1543,7 @@ def _verify_fleet_filter(method) -> dict[str, Any]:
             "Fleet－2 ＞ CallSubmarine",
         ),
         "duplicate": _fleet_filter_case(method, "Fleet-1 > Fleet1 > Fleet-2"),
+        "trailing": _fleet_filter_case(method, "Fleet-1>Fleet-2 > Fleet-4 > Fleet-3 >"),
         "unavailable": _fleet_filter_case(method, "Fleet-9"),
         "submarine_only": _fleet_filter_case(method, "CallSubmarine"),
     }
@@ -1565,11 +1566,15 @@ def _verify_fleet_filter(method) -> dict[str, Any]:
         raise AssertionError("OpsiFleetFilter Unicode normalization drifted")
     if cases["duplicate"]["items"] != ["Fleet-1", "Fleet-2"]:
         raise AssertionError("OpsiFleetFilter duplicate suppression drifted")
+    if cases["trailing"]["standby"] != [
+        ["Fleet-1", [-1, -1]], ["Fleet-2", [0, -1]], ["Fleet-4", [1, -1]], ["Fleet-3", [0, 0]],
+    ]:
+        raise AssertionError("OpsiFleetFilter trailing delimiter changed the fleet order")
     if cases["unavailable"]["items"] or not cases["unavailable"]["loaded"]:
         raise AssertionError("unavailable pinned fleet behavior drifted")
     invalid = {
         repr(value): _fleet_filter_case(method, value)
-        for value in ("", "Fleet-1 >", "unknown", None, True, 1, [], {})
+        for value in ("", "Fleet-1 >> Fleet-2", "unknown", None, True, 1, [], {})
     }
     if any(
         not case["rejected"] or case["loaded"] or case["items"]
@@ -2886,7 +2891,7 @@ def _verify_contract(
             invalid += 1
         else:
             raise AssertionError("invalid OpsiAshAssist.Tier was admitted")
-    for value in ("", "Fleet-1 >", "unknown", None, True, 1, [], {}):
+    for value in ("", "Fleet-1 >> Fleet-2", "unknown", None, True, 1, [], {}):
         try:
             validate_alas_opsi_fleet_filter(value=value, filter_=fleet_filter)
         except SemanticGateClosed:

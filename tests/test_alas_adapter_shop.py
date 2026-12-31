@@ -50,12 +50,13 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
 
         oracle.general_shop_items = items
         oracle.shop_currency_balance = lambda _currency: state["balance"]
-        oracle.click_shop_item = lambda _index: state.update(dialog=True)
+        oracle.click_shop_item = lambda _index, *, selected: state.update(dialog=True)
         oracle.shop_purchase_dialog_quantity = (
-            lambda _name: 1 if state["dialog"] else None
+            lambda _name, *, selected: 1 if state["dialog"] else None
         )
 
-        def confirm(_name, _quantity):
+        def confirm(_name, _quantity, *, selected):
+            self.assertEqual((selected.index, selected.cost, selected.price), (6, "Medal", 20))
             state["dialog"] = False
             state["remaining"] -= 1
             state["balance"] -= 20

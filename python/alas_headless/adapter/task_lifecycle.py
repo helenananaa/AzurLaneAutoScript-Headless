@@ -8,6 +8,7 @@ import traceback
 
 from .errors import UnknownObservationError, UnsupportedPixelRead
 from .semantic.contracts import (AlasSemanticActionDeferred, AlasSemanticUnmapped,
+                                CommissionOilFull,
                                 AlasSemanticDormFeedResultUnproven,
                                 AlasSemanticCommissionRewardUnproven,
                                 AlasSemanticCommissionStartUnproven,
@@ -143,6 +144,13 @@ def semantic_task_scope(session, task):
         failure = exc
         raise TaskCapabilityUnavailable(task, exc) from exc
     except SemanticNavigationPending as exc:
+        from ..oracle.errors import SemanticCommissionStatusDeferred
+        if isinstance(exc, SemanticCommissionStatusDeferred):
+            from .managed_recovery import active_recovery
+            recovery = active_recovery(session)
+            if recovery is None or not recovery.commission_gap_allowed(task, exc):
+                outcome, failure = "raised", exc
+                raise
         # The navigation owner proves a fresh healthy source/destination before
         # raising this result. No task success or replay of its accepted input
         # is implied; ALAS keeps the configured failure interval and next task.
@@ -167,17 +175,36 @@ def semantic_task_scope(session, task):
         failure = exc
         raise TaskCapabilityUnavailable(task, exc) from exc
     except BaseException as exc:
+        from .managed_recovery import active_recovery
+        recovery = active_recovery(session)
+        if recovery is not None and recovery.defer(task, exc):
+            outcome, failure = "recovery-deferred", exc
+            raise TaskCapabilityUnavailable(task, exc) from exc
         outcome = "raised"
         failure = exc
         raise
     finally:
         _current_task.reset(task_token)
+        if failure is not None:
+            from .managed_recovery import active_recovery
+            recovery = active_recovery(session)
+            if recovery is not None:
+                recovery.capture(task, failure)
         session.discard_task_state()
         session.last_task_outcome = {"task": task, "outcome": outcome}
         session.last_task_error = (
             None if failure is None else
             {"type": type(failure).__name__, "message": str(failure)}
         )
+        if isinstance(failure, CommissionOilFull):
+            session.last_task_error.update(
+                commission_remaining=failure.remaining, commission_award_seen=failure.award_seen)
+        if isinstance(failure, AlasSemanticDormFeedResultUnproven):
+            session.last_task_error.update(
+                feed_generation=failure.receipt.generation,
+                observed_generation=failure.observed_generation,
+                feed_requested=failure.requested_count, feed_verified=failure.verified_count,
+                inventory_debit=failure.observed_consumed, observed_food=failure.observed_food)
         if isinstance(failure, AlasSemanticCommissionRewardUnproven):
             session.last_task_error.update(
                 claim_generation=failure.receipt.generation,

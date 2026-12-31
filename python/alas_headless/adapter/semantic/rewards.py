@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 from ...semantic_oracle import SemanticGateClosed, SemanticTargetMissing
 from .contracts import (
+    AlasSemanticActionDeferred,
     _BattlePassFlowContext,
     _DataKeyFlowContext,
     _SupplyPackFlowContext,
@@ -239,7 +240,10 @@ class RewardsAdapterPorts:
                     raise SemanticGateClosed("supply-pack reward popup is absent")
                 return self.oracle.click(target)
             if name == "FREE_SUPPLY_PACK":
-                receipt = self.oracle.click_free_weekly_supply_pack()
+                if context.weekly_pack_receipt is not None:
+                    raise AlasSemanticActionDeferred("每周免费礼包已点击，领取结果尚未确认，未重复提交")
+                receipt = self._fresh_input_oracle().click_free_weekly_supply_pack()
+                context.weekly_pack_receipt = receipt
                 context.passive_transition_until = time.monotonic() + 20.0
                 return receipt
             if name == "BUY_CONFIRM":

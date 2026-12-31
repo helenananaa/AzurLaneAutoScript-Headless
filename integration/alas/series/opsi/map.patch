@@ -1075,7 +1075,7 @@ index 55851de59cc5d9c99cb08559b842f1677b62f08c..71985ddbe6980b3ba6d512f5f85fdd85
          self.view.predict()
          self.radar.predict(self.device.image)
 diff --git a/module/os/map.py b/module/os/map.py
-index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483704eff34 100644
+index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b350e5bfb666935158e99244c7adb9f1485b0557 100644
 --- a/module/os/map.py
 +++ b/module/os/map.py
 @@ -2,18 +2,20 @@ import time
@@ -1302,7 +1302,26 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
              logger.info('In zone 22, 44, 154, skip running first auto search')
              self.handle_ash_beacon_attack()
          else:
-@@ -116,16 +277,25 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -85,6 +246,18 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+         """
+         Get current zone from globe map. See OSMapOperation.get_current_zone()
+         """
++        # zone_init has waited for the local map to settle. A File Zones
++        # room has no ordinary zone number and its current pin is Back,
++        # not Enter. Use the same special-zone exit as os_init. map_exit
++        # initializes the returned map before handing it back to ALAS.
++        semantic_adapter = getattr(self.device, 'semantic_adapter', None)
++        if getattr(semantic_adapter, 'operation_siren_retained_archive', lambda: False)():
++            logger.warning('Exit retained File Zones before resolving the current zone')
++            self.map_exit()
++            if self.config.task.command == 'OpsiArchive':
++                from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++                raise AlasSemanticActionDeferred('已退出遗留的档案海域，本次延后档案任务，未重新进入')
++            return self.zone
+         self.os_map_goto_globe(unpin=False)
+         self.globe_update()
+         self.zone = self.get_globe_pinned_zone()
+@@ -116,16 +289,25 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
          """
          zone = self.name_to_zone(zone)
          logger.hr(f'Globe goto: {zone}')
@@ -1329,7 +1348,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
          # MAP_EXIT
          if self.is_in_special_zone():
              self.map_exit()
-@@ -134,12 +304,33 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -134,12 +316,33 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
              self.os_map_goto_globe()
          # IN_GLOBE
          # self.ensure_no_zone_pinned()
@@ -1365,7 +1384,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                  return False
          self.zone_type_select(types=types)
          self.globe_enter(zone)
-@@ -225,25 +416,28 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -225,25 +428,28 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
          Returns:
              bool: If repaired.
          """
@@ -1398,7 +1417,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                          'continue OS exploration')
              self.hp_reset()
              return False
-@@ -297,18 +491,41 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -297,18 +503,41 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
                      'the low resolve debuff')
          return False
  
@@ -1442,7 +1461,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
              logger.info('Current fleet is afflicted with '
                          'the low resolve debuff')
              self.fleet_resolve(revert)
-@@ -426,7 +643,24 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -426,7 +655,24 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
          logger.hr('After auto search', level=2)
          solved = False
          solved |= self.handle_fleet_emp_debuff()
@@ -1468,7 +1487,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
          logger.info(f'Handle after auto search finished, solved={solved}')
          return solved
  
-@@ -530,14 +764,33 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -530,14 +776,33 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
                  continue
              if self.combat_appear():
                  self.on_auto_search_battle_count_add()
@@ -1504,7 +1523,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                          success = False
                          logger.warning('Fleet died, stop auto search')
                          continue
-@@ -566,11 +819,21 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -566,11 +831,21 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
                  logger.info('Auto search interrupted')
                  self.config.task_stop()
  
@@ -1527,7 +1546,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                  pause = self.is_combat_executing()
                  if pause:
                      self.device.click(pause)
-@@ -579,18 +842,28 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -579,18 +854,28 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
                      pause_interval.reset()
                      in_main_timer.reset()
                      continue
@@ -1559,7 +1578,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                  in_main_timer.reset()
                  continue
              if self.ui_additional():
-@@ -668,6 +941,81 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -668,6 +953,81 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
              bool: If cleared
          """
          logger.hr('Clear question', level=2)
@@ -1641,7 +1660,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
          for _ in range(3):
              grid = self.radar.predict_question(self.device.image, in_port=self.zone.is_port)
              if grid is None:
-@@ -726,7 +1074,10 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -726,7 +1086,10 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
              int: Number of finished combat
          """
          if rescan is None:
@@ -1653,7 +1672,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
          if rescan is True:
              rescan = 'full'
          self.handle_ash_beacon_attack()
-@@ -745,7 +1096,17 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -745,7 +1108,17 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
                  drop.add(self.device.image)
  
                  self.hp_reset()
@@ -1672,7 +1691,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                  if after_auto_search:
                      if self.is_in_task_explore and not self.zone.is_port:
                          prev = self.zone
-@@ -759,7 +1120,16 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -759,12 +1132,31 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
              self._solved_fleet_mechanism = False
              if question:
                  self.clear_question(drop=drop)
@@ -1690,7 +1709,22 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
                  self.map_rescan(rescan_mode=rescan, drop=drop)
  
              if drop.count == 1:
-@@ -781,7 +1151,17 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+                 drop.clear()
+ 
++        # An archive puzzle with no searchable event keeps the same file
++        # selected. Another checkout would wait for a new destination forever.
++        if (semantic_empty and not finished_combat and not question and not rescan
++                and self.config.task.command == 'OpsiArchive'
++                and getattr(semantic_session, 'operation_siren_retained_archive', lambda: False)()):
++            from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
++            logger.warning('File Zones auto search found no target. Exit before deferring this archive')
++            self.map_exit()
++            raise AlasSemanticActionDeferred('档案海域没有可自动搜索的目标，已退出并延后档案任务，未重复定位')
++
+         return finished_combat
+ 
+     _solved_map_event = set()
+@@ -781,7 +1173,17 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
          self._solved_map_event = set()
          self._solved_fleet_mechanism = False
          self.clear_question()
@@ -1709,7 +1743,7 @@ index 6fe8b37c16c08eb921057657d36c78e3ba49d999..b378fb6c2581b002b155dee5387ca483
  
      def map_rescan_current(self, drop=None):
          """
-@@ -823,6 +1203,14 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
+@@ -823,6 +1225,14 @@ class OSMap(OSFleet, Map, GlobeCamera, StrategicSearchHandler):
          if 'is_akashi' not in self._solved_map_event and grids and grids[0].is_akashi:
              grid = grids[0]
              logger.info(f'Found Akashi on {grid}')

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from ...semantic_oracle import SemanticGateClosed, SemanticTargetMissing
-from .contracts import _MinigameFlowContext
+from .contracts import AlasSemanticActionDeferred, _MinigameFlowContext
 from .dispatch_result import UNHANDLED
 from .resources import MINIGAME_VIRTUAL_RESOURCES
 
@@ -124,13 +124,18 @@ class MinigameAdapterPorts:
         self._package_gate()
         if self._minigame_context is None:
             raise SemanticGateClosed("minigame scroll used outside minigame flow")
-        return self.oracle.game_room_list_visible()
+        reader = self._frame_or_live_observation_oracle()
+        return (reader.game_room_list_visible()
+                and not reader._blocking_rules(reader.read_state(), 'minigame/new-year/entry'))
 
     def minigame_scroll_set(self, position: float) -> bool:
         self._package_gate()
         if self._minigame_context is None:
             raise SemanticGateClosed("minigame scroll used outside minigame flow")
-        return self.oracle.minigame_scroll_to(position)
+        reader = self._fresh_input_oracle()
+        if not reader.game_room_list_visible():
+            raise AlasSemanticActionDeferred('游戏列表已切页，本次未滑动或开始游戏')
+        return reader.minigame_scroll_to(position, live=self._live_oracle)
 
     def _appear_minigame(self, name, button):
         if name in MINIGAME_VIRTUAL_RESOURCES and self._minigame_context is not None:
@@ -225,12 +230,16 @@ class MinigameAdapterPorts:
             context = self._minigame_context
             if name == "GOTO_CHOOSE_GAME":
                 receipt = self.oracle.click("game-room/list")
+                context.ticket_prompt_confirmed = False
+                context.ticket_confirm_receipt = None
                 context.passive_transition_until = time.monotonic() + 12.0
                 return receipt
             if name == "NEW_YEAR_CHALLENGE_ENTRANCE":
                 context.coins_owned = self.oracle.minigame_coin_amount()
                 receipt = self.oracle.click_new_year_challenge_entry()
                 context.entry_receipt = receipt
+                context.ticket_prompt_confirmed = False
+                context.ticket_confirm_receipt = None
                 context.passive_transition_until = time.monotonic() + 12.0
                 deadline = time.monotonic() + 5.0
                 while time.monotonic() < deadline:
@@ -312,15 +321,31 @@ class MinigameAdapterPorts:
                 context.passive_transition_until = time.monotonic() + 12.0
                 return receipt
             if name in ("POPUP_CANCEL", "POPUP_CONFIRM"):
-                ticket_visible = self.oracle.minigame_ticket_prompt_visible()
-                if not ticket_visible and self.oracle.observation_prompt_kind() is not None:
+                # The ticket cap modal animates in after opening the list.
+                # Bind text, both choices and the final input gate to one new
+                # frame. A changed prompt must never reuse an earlier receipt.
+                oracle = self._fresh_input_oracle()
+                ticket_visible = oracle.minigame_ticket_prompt_visible()
+                if (ticket_visible and name == "POPUP_CONFIRM"
+                        and context.ticket_confirm_receipt is not None):
+                    # A delayed close and an unrequested second game can both
+                    # present the same ticket-cap text. Neither owns a new tap.
+                    for _ in range(8):
+                        time.sleep(.15)
+                        oracle = self._fresh_input_oracle()
+                        ticket_visible = oracle.minigame_ticket_prompt_visible()
+                        if not ticket_visible:
+                            break
+                    if ticket_visible:
+                        raise AlasSemanticActionDeferred('本次游戏入口已确认奖券提示，未重复确认或开始其他游戏')
+                if not ticket_visible and oracle.observation_prompt_kind() is not None:
                     return UNHANDLED
                 if (
                     name == "POPUP_CONFIRM"
                     and context.ticket_confirm_receipt is not None
                     and time.monotonic() <= context.passive_transition_until
                     and not ticket_visible
-                    and self.oracle.read_state().generation
+                    and oracle.read_state().generation
                     > context.ticket_confirm_receipt.generation
                 ):
                     return context.ticket_confirm_receipt
@@ -331,7 +356,7 @@ class MinigameAdapterPorts:
                     if name == "POPUP_CANCEL"
                     else "minigame/tickets/confirm"
                 )
-                receipt = self.oracle.click(target)
+                receipt = oracle.click(target)
                 if name == "POPUP_CONFIRM":
                     context.ticket_prompt_confirmed = True
                     context.ticket_confirm_receipt = receipt

@@ -130,6 +130,94 @@ def reduced_overview(b, count, generation=11):
     b.ui = make_ui(texts, images=b.ui['images'][:1] + b.ui['images'][2:2 + count], generation=generation)
 
 
+def test_published_offer_can_lag_one_screenshot_without_repeating_acceptance():
+    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+    a, b = submit_overview()
+    for data in (b.snapshot, b.buttons, b.ui):
+        data['generation'] = 11
+    assert not a.appear('MISSION_OVERVIEW_EMPTY')
+    assert not a.appear('MISSION_OVERVIEW_ACCEPT')
+    assert not a.appear('MISSION_OVERVIEW_ACCEPT_SINGLE')
+    with pytest.raises(AlasSemanticActionDeferred):
+        a.operation_siren_mission_overview_remaining()
+    with pytest.raises(AlasSemanticActionDeferred):
+        a.click('MISSION_OVERVIEW_ACCEPT')
+    reduced_overview(b, 1, generation=12)
+    assert a.appear('MISSION_OVERVIEW_EMPTY')
+    assert a._opsi_expected_missions == (12, ('海域探索', '海域探索'))
+    with pytest.raises(AlasSemanticActionDeferred):
+        a.operation_siren_mission_overview_remaining()
+    assert b.taps == [(1080, 54)]
+
+
+def test_original_overview_loop_reads_past_the_departing_offer():
+    from types import SimpleNamespace
+    from alas_headless import AlasSemanticAdapter
+    from tests.semantic_support.adapter_fixtures import NamedButton
+    from tests.test_alas_config_branch_compatibility import method
+
+    keys = ['MISSION_OVERVIEW_' + s for s in ('CHECK', 'EMPTY', 'ACCEPT', 'ACCEPT_SINGLE')]
+    accept = method('module/os_handler/mission.py', 'MissionHandler', 'os_mission_overview_accept',
+                    Timer=Mock(), **{key: NamedButton(key) for key in keys})
+    b = overview_backend()
+    o = make_oracle(b)
+    a = AlasSemanticAdapter(o, package_gate=lambda: None)
+    navigation = Mock()
+    session = SimpleNamespace(refresh_frame=Mock(), open=lambda: SimpleNamespace(oracle=navigation))
+
+    def offers():
+        yield 10
+        assert b.taps == [(1080, 54)]
+        for data in (b.snapshot, b.buttons, b.ui):
+            data['generation'] = 11
+        yield 11
+        reduced_overview(b, 1, generation=12)
+        yield 12
+        pytest.fail('native loop failed to observe the reduced list')
+
+    def click_if_offered(button, **kwargs):
+        if not a.appear(button):
+            return False
+        a.click(button)
+        return True
+
+    host = SimpleNamespace(
+        device=SimpleNamespace(semantic_adapter=session), interval_timer={},
+        os_map_goto_globe=Mock(), os_globe_goto_map=Mock(), is_in_globe=lambda: True,
+        loop=Mock(side_effect=[(0,), offers(), (0,)]), info_bar_count=Mock(return_value=0),
+        appear=lambda button, **kw: a.appear(button), appear_then_click=click_if_offered,
+    )
+    assert accept(host)
+    assert b.taps == [(1080, 54)]
+    assert a._opsi_expected_missions == (12, ('海域探索', '海域探索'))
+    navigation.click_operation_siren_mission_overview_back.assert_called_once_with()
+    host.os_globe_goto_map.assert_called_once_with()
+
+
+@pytest.mark.parametrize('change', ['retitled', 'expired', 'covered', 'other-input', 'wrong-sprite'])
+def test_pending_offer_requires_unchanged_rows_and_owner(change):
+    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+    a, b = submit_overview()
+    for data in (b.snapshot, b.buttons, b.ui):
+        data['generation'] = 11
+    if change == 'retitled':
+        b.ui['texts'][0]['text'] = '航道维护'
+    elif change == 'expired':
+        a._opsi_overview_pending = (a.oracle.input_dispatch_count, 0)
+    elif change == 'covered':
+        b.buttons = make_buttons(b.buttons['buttons'] + [
+            make_button('other', 'OverlayCamera/Overlay/other', 1080, 54)], generation=11)
+    elif change == 'other-input':
+        a.oracle._input_dispatch_count += 1
+    else:
+        b.ui['images'][1]['sprite'] = 'other'
+    with pytest.raises(AlasSemanticActionDeferred):
+        a.appear('MISSION_OVERVIEW_EMPTY')
+    with pytest.raises(AlasSemanticActionDeferred):
+        a.click('MISSION_OVERVIEW_ACCEPT_SINGLE')
+    assert b.taps == [(1080, 54)]
+
+
 @pytest.mark.parametrize('case', ['stale', 'unchanged', 'different', 'missing-title',
                                   'no-marker', 'still-visible', 'truncated'])
 def test_ambiguous_acceptance_does_not_finish_the_overview_or_repeat_input(case):

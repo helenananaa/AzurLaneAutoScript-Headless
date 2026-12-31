@@ -46,6 +46,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class AlasOpsiTaskConfigTests(unittest.TestCase):
+    def test_single_trailing_fleet_separator_on_import(self):
+        for separator in ">＞﹥›˃ᐳ❯":
+            for prefix in ("Fleet-1", "Fleet-1>Fleet-2 > Fleet-4 > Fleet-3", "Fleet－2 ＞ CallSubmarine"):
+                for allow_empty in (False, True):
+                    self.assertEqual(validate_alas_opsi_fleet_filter(
+                        value=prefix + " " + separator + "\n\t", allow_empty=allow_empty), prefix)
+        for value in (">", " ＞ ", "Fleet-1 >>", "> Fleet-1", "Fleet-1 ＞ > Fleet-2", "unknown >"):
+            for allow_empty in (False, True):
+                with self.assertRaises(SemanticGateClosed):
+                    validate_alas_opsi_fleet_filter(value=value, allow_empty=allow_empty)
+
     def test_exact_live_tree_replay_when_available(self):
         source_root = patched_alas_root()
         if not source_root.joinpath("module/os/tasks/month_boss.py").is_file():
@@ -406,7 +417,7 @@ class AlasOpsiTaskConfigTests(unittest.TestCase):
                 validate_alas_opsi_ash_beacon_ensure_fully_collected(
                     ensure_fully_collected=value,
                 )
-        for value in ("", "Fleet-1 >", "unknown", None, True, 1, [], {}):
+        for value in ("", "Fleet-1 >> Fleet-2", "unknown", None, True, 1, [], {}):
             with self.subTest(field="opsi_fleet_filter", value=value), self.assertRaises(
                 SemanticGateClosed
             ):
@@ -680,7 +691,12 @@ class AlasOpsiTaskConfigTests(unittest.TestCase):
         patch += (ROOT / "integration/alas/series/opsi/map.patch").read_text(encoding="utf-8")
         self.assertIn("oracle.click('os/port/supply')", patch)
         self.assertIn("skip initial auto search", patch)
-        self.assertIn("item.semantic_index = record.index", patch)
+        self.assertIn("items = port_items(records)", patch)
+        projection = (ROOT / "python/alas_headless/adapter/opsi_port_items.py").read_text(encoding="utf-8")
+        self.assertIn("semantic_index=record.index", projection)
+        self.assertIn("name=record.canonical_name", projection)
+        self.assertNotIn("Item(synthetic", patch)
+        self.assertNotIn("OS_SHOP_SEMANTIC_", patch)
         self.assertIn(
             "semantic_adapter.purchase_operation_siren_shop_item_once(",
             patch,

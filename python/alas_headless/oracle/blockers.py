@@ -17,6 +17,8 @@ DEFAULT_BLOCKERS: Tuple[BlockerRule, ...] = (
     BlockerRule('meta-dossier-auto-prompt', '/ArchivesWorldBossAutoBattleTipUI(Clone)/',
                 ('meta/dossier/auto/confirm',)),
     BlockerRule("loading", "/UIOverlay/Loading(Clone)"),
+    BlockerRule("guild-shop-choice", "/GuildShopPurchaseMsgUI(Clone)",
+                ("shop/guild/choose", "shop/guild/add", "shop/guild/confirm")),
     BlockerRule(
         "bulletin",
         "/NewBulletinBoardUI(Clone)/",
@@ -287,6 +289,11 @@ DEFAULT_BLOCKERS: Tuple[BlockerRule, ...] = (
         "event-story-skip-prompt",
         "/NewStoryUI(Clone)/front/Msgbox(Clone)/",
         ("story/skip/confirm", "story/skip/cancel"),
+    ),
+    BlockerRule(
+        "operation-siren-overview",
+        "/WorldOverviewUI(Clone)/",
+        ("os/world-overview/close",),
     ),
     BlockerRule(
         "operation-siren-map",

@@ -50,5 +50,3 @@
   .linux-start {width:100%}
   .linux-start > button.button {width:100%; min-height:54px}
 }
-.operation-device {display:grid;gap:5px;overflow-wrap:anywhere}
-.operation-device > span {color:var(--muted);font-size:13px}

@@ -160,11 +160,32 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
         self.assertEqual(gate_calls, [True, True])
         session.refresh_tactical_input_frame.assert_called_once_with()
 
+    def test_meta_dossier_waits_for_preparation_to_unmount_after_back(self):
+        from types import SimpleNamespace as NS
+        from unittest.mock import patch
+        adapter, oracle, _ = self.make_adapter()
+        adapter._meta_beacon_active = True
+        button = NS(path='root/PreCombatUI(Clone)/adapt/right/start', active_in_hierarchy=True)
+        generation = oracle.read_state().generation
+        oracle.read_state = Mock(side_effect=[
+            NS(generation=generation + 1, buttons=(button,)),
+            NS(generation=generation + 2, buttons=()),
+        ])
+        with patch('alas_headless.adapter.semantic.meta.time.sleep') as wait:
+            adapter.click_meta_precombat_back()
+        wait.assert_called_once()
+        self.assertEqual(oracle.click_calls, ['daily/precombat/back'])
+
     def test_meta_assist_reuses_precombat_back_only_after_list_mounts(self):
         adapter, oracle, _ = self.make_adapter()
         adapter.begin_meta_assist()
         oracle.daily_precombat_visible_value = True
-        oracle.click_meta_assist_precombat_back = Mock(side_effect=oracle.click_daily_precombat_back)
+        def accepted_back():
+            receipt = oracle.click_daily_precombat_back()
+            oracle.state_generation = receipt.generation + 1
+            oracle.daily_precombat_visible_value = False
+            return receipt
+        oracle.click_meta_assist_precombat_back = Mock(side_effect=accepted_back)
         first = adapter.click(NamedButton('BACK_ARROW'))
         self.assertEqual(first.semantic_id, 'daily/precombat/back')
 

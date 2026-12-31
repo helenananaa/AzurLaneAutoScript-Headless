@@ -104,3 +104,22 @@ def test_meta_owner_keeps_native_combat_observer(flag):
     o.meta_page_visible=Mock(return_value=False)
     assert s.appear('IN_MAP') is False
     assert not b.taps
+
+
+@pytest.mark.parametrize('phase', ['covered', 'partial', 'header', 'ready'])
+def test_local_shell_agrees_with_native_globe_goto_after_ap(phase):
+    b, o, session, adapter = rig()
+    adapter._operation_siren_strategic_search_owned = False
+    if phase in ('covered', 'partial'):
+        entry = ('Loading(Clone)', 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)') if phase == 'covered' else (
+            'custom_button_2', 'OverlayCamera/Overlay/UIMain/WorldStaminaRecoverUI(Clone)/window/button_container/custom_button_2')
+        b.buttons['buttons'].append(make_button(*entry))
+        b.buttons['button_count'] += 1
+    elif phase == 'header':
+        b.ui['texts'] = [v for v in b.ui['texts'] if not v['path'].endswith('/top_stage/title/name')]
+        b.ui['text_count'] = len(b.ui['texts'])
+    assert o.operation_siren_local_map_visible()
+    assert not o.operation_siren_action_point_visible()
+    assert session.appear('IN_MAP') is (phase == 'ready')
+    assert session.operation_siren_map_visible() is (phase == 'ready')
+    assert not b.taps

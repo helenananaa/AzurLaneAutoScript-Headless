@@ -89,6 +89,9 @@ def run(case, amount=1, rarity=("N", "R")):
         return () if receipt is None else (dataclasses.asdict(receipt),)
 
     def normalize(generation):
+        if model["opened"]:
+            handle.snapshot["snapshot_monotonic_ns"] = (
+                base[0]["snapshot_monotonic_ns"] + (generation - base[0]["generation"]) * 200_000_000)
         for value in (handle.snapshot, handle.buttons, handle.ui):
             value.update(pid=pid, driver_revision=revision, generation=generation)
 
@@ -157,6 +160,20 @@ def run(case, amount=1, rarity=("N", "R")):
                     count += 1
             ui["images"].append(image(ROOT + "btns/ok", "btn_big_blue", count))
             ui["texts"].append(make_text("确 定", ROOT + "btns/ok/Image"))
+            # A real CustomIndex menu exposes a unique Button paired with
+            # each typed Image. Keep the synthetic view and input layers
+            # together, including when testing the earlier retirement flow.
+            for index, layer in enumerate(ui["images"]):
+                path = layer["path"]
+                if not path.startswith(ROOT):
+                    continue
+                area = layer["adb_bounds"]
+                handle.buttons["buttons"].append(dict(
+                    make_button(path.rsplit("/", 1)[-1], path,
+                                (area["left"] + area["right"]) / 2, (area["top"] + area["bottom"]) / 2,
+                                bounds=area, raycast_top=None),
+                    instance_id=-10000-index))
+            handle.buttons["button_count"] = len(handle.buttons["buttons"])
         ui.update(image_count=len(ui["images"]), text_count=len(ui["texts"]))
         normalize(generation)
 
@@ -255,6 +272,12 @@ def run(case, amount=1, rarity=("N", "R")):
     rig.oracle._click_exact_image = image_click
 
     def tick():
+        # While the filter is mounted, publish both projections of one
+        # generation before advancing the fixture's monotonic timeline.
+        if model["opened"]:
+            if handle.requests[-1] == "GET /v1/state\n":
+                return
+            handle.snapshot["snapshot_monotonic_ns"] += 200_000_000
         for value in (handle.snapshot, handle.buttons, handle.ui):
             value["generation"] += 1
 

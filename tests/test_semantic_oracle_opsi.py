@@ -910,6 +910,20 @@ class OperationSirenSemanticOracleTests(OperationSirenSemanticOracleTestsSupport
         backend.ui["images"][2]["sprite"] = "lock"
         self.assertFalse(oracle.battle_pass_claim_all_available())
 
+        from dataclasses import replace
+        backend.ui["texts"][0] = make_text("Cruise Missions - S32", root + "/top/title/Text")
+        self.assertFalse(oracle.battle_pass_page_visible())
+        package = "com.YoStarEN.AzurLane"
+        oracle.fingerprint = replace(oracle.fingerprint, package=package)
+        for projection in (backend.snapshot, backend.buttons, backend.ui):
+            projection["package"] = package
+        self.assertTrue(oracle.battle_pass_page_visible())
+        self.assertFalse(oracle.battle_pass_claim_all_available())
+        backend.ui["images"][2]["sprite"] = "tip"
+        self.assertTrue(oracle.battle_pass_claim_all_available())
+        backend.ui["texts"][0]["text"] = "Cruise Missions - Shop"
+        self.assertFalse(oracle.battle_pass_page_visible())
+
     def test_battle_pass_probe_skips_ui_coherence_off_page(self):
         backend = FakeBackend([])
         backend.ui = make_ui([], generation=30)

@@ -12,6 +12,17 @@ from tests.semantic_support.observer_fixtures import make_button
 from unittest.mock import Mock
 
 
+def test_loading_academy_does_not_claim_a_campaign_withdrawal():
+    from types import SimpleNamespace as NS
+    _, oracle, adapter = host(False, 'commission-entry-loading-r157.json')
+    oracle.academy_page_visible = lambda: True
+    oracle.observation_target_present = lambda key: key == 'academy/page/back'
+    oracle._blocking_rules = lambda *_: (NS(blocker_id='loading'), NS(blocker_id='academy-page'))
+    assert not adapter.appear('WITHDRAW')
+    assert not adapter.appear('CAMPAIGN_WITHDRAW_CONFIRM')
+    assert oracle.input_dispatch_count == 0
+
+
 def replace_frame(backend, fixture, *, generation=None):
     data = json.loads((Path(__file__).parent / 'fixtures' / fixture).read_text(encoding='utf8'))
     backend.snapshot = deepcopy(data['snapshot'])
@@ -116,6 +127,27 @@ def test_accepted_source_wait_is_bounded_and_does_not_prevent_native_retry():
     assert len(backend.taps) == 2
 
 
+@pytest.mark.parametrize('name', ['GOTO_MAIN', 'BACK_ARROW'])
+@pytest.mark.parametrize('covered', [True, False])
+def test_en_back_waits_for_live_sidebar_after_one_accepted_input(name, covered):
+    from types import SimpleNamespace
+    from alas_headless.adapter.semantic.dispatch import DispatchAdapterPorts
+
+    receipt = SimpleNamespace(semantic_id='commission/page/back', generation=100)
+    live = Mock()
+    live.fingerprint.package = 'com.YoStarEN.AzurLane'
+    live.input_dispatch_count = 1
+    adapter = SimpleNamespace(oracle=live, _live_oracle=live, _click_once=Mock(return_value=receipt))
+    if covered:
+        live.wait_for.side_effect = SemanticGateClosed('semantic wait timed out')
+        with pytest.raises(SemanticGateClosed, match='timed out'):
+            DispatchAdapterPorts.click(adapter, name)
+    else:
+        assert DispatchAdapterPorts.click(adapter, name) is receipt
+    adapter._click_once.assert_called_once_with(name)
+    live.wait_for.assert_called_once_with('reward/page/back', timeout_seconds=12.0, minimum_generation=100)
+
+
 def test_reward_sidebar_home_handoff_reuses_latest_receipt_before_main_mounts():
     backend, oracle, adapter = host(fixture='commission-return-reward-r157.json')
     first = adapter.click('REWARD_GOTO_MAIN')
@@ -135,3 +167,37 @@ def test_covered_source_without_loading_never_reuses_accepted_edge():
     with pytest.raises(SemanticGateClosed):
         adapter.click(name)
     assert len(backend.taps) == 1
+
+
+@pytest.mark.parametrize('outcome', ['ready', 'stale', 'changed', 'modal', 'loading', 'covered'])
+def test_sidebar_second_loading_frame_requires_same_actionable_source(outcome, monkeypatch):
+    from types import SimpleNamespace as NS
+    from alas_headless.adapter.semantic.dispatch_actions import DispatchActionsPorts
+
+    monkeypatch.setattr(time, 'sleep', lambda _: None)
+    live = Mock()
+    live.read_state.side_effect = [NS(generation=10)] + [
+        NS(generation=10 if outcome == 'stale' else 11 + i) for i in range(20)]
+    loading = (NS(blocker_id='loading'),)
+    def blockers(state, target):
+        assert target == 'reward/page/back'
+        if state.generation == 10 or outcome == 'loading':
+            return loading
+        return (NS(blocker_id='msgbox'),) if outcome == 'modal' else ()
+    live._blocking_rules.side_effect = blockers
+    live._unique.side_effect = lambda state, _: NS(
+        path='other' if outcome == 'changed' and state.generation > 10 else 'sidebar',
+        actionable=outcome != 'covered' and state.generation > 10)
+    fresh = Mock()
+    adapter = NS(oracle=Mock(), _live_oracle=live, _fresh_input_oracle=Mock(return_value=fresh),
+                 _prepared_input_oracle=Mock())
+    if outcome == 'ready':
+        assert DispatchActionsPorts._click_reward_sidebar_back(adapter) is fresh.click.return_value
+        fresh.click.assert_called_once_with('reward/page/back')
+        assert adapter._prepared_input_oracle is None
+    else:
+        with pytest.raises(SemanticGateClosed):
+            DispatchActionsPorts._click_reward_sidebar_back(adapter)
+        fresh.click.assert_not_called()
+    adapter.oracle.click.assert_not_called()
+    live.click.assert_not_called()

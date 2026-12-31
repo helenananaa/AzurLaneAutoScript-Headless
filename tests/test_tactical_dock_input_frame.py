@@ -65,8 +65,12 @@ def test_selection_and_final_ship_input_use_frames_before_live_destination_wait(
     adapter.oracle.tactical_candidate_ships = Mock(side_effect=AssertionError('split live read'))
     adapter.oracle.click_tactical_ship = Mock(side_effect=AssertionError('split live input proof'))
     before = session._frame_clock._ordinal
+    actions = []
+    adapter._direct_action_sink = lambda command, receipt: actions.append((command, receipt))
     with pytest.raises(ShipAccepted):
         session.tactical_select_suitable_ship(False, 1, 0)
+    assert len(actions) == 1 and actions[0][0] == 'tactical'
+    assert actions[0][1].semantic_id.startswith('tactical/dock/ship/')
     assert session._frame_clock._ordinal == before + 2
     assert len(backend.taps) == 1
     assert session.action_ledger.remaining('tactical.assign') == 1

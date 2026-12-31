@@ -66,6 +66,14 @@ class Channel:
         self._log_error = ""
         self._timestamp = ""
 
+    def refocus(self):
+        """Keep the worker, log cursor and history, but expire old browser actions."""
+        with self._lock:
+            self._view = None
+            self._run_key = None
+            self._live_run = ""
+            self._catalog = None
+
     def _read(self, *, force=False) -> Snapshot:
         if not force and self._view is not None and time.monotonic() - self._read_at < 0.65:
             return self._view
@@ -76,7 +84,8 @@ class Channel:
         # Keep an opaque run identity across ordinary ALAS progress writes.
         # Bundle revisions end with the profile digest, after manifest + runtime.
         run_key = ((identity, bundle.revision[:-64], view.session)
-                   if bundle and view.can_edit and view.report.state == "running" else None)
+                   if bundle and (view.can_edit or view.report.recovery_pending)
+                   and view.report.state == "running" else None)
         if run_key != self._run_key:
             self._run_key = run_key
             self._live_run = secrets.token_urlsafe(18) if run_key else ""

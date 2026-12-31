@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import List, Tuple
-from .contracts import ActionReceipt, Point
+from .contracts import ActionReceipt
 from .errors import SemanticGateClosed, SemanticTargetMissing, SemanticExerciseHpNotReady
 
 
@@ -209,26 +209,20 @@ class ExerciseOracle:
             result.extend(values + [0] * (3 - len(values)))
         return tuple(result)  # type: ignore[return-value]
 
-    def click_exercise_opponent_back(self) -> ActionReceipt:
-        """Dismiss the full-screen rival overlay through a reviewed blank edge."""
+    def click_exercise_opponent_back(self, *, expected=None) -> ActionReceipt:
+        """Dismiss only the mounted rival panel, using the verified native back anchor."""
+        from .exercise_rival import RivalBackReceipt, panel
 
-        if not self.exercise_opponent_detail_visible():
-            raise SemanticGateClosed("exercise opponent detail identity is not proven")
         state = self.read_state()
-        target = self._unique(state, "exercise/opponent/back")
-        # This is the center of pinned ALAS BACK_ARROW.button (33,31,81,78).
-        # RivalInfoUI exposes the full-screen bg as the actual raycast target.
-        point = Point(57.0, 54.0)
-        if target.bounds is None or not target.bounds.contains(point):
-            raise SemanticGateClosed("exercise opponent back edge is outside its root")
-        self._tap(57, 54)
-        return ActionReceipt(
-            semantic_id="exercise/opponent/back",
-            generation=state.generation,
-            point=point,
-            bounds=target.bounds,
-            path=target.path,
-        )
+        target = panel(self, state, self.read_ui_state())
+        if ((expected is not None and target != expected)
+                or self._foreground_component() != self.fingerprint.component):
+            raise SemanticGateClosed("Exercise rival changed before closing")
+        self._tap(round(target.anchor.x), round(target.anchor.y))
+        return RivalBackReceipt(
+            semantic_id="exercise/opponent/back", generation=state.generation, point=target.anchor,
+            bounds=target.bounds, path=target.path, remaining=target.remaining, rival_key=target.key)
+
 
     def click_exercise_award_info_close(self) -> ActionReceipt:
         """Close the exact standalone Exercise AwardInfo result popup."""
@@ -322,7 +316,10 @@ class ExerciseOracle:
         pauses = self._matches(state, "exercise/combat/pause")
         if len(pauses) != 1:
             raise SemanticGateClosed("exercise combat identity is not proven")
-        ui_state = self.read_ui_state()
+        return self._exercise_duel_bars(self.read_ui_state())
+
+    @staticmethod
+    def _exercise_duel_bars(ui_state) -> Tuple[float, float]:
         values = []
         pending = False
         for side in ("leftDamageBar", "rightDamageBar"):
@@ -346,9 +343,49 @@ class ExerciseOracle:
             raise SemanticExerciseHpNotReady("exercise duel HP bars have not mounted")
         return (values[0], values[1])
 
+    def inherited_exercise_grade(self, state, ui_state) -> bool:
+        """Only the EN relogin route can inherit a completed duel."""
+        return (self.fingerprint.package == 'com.YoStarEN.AzurLane'
+                and self.exercise_duel_grade(state, ui_state))
+
+    def exercise_duel_grade(self, state, ui_state) -> bool:
+        """Read-only identity of a completed duel, never an active battle."""
+        if (state.generation != ui_state.generation or ui_state.skipped_count
+                or ui_state.image_truncated or ui_state.snapshot.get('text_truncated') is not False
+                or ui_state.snapshot.get('toggle_truncated') is not False
+                or not self.fingerprint.expected_pid or state.snapshot.get('pid') != self.fingerprint.expected_pid
+                or ui_state.snapshot.get('pid') != self.fingerprint.expected_pid
+                or self._matches(state, 'exercise/combat/pause')
+                or self._matches(state, 'exercise/combat/leave')
+                or self._matches(state, 'exercise/combat/quit-confirm')):
+            return False
+        pages = self._daily_battle_result_buttons(state)
+        if (len(pages) != 1 or not pages[0].actionable
+                or pages[0].path != 'OverlayCamera/Overlay/UIMain/NewBattleResultEmptyUI(Clone)/NewBattleResultGradePage(Clone)'
+                or any(b is not pages[0] and b.actionable for b in state.buttons)
+                or self._blocking_rules(state, 'daily/battle/result')):
+            return False
+        # A Daily or an Operation Siren grade alone is not duel evidence.
+        vs = [i for i in ui_state.images if i.active_in_hierarchy
+              and i.path == 'UICamera/Canvas/UIMain/CombatUIStandard(Clone)/DuelDamageRate/VSLabel']
+        if (len(vs) != 1 or vs[0].truncated or not vs[0].active_and_enabled or not vs[0].bounds
+                or vs[0].sprite != 'VS_hp_bar02'):
+            return False
+        titles = [t for t in ui_state.texts if t.active_in_hierarchy and t.path ==
+                  'OverlayCamera/Overlay/UIMain/NewBattleResultEmptyUI(Clone)/Effect/bg03/Text']
+        if (len(titles) != 1 or not titles[0].active_and_enabled or not titles[0].bounds
+                or titles[0].truncated or titles[0].text.strip() not in ('VICTORY', 'DEFEAT')):
+            return False
+        self._exercise_duel_bars(ui_state)
+        return True
+
     def click_exercise_combat_pause(self) -> ActionReceipt:
         self.exercise_duel_hp()
         state = self.read_state()
+        if not self._matches(state, 'exercise/combat/pause'):
+            # The pause control can disappear immediately after the HP
+            # observation. Preserve the same pre-input refusal as above.
+            raise SemanticGateClosed("exercise combat identity is not proven")
         target = self._unique(state, "exercise/combat/pause")
         if (
             not target.active_in_hierarchy or not target.active_and_enabled
@@ -356,6 +393,7 @@ class ExerciseOracle:
             or target.point is None or target.bounds is None
             or not target.bounds.contains(target.point)
             or self._blocking_rules(state, 'exercise/combat/pause')
+            or self._foreground_component() != self.fingerprint.component
         ):
             raise SemanticGateClosed("exercise pause target is invalid")
         self._tap(int(round(target.point.x)), int(round(target.point.y)))

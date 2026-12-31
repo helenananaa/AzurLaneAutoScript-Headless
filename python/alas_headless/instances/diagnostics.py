@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..console.files import Bundle, ConsoleError, check, read_json
 from ..console.logs import PRIVATE, RECORD
+from ..recovery_evidence import SCHEMA as EVIDENCE_SCHEMA
 from . import profiles, templates
 
 
@@ -33,11 +34,21 @@ class Policy(BaseModel):
 
 class Request(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    action: Literal["status", "save", "clean", "read", "export", "open"]
+    action: Literal["status", "save", "clean", "read", "export", "open", "replay"]
+    run: str = Field("", pattern=r"^([0-9a-f]{32})?$")
     profile: str = Field("", pattern=r"^(?:[0-9a-f]{16}|system)?$")
     day: date | None = None
     policy: Policy | None = None
     revision: str = Field("", max_length=64)
+
+
+@dataclass(frozen=True)
+class Attachment:
+    path: Path
+    size: int
+    modified: int
+    inode: int
+    digest: str
 
 
 @dataclass(frozen=True)
@@ -50,6 +61,7 @@ class Entry:
     modified: int
     removable: bool
     inode: int
+    attachments: tuple[Attachment, ...] = ()
 
 
 def regular(path):
@@ -61,6 +73,44 @@ def regular(path):
         return None
     if stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1:
         return meta
+
+
+def attachments(output):
+    """Count only the fixed names referenced by this exact local scheduler receipt."""
+    folder = output.with_suffix(".evidence")
+    if (not re.fullmatch(r"operator-tui-[0-9a-f]{32}\.json", output.name)
+            or not folder.is_dir() or folder.resolve() != folder):
+        return ()
+    data = read_json(output, "调度收据", limit=96 << 20)[0]
+    if data.get("schema") != "alas-headless.original-scheduler-live/v1":
+        return ()
+    result = []
+    check(isinstance(data.get("tasks"), list), "调度任务列表不完整")
+    for i, task in enumerate(data["tasks"], 1):
+        check(isinstance(task, dict), "任务格式异常")
+        ref = task.get("evidence")
+        if (not isinstance(ref, dict) or ref.get("schema") != EVIDENCE_SCHEMA
+                or type(ref.get("ordinal")) is not int or ref["ordinal"] != i
+                or not re.fullmatch("[a-f0-9]{64}", str(ref.get("compressed_sha256")))):
+            continue
+        path = folder / f"{i:08d}.json.gz"
+        meta = regular(path)
+        if meta:
+            result.append(Attachment(path, meta.st_size, meta.st_mtime_ns, meta.st_ino, ref["compressed_sha256"]))
+    return tuple(result)
+
+
+def _unchanged(part):
+    meta = regular(part.path)
+    if not meta or (meta.st_ino, meta.st_mtime_ns, meta.st_size) != (part.inode, part.modified, part.size):
+        return False
+    if isinstance(part, Attachment):
+        try:
+            with part.path.open("rb") as source:
+                return hashlib.file_digest(source, "sha256").hexdigest() == part.digest
+        except OSError:
+            return False
+    return True
 
 
 SENSITIVE = re.compile(
@@ -99,10 +149,41 @@ def traceback_summary(value):
     return [s for line in trace.splitlines() if (FRAME.search(line) or EXCEPTION.match(line)) and (s := safe_line(line))][-24:]
 
 
+def replay_runs(files, key, day):
+    """Only return handles to local receipts found by this host's inventory."""
+    selected = {}
+    for item in files:
+        if (item.kind != "run" or item.profile != key or (day and item.day != day.isoformat())
+                or not re.fullmatch(r"operator-tui-[0-9a-f]{32}\.json", item.path.name)):
+            continue
+        handle = hashlib.sha256((key + "/" + item.path.name).encode()).hexdigest()[:32]
+        selected[handle] = item
+        if len(selected) >= 30:
+            break
+    return selected
+
+
+def replay_run(item, folder):
+    from ..console.settings import Schema
+    from ..recovery_replay import replay_receipts
+
+    check(item.path.parent == folder and regular(item.path), "运行记录已变化，请刷新日志")
+    try:
+        bundle, _ = Bundle.load(folder)
+        schema = Schema.load(bundle.root)
+        titles = {k: schema.get_task_title(k) for k in schema.args}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        # Keep offline replay usable even if the installation was moved.
+        titles = {}
+    result = replay_receipts([item.path], events=True, tail=100, titles=titles)
+    check(not result["counts"]["invalid_receipts"], "收据不完整或格式不兼容，无法回放")
+    return result
+
+
 def run_summary(path):
     # Raw receipts include full configuration, device identifiers and diagnostic
     # observations. Project only task outcomes and stack locations.
-    data = read_json(path, "运行记录", limit=16 << 20)[0]
+    data = read_json(path, "运行记录", limit=96 << 20)[0]
     result = []
     tasks = data.get("tasks")
     for task in tasks[-80:] if isinstance(tasks, list) else ():
@@ -110,7 +191,15 @@ def run_summary(path):
             continue
         command = task.get("command")
         if isinstance(command, str) and re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,47}", command):
-            result.append(command + (" · 已返回" if task.get("return") is True else " · 未确认成功"))
+            status = "已返回" if task.get("return") is True else "未确认成功"
+            isolation = task.get("failure_isolation")
+            if isinstance(isolation, dict):
+                status = {"disabled": "报错自动关闭", "suspended": "报错自动暂停", "stop_all": "故障保护停止"}.get(
+                    isolation.get("action"), status)
+            elif isinstance(task.get("recovery"), dict):
+                status = {"defer-local": "核实页面后延后", "defer-transient": "观测恢复后延后",
+                          "effect-unverified": "操作结果待核实，未重放"}.get(task["recovery"].get("decision"), status)
+            result.append(command + " · " + status)
         result.extend(traceback_summary(task.get("exception")))
         result.extend(traceback_summary(task))
     result.extend(traceback_summary(data.get("error")))
@@ -190,7 +279,11 @@ class Diagnostics:
             can_remove = managed and day < today and stamp < today
             if path in files:  # Shared profiles never grant deletion rights.
                 can_remove = False
-            files[path] = Entry(path, key, day, kind, meta.st_size, meta.st_mtime_ns, can_remove, meta.st_ino)
+            parts = attachments(path) if kind == "run" else ()
+            if any(part.modified > meta.st_mtime_ns for part in parts):
+                can_remove = False
+            size = meta.st_size + sum(part.size for part in parts)
+            files[path] = Entry(path, key, day, kind, size, meta.st_mtime_ns, can_remove, meta.st_ino, parts)
 
         def daily(folder, suffix, key, kind, owned):
             if folder.resolve() != folder or not folder.is_dir():
@@ -235,7 +328,7 @@ class Diagnostics:
                         output = Path(read_json(session, "当前运行记录")[0]["output"])
                         check(output.parent == folder and re.fullmatch(r"operator-[a-zA-Z0-9-]+\.json", output.name)
                               and regular(output), "当前运行记录不可用。")
-                        finished = read_json(output, "当前运行记录", limit=16 << 20)[0].get("terminal") is True
+                        finished = read_json(output, "当前运行记录", limit=96 << 20)[0].get("terminal") is True
                     except (OSError, ValueError, KeyError, TypeError, RuntimeError):
                         # Keep the native logs accessible even if the scheduler crashed mid-write.
                         owned = False
@@ -316,11 +409,19 @@ class Diagnostics:
             os.startfile(str(folder))
             return {}
         entries, active, files, unavailable = self.scan()
-        if action in ("read", "export"):
+        if action in ("read", "export", "replay"):
             key = command.profile or active or "system"
             check(key == "system" or key in entries, "模板已变化，请刷新。")
+            runs = replay_runs(files, key, command.day)
+            if action == "replay":
+                check(command.profile in entries and command.run in runs, "运行记录已变化，请重新选择模板和日期")
+                return replay_run(runs[command.run], entries[key][1])
             text = self.content(files, key, command.day, action == "export")
-            return self.archive(text) if action == "export" else {"text": text}
+            if action == "export":
+                return self.archive(text)
+            return {"text": text, "runs": [
+                {"id": k, "time": datetime.fromtimestamp(v.modified / 1e9).strftime("%Y-%m-%d %H:%M:%S")}
+                for k, v in runs.items()]}
         policy = self.policy()
         if action == "save":
             check(command.policy is not None, "请填写日志保留设置。")
@@ -338,13 +439,26 @@ class Diagnostics:
             for item in removable:
                 if action == "auto" and item.modified >= cutoff and total <= policy.mb * (1 << 20):
                     break
-                meta = regular(item.path)
-                if meta and (meta.st_ino, meta.st_mtime_ns, meta.st_size) == (item.inode, item.modified, item.size):
+                own_size = item.size - sum(part.size for part in item.attachments)
+                if (_unchanged(replace(item, size=own_size))
+                        and all(_unchanged(part) for part in item.attachments)):
                     try:
                         item.path.unlink()
                     except (PermissionError, FileNotFoundError):
                         continue
-                    total -= item.size
+                    total -= own_size
+                    for part in item.attachments:
+                        if _unchanged(part):
+                            try:
+                                part.path.unlink()
+                                total -= part.size
+                            except (PermissionError, FileNotFoundError):
+                                pass
+                    if item.attachments:
+                        try:
+                            item.path.with_suffix(".evidence").rmdir()  # Only if already empty.
+                        except OSError:
+                            pass
                     removed += 1
             if action == "auto":
                 return

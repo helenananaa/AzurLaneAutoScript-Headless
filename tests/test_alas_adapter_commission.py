@@ -37,6 +37,7 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
 
     def test_commission_reward_chain_uses_one_budget_and_typed_counter_proof(self):
         oracle = FakeOracle()
+        oracle.fingerprint = SimpleNamespace(package="com.YoStarEN.AzurLane")
         oracle.exists_values["reward/commission/finish"] = True
         oracle.enabled_values = {
             "reward/commission/finish": True,
@@ -65,6 +66,7 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
         oracle.enabled_values["reward/award-info/close"] = False
         award_after_disappear = adapter.click(NamedButton("GET_ITEMS_2"))
         proof = adapter.confirm_commission_reward()
+        self.assertEqual(oracle.wait_calls[-1], ("reward/commission/go", 6.0, proof.generation))
 
         self.assertEqual(claim, duplicate)
         self.assertEqual(exp.semantic_id, exp_duplicate.semantic_id)
@@ -332,6 +334,11 @@ class AlasSemanticAdapterTests(AlasSemanticAdapterTestsSupport, unittest.TestCas
         self.assertEqual(
             oracle.wait_calls[-1],
             ("reward/page/back", 12.0, receipt.generation),
+        )
+        self.assertEqual(
+            oracle.wait_any_calls[-1],
+            (("reward/commission/go", "reward/commission/finish"), 12.0,
+             max(receipt.generation, oracle.state_generation)),
         )
 
     def test_commission_start_defaults_closed(self):

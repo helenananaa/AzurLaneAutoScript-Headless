@@ -23,6 +23,8 @@ FILTER = {
     "稀有": "Rare", "精锐": "Elite", "超稀有": "Super Rare", "驱逐": "DD",
     "轻巡": "CL", "重巡": "CA", "战列": "BB", "航母": "CV", "维修": "AR",
     "潜艇": "SS", "其他": "Misc",
+    "<size=36>可认知觉醒</size>": "Can Cog. Aw.",
+    "<size=36>可认知觉醒</size><size=30>II</size>": "Can Cog. AW+ ",
 }
 
 RETIRE = {

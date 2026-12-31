@@ -4,6 +4,23 @@ from alas_headless import AlasSemanticAdapter, SemanticGateClosed
 from tests.semantic_support.adapter_fixtures import FakeOracle
 
 
+def test_en_daily_entry_observes_a_new_overview_without_repeating_input(monkeypatch):
+    from unittest.mock import Mock
+    oracle = FakeOracle()
+    oracle.fingerprint = SimpleNamespace(package='com.YoStarEN.AzurLane')
+    oracle.input_dispatch_count = 0
+    receipt = SimpleNamespace(generation=10)
+    oracle.click_campaign_daily_entrance = Mock(return_value=receipt)
+    oracle.read_state = Mock(side_effect=[SimpleNamespace(generation=g) for g in (10, 11, 12, 13)])
+    oracle._daily_navigation_visible = Mock(side_effect=[False, True, True])
+    oracle._daily_detail_visible = Mock(side_effect=[True, False])
+    monkeypatch.setattr('alas_headless.adapter.semantic.dispatch_actions.time.sleep', lambda _: None)
+    adapter = AlasSemanticAdapter(oracle, package_gate=lambda: None)
+    assert adapter._click_mapped('CAMPAIGN_MENU_GOTO_DAILY', 'campaign-menu/daily') is receipt
+    oracle.click_campaign_daily_entrance.assert_called_once()
+    assert oracle.read_state.call_count == 4
+
+
 @pytest.mark.parametrize('present,enabled,generation,reuse', [
     (True, True, 11, True), (False, True, 11, False),
     (True, False, 11, False), (True, True, 10, False),

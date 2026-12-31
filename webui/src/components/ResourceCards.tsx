@@ -4,7 +4,7 @@ import { Activity, Box, Coins, Droplet, Gem, Ship, Zap } from 'lucide-react'
 import { resourceLabels, useCards } from '../app/monitorPreferences'
 import { resource } from './GameStatePanel'
 import type { Overview } from '../api/types'
-import { statusLabel } from '../api/session'
+import { commandTitle, statusLabel } from '../api/session'
 
 const icons = { oil: Droplet, coins: Coins, gems: Gem, cubes: Box, dock: Ship, actionPoints: Zap }
 export function ResourceCards({ data }: { data: Overview }) {
@@ -18,7 +18,7 @@ export function ResourceCards({ data }: { data: Overview }) {
   const entries = [
     {
       label: current ? '当前任务' : '最近命令',
-      value: task?.title || name || statusLabel[r.state],
+      value: name ? commandTitle(data, name) : statusLabel[r.state],
       foot: task?.name || r.detail,
       icon: Activity,
     },

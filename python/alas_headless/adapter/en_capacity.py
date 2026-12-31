@@ -3,10 +3,97 @@ from __future__ import annotations
 
 import re
 
-from .en_restart import require
+from .en_restart import PACKAGE, require
 
 
 LIMITS = {"ENHANCEMENT": 5, "RETIREMENT": 1, "STORAGE_DISASSEMBLE": 100}
+
+
+def inherited_material_page(reader, state, ui):
+    """Identify a settled material inventory for a fresh login, never for input."""
+    if reader is None or ui is None:
+        return None
+    pid = reader.fingerprint.expected_pid
+    if (not pid or reader.fingerprint.package != PACKAGE or state.generation != ui.generation
+            or any(p.get('package') != PACKAGE or p.get('pid') != pid
+                   for p in (state.snapshot, state.buttons_snapshot, ui.snapshot))
+            or state.buttons_snapshot.get('truncated') is not False
+            or state.buttons_snapshot.get('error_count') != 0 or ui.snapshot.get('error_count') != 0
+            or ui.image_truncated or ui.skipped_count or ui.snapshot.get('text_truncated') is not False
+            or ui.snapshot.get('toggle_truncated') is not False or not reader.storage_material_visible()
+            or reader._blocking_rules(state, 'storage/page/back')):
+        return None
+    top = 'OverlayCamera/Overlay/UIMain/'
+    header = top + 'blur_panel/adapt/top/'
+    selection = top + 'topItems/adapt/select_panel/'
+    from ..oracle.en_tech_pack import recycled_cell
+    backs, items, recycled = [], [], []
+    for button in state.buttons:
+        if not button.active_in_hierarchy:
+            continue
+        if button.path == header + 'back_btn' and button.actionable:
+            backs.append(button)
+        elif re.fullmatch(r'UICamera/Canvas/UIMain/StoreHouseUI\(Clone\)/(?:adapt/)?item_scrollview/item_grid/[0-9]+',
+                          button.path):
+            items.append(button)
+        elif recycled_cell(reader, button):
+            recycled.append(button)
+        elif button.path in (selection + 'confirm_button', selection + 'cancel_button'):
+            if button.raycast_top is not False:
+                return None
+        elif button.path not in (header + 'option', '__Pool__/MetaBtn(Clone)'):
+            return None
+    if (len(backs) != 1 or not items or len({b.path for b in items}) != len(items)
+            or any(i.active_in_hierarchy and (i.truncated or i.path.startswith('OverlayCamera/Overlay/')
+                   and not i.path.startswith((top + 'blur_panel/', top + 'topItems/adapt/bottom_back/', selection)))
+                   for i in ui.images)):
+        return None
+    bar = reader.storage_scrollbar_state()
+    if bar.generation != state.generation or not all(c.active_in_hierarchy for c in bar.controls):
+        return None
+    ids = [b.raw.get('instance_id') for b in backs + items + recycled]
+    if any(type(v) is not int or not v for v in ids) or len(set(ids)) != len(ids):
+        return None
+    return (pid, state.scene_handle, ids[0], tuple(sorted((b.path, b.raw['instance_id']) for b in items)),
+            bar.direction, bar.value, bar.size, bar.controls, tuple(sorted(b.raw['instance_id'] for b in recycled)))
+
+
+def inventory_selection(reader, state, ui, item):
+    """Bind the full material grid to one actionable cell, before its info opens."""
+    from ..oracle.en_tech_pack import GRID, Inspection, TITLES, identity
+    title = TITLES.get(item.display_label)
+    button = item.button
+    if (not title or item.icon_sprite != '30001' or item.background_sprite != 'bg1'
+            or item.generation != state.generation or item.quantity <= 1
+            or button not in state.buttons or not button.actionable or not button.path.endswith('/item_grid/' + item.slot)
+            or not inherited_material_page(reader, state, ui)
+            or reader._blocking_rules(state, 'storage/material/inspect/' + item.slot)):
+        return None
+    names = [t for t in ui.texts if t.active_in_hierarchy and t.path.startswith(GRID)
+             and t.path.endswith('/bg/name') and t.text.strip() == item.display_label]
+    if len(names) != 1 or names[0].path != button.path + '/bg/name':
+        return None
+    return Inspection(state.generation, reader.input_dispatch_count, identity(state, title, item.quantity, button))
+
+
+def refresh_inspection(adapter, candidate):
+    """Wait for the next frame of exactly the same slot, without repeating any input."""
+    from ..oracle.errors import SemanticGateClosed
+    original = candidate.inspection
+    if not original or type(candidate.requested) is not int or candidate.requested <= 0:
+        raise SemanticGateClosed('EN Tech Pack inspection is missing the remaining ALAS request')
+    for attempt in range(6):
+        if attempt:
+            adapter.oracle._sleep(.14)
+        reader = adapter._fresh_input_oracle()
+        item = reader.storage_material_item(candidate.slot)
+        latest = inventory_selection(reader, reader.read_state(), reader.read_ui_state(), item)
+        if (not original.unchanged(latest) or item.quantity != candidate.quantity
+                or item.display_label != candidate.display_label or item.icon_sprite != candidate.icon_sprite):
+            raise SemanticGateClosed('EN Tech Pack inventory changed before inspection')
+        if latest.generation > original.generation:
+            return reader
+    raise SemanticGateClosed('EN Tech Pack inventory did not advance before inspection')
 
 
 def validate_recovery(source):

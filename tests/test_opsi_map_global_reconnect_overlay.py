@@ -85,6 +85,41 @@ def test_reviewed_global_reconnect_keeps_native_popup_pair_and_input_available(c
     session._live_combat_click.assert_not_called()
 
 
+@pytest.mark.parametrize('case', ['advancing', 'expired', 'another-input', 'cancel', 'wrong-pid', 'frozen'])
+def test_accepted_host_not_found_waits_only_for_a_new_frame_without_replay(case):
+    from alas_headless.adapter import StaleFrameError
+    b, o, a, session = reconnect_over_map('baseline')
+    b.ui['texts'][0]['text'] = '服务器连接失败，是否重新连接？\n[HostNotFound]'
+    receipt = session.click(NamedButton('POPUP_CANCEL' if case == 'cancel' else 'POPUP_CONFIRM'))
+    assert len(b.taps) == 1
+    del session.refresh_frame
+    session._frame_clock = Mock(current_frame_id=None, _invalidated_generation=receipt.generation)
+    acquire = session._frame_clock.acquire
+    expected = SimpleNamespace(generation=receipt.generation + 1, frame_id='new')
+    acquire.side_effect = [StaleFrameError()] * 25 + [expected]
+    if case == 'expired':
+        a._network_reconnect_transition_until = 0.
+    elif case == 'another-input':
+        o._input_dispatch_count += 1
+    elif case == 'wrong-pid':
+        acquire.side_effect = SemanticGateClosed('semantic frame endpoints disagree on PID')
+    elif case == 'frozen':
+        acquire.side_effect = StaleFrameError()
+    with patch('alas_headless.adapter.semantic.session.time.sleep'):
+        if case == 'advancing':
+            assert session.refresh_frame() is expected
+            assert acquire.call_count == 26
+        elif case == 'wrong-pid':
+            with pytest.raises(SemanticGateClosed, match='PID'):
+                session.refresh_frame()
+            assert acquire.call_count == 1
+        else:
+            with pytest.raises(StaleFrameError):
+                session.refresh_frame()
+            assert acquire.call_count == (135 if case == 'frozen' else 21)
+    assert len(b.taps) == 1
+
+
 @pytest.mark.parametrize('case', ['purchase', 'unknown_error', 'covered', 'duplicate'])
 def test_overlay_permission_does_not_bypass_prompt_identity_or_target(case):
     backend, oracle, adapter, session = reconnect_over_map(case)

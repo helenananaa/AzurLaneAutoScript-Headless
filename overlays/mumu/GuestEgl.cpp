@@ -4,6 +4,8 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
+#include <android/choreographer.h>
+#include <android/looper.h>
 #include <android/log.h>
 #include <dlfcn.h>
 #include <pthread.h>
@@ -48,6 +50,11 @@ struct Current {
     bool busy = false;
     uint64_t samples = 0;
     int64_t last = 0;
+    AChoreographer *choreographer = nullptr;
+    using FrameCount = int32_t (*)();
+    FrameCount frameCount = nullptr;
+    int32_t lastFrame = -1;
+    pid_t unityTid = 0;
 };
 thread_local Current current;
 
@@ -55,6 +62,30 @@ struct Sampling {
     Sampling() { current.busy = true; }
     ~Sampling() { current.busy = false; }
 };
+
+void onFrame(int64_t, void *);
+
+void watchUnityFrames() {
+    if (current.choreographer || !ALooper_forThread()) return;
+    const auto probe = rx::alas::ProbeIl2CppDynamicSymbols();
+    if (!probe.dynamicParsed || probe.symbolCount != rx::alas::kIl2CppAllowlistSize ||
+        !probe.symbols[17] || !probe.symbols[6]) return;
+    using Resolve = void *(*)(const char *);
+    using ThreadCurrent = void *(*)();
+    if (!reinterpret_cast<ThreadCurrent>(probe.symbols[6])()) return;
+    auto resolve = reinterpret_cast<Resolve>(probe.symbols[17]);
+    auto count = reinterpret_cast<Current::FrameCount>(resolve("UnityEngine.Time::get_frameCount()"));
+    if (!count) return;
+    auto choreographer = AChoreographer_getInstance();
+    if (!choreographer) return;
+    current.choreographer = choreographer;
+    current.unityTid = gettid();
+    current.frameCount = count;
+    current.lastFrame = count();
+    __android_log_print(ANDROID_LOG_INFO, "ALAS_ARM", "Unity frame watch tid=%d frame=%d",
+                        current.unityTid, current.lastFrame);
+    AChoreographer_postFrameCallback64(choreographer, onFrame, nullptr);
+}
 
 void publish(EGLDisplay display, EGLSurface surface, bool swapping) {
     if (current.busy || !selected()) return;
@@ -99,6 +130,25 @@ void publish(EGLDisplay display, EGLSurface surface, bool swapping) {
         !eglQuerySurface(display, surface, EGL_HEIGHT, &height) || width != 1280 || height != 720) return;
     rx::alas::StartObserverServer();
     rx::alas::ObserverFrameTick(++current.samples, width, height);
+    if (swapping && current.samples == 1) watchUnityFrames();
+}
+
+// Some MuMu builds forward only the initial swap and no subsequent EGL
+// queries through ARM. Vsync merely wakes the original Unity looper. A new
+// engine frame and the same validated EGL binding are both required.
+void onFrame(int64_t, void *) {
+    if (!current.choreographer || current.unityTid != gettid() || !selected()) return;
+    AChoreographer_postFrameCallback64(current.choreographer, onFrame, nullptr);
+    if (current.busy || !current.context || !current.surface) return;
+    {
+        Sampling guard;
+        if (eglGetCurrentContext() != current.context || eglGetCurrentDisplay() != current.display ||
+            eglGetCurrentSurface(EGL_DRAW) != current.surface) return;
+        const auto frame = current.frameCount();
+        if (frame <= current.lastFrame) return;
+        current.lastFrame = frame;
+    }
+    publish(current.display, current.surface, false);
 }
 }  // namespace
 

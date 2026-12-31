@@ -43,6 +43,123 @@ def test_english_home_return_requires_world_scene_and_both_choices(change):
         assert not b.taps
 
 
+def test_file_overlay_defers_search_only():
+    from alas_headless.adapter.semantic.session_opsi import SessionOpsiPorts
+    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+    from alas_headless.oracle.errors import SemanticFileZoneOverlay
+
+    def select(*args):
+        raise SemanticFileZoneOverlay("covered")
+    session = NS(refresh_frame=lambda: None, open=lambda: NS(click_operation_siren_globe_map_zone=select))
+    for command, error in (("opsi_stronghold", AlasSemanticActionDeferred), ("opsi_daily", SemanticFileZoneOverlay)):
+        with patch("alas_headless.adapter.semantic.session_opsi.current_semantic_task", return_value=command):
+            with pytest.raises(error, match="covered"):
+                SessionOpsiPorts.click_operation_siren_globe_map_zone(session, "卡利比安海D", (378, 77))
+
+
+@pytest.mark.parametrize('case', ['safe', 'ordinary', 'archive_only', 'unknown', 'moved',
+                                  'covered', 'mixed', 'truncated', 'unverified', 'other_task',
+                                  'stalled_pin', 'older_pin', 'changed_pin', 'covered_pin', 'split_pin'])
+def test_stronghold_file_pin_requires_a_fully_observed_named_alternative(case, monkeypatch):
+    from alas_headless.adapter.semantic.opsi import OpsiAdapterPorts, AlasSemanticActionDeferred
+    monkeypatch.setattr('alas_headless.adapter.semantic.opsi.time.sleep', lambda _: None)
+    name = '卡利比安海D'
+    profile = NS(active_command='opsi_daily' if case == 'other_task' else 'opsi_stronghold',
+                 pending_file_pin=('other' if case == 'moved' else name, 11))
+    options = {'ordinary': ('DANGEROUS', 'ARCHIVE'), 'archive_only': ('ARCHIVE',),
+               'unknown': ('ARCHIVE', 'UNKNOWN', 'SAFE')}.get(case, ('ARCHIVE', 'SAFE'))
+    selected, opened = [], []
+    def open_selector(n):
+        opened.append(n)
+        return NS(generation=n)
+    def choose(expected, *, expected_options, minimum_generation):
+        assert expected_options == options
+        assert minimum_generation == 16
+        selected.append(expected)
+        if case != 'unverified':
+            profile.pending_file_pin = None
+        return NS(generation=17)
+    def frame(n):
+        return NS(read_state=lambda: NS(generation=n), _en_file_panel=lambda _: True,
+                  read_ui_state=lambda: NS(generation=n + int((case == 'mixed' and n == 16)
+                                                              or (case == 'split_pin' and n == 13)),
+                       image_truncated=False, skipped_count=0,
+                       snapshot=dict(text_truncated=case == 'truncated' and n == 16, toggle_truncated=False)),
+                  observation_target_present=lambda name: True,
+                  en_file_selector_ready=lambda _: n != 14,
+                  _blocking_rules=lambda *_: ((case == 'covered' and n == 16)
+                                               or (case == 'covered_pin' and n == 13)),
+                  click_operation_siren_globe_zone_switch=lambda: open_selector(n),
+                  operation_siren_globe_zone_types=lambda: options)
+    generations = {'stalled_pin': [11] * 12, 'older_pin': [10]}.get(case, [11, 11, 13, 14, 15, 16])
+    def frames():
+        for n in generations:
+            if n == 13 and case == 'changed_pin':
+                profile.pending_file_pin = ('other', n)
+            yield frame(n)
+    observations = frames()
+    receipts = []
+    adapter = NS(oracle=NS(_en_exploration=lambda: profile, click_operation_siren_globe_zone_type=choose),
+                 _record_direct_action=lambda command, receipt: receipts.append((command, receipt.generation)),
+                 _fresh_input_oracle=lambda: next(observations))
+    def resolve():
+        return OpsiAdapterPorts._resolve_stronghold_pin(adapter, name, NS(generation=10))
+    if case in ('ordinary', 'safe'):
+        assert resolve().generation == 17
+        assert selected == ['SAFE' if case == 'safe' else 'DANGEROUS']
+    else:
+        with pytest.raises((SemanticGateClosed, AlasSemanticActionDeferred)):
+            resolve()
+        assert selected == (['SAFE'] if case == 'unverified' else [])
+    assert opened == ([] if case.endswith('_pin') or case in ('moved', 'other_task') else [13])
+    assert receipts == [('opsi_stronghold', generation) for generation in opened]
+
+
+@pytest.mark.parametrize("case", [
+    "complete", "mounting", "missing_toggle", "stale_choice", "disabled", "truncated", "overlap", "no_owner",
+])
+def test_stronghold_file_menu_waits_for_populated_and_uniquely_bound_controls(case):
+    from alas_headless.oracle.opsi_globe import OpsiGlobeOracle, Bounds, Point
+    reader = OpsiGlobeOracle()
+    root = "SVFloatPanel(Clone)/select_mask/marking/"
+    ui = NS(texts=[], toggles=[])
+    def label(text, key, bounds):
+        return NS(path=root + key, text=text, bounds=bounds, active_in_hierarchy=True,
+                  active_and_enabled=True, truncated=False)
+    if case != "no_owner":
+        ui.texts.append(label("File Zones", "Text", Bounds(20, 20, 160, 50)))
+    if case == "mounting":
+        assert not reader.en_file_selector_ready(ui)
+        return
+    for i, text in enumerate(("File Zones", "Secured", "Explorable")):
+        path = "toggles/toggle" + ("(Clone)" if i else "")
+        y = 50 + i * 55
+        bounds = Bounds(20, y, 160, y+55)
+        ui.texts.append(label(text, path + "/Text", bounds))
+        ui.toggles.append(NS(path=root + path, bounds=bounds, point=Point(90, y+20),
+                             active_in_hierarchy=True, active_and_enabled=True,
+                             interactable=True, raycast_top=None, checked=i == 0))
+    if case == "complete":
+        ui.texts.reverse()
+        assert reader.en_file_selector_ready(ui)
+        return
+    if case == "missing_toggle":
+        ui.toggles.pop()
+        assert not reader.en_file_selector_ready(ui)
+        return
+    if case == "stale_choice":
+        ui.toggles[1].checked = True
+        ui.toggles[0].checked = False
+    if case == "truncated":
+        ui.texts[-1].truncated = True
+    if case == "disabled":
+        ui.toggles[-1].interactable = False
+    if case == "overlap":
+        ui.toggles[-1].bounds = ui.toggles[-2].bounds
+    with pytest.raises(SemanticGateClosed):
+        reader.en_file_selector_ready(ui)
+
+
 def test_file_pin_does_not_authorize_archive_entry_or_another_zone():
     from alas_headless.oracle.opsi_globe import OpsiGlobeOracle
     from alas_headless.adapter.en_restart import current_profile
@@ -161,10 +278,11 @@ def test_en_material_tiers_follow_the_display_name_and_exact_token_price():
 def test_voucher_catalog_waits_only_for_unmounted_sprites(monkeypatch):
     from unittest.mock import Mock
     from alas_headless.adapter.semantic.session_opsi import SessionOpsiPorts
+    from alas_headless.oracle.errors import SemanticVoucherIconPending
     monkeypatch.setattr("alas_headless.adapter.semantic.session_opsi.time.sleep", lambda _: None)
     session = Mock()
     read = session.open.return_value.oracle.operation_siren_voucher_items
-    read.side_effect = [SemanticGateClosed("EN voucher icon not mounted"), ("ready",),
+    read.side_effect = [SemanticVoucherIconPending("Operation Siren voucher icon not mounted"), ("ready",),
                         SemanticGateClosed("Operation Siren voucher card icon is ambiguous")]
     assert SessionOpsiPorts.operation_siren_voucher_items(session) == ("ready",)
     with pytest.raises(SemanticGateClosed, match="ambiguous"):

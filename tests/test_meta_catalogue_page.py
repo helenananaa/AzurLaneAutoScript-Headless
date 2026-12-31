@@ -49,3 +49,48 @@ def test_shared_back_without_catalogue_never_invents_meta_page():
     backend.buttons['buttons'] = [b for b in backend.buttons['buttons'] if '/MetaCharacterUI(Clone)/' not in b['path']]
     backend.buttons['button_count'] = len(backend.buttons['buttons'])
     assert oracle.meta_character_page_visible() is False
+
+
+@pytest.mark.parametrize('probe', [
+    'CAMPAIGN_WITHDRAW_CONFIRM', 'WITHDRAW', 'GET_ITEMS_1', 'GET_ITEMS_2', 'GET_ITEMS_3', 'GET_SHIP',
+    'MAP_PREPARATION', 'FLEET_PREPARATION', 'RAID_FLEET_PREPARATION',
+    'GAME_TIPS', 'RPG_HOME', 'GET_MISSION', 'MONTHLY_PASS_NOTICE', 'GOTO_MAIN_WHITE', 'PLAYER_CHECK',
+])
+@pytest.mark.parametrize('drift', [False, True])
+def test_shop_can_probe_retained_catalogue_before_menu_mounts(probe, drift):
+    from alas_headless.adapter.task_lifecycle import _current_task
+    b, o, a = catalogue(drift)
+    a._exercise_pending = False
+    token = _current_task.set('shop_frequent')
+    try:
+        assert o.meta_catalogue_navigation_visible()
+        assert not o.meta_character_menu_visible()
+        assert not a.appear(probe)
+        assert a.appear('META_CHECK')
+        assert a.appear('GOTO_MAIN')
+        assert not b.taps
+    finally:
+        _current_task.reset(token)
+
+
+@pytest.mark.parametrize('case', ['story', 'unknown', 'award', 'covered', 'no-banner', 'duplicate'])
+def test_retained_catalogue_never_overrides_a_different_foreground(case):
+    b, o, _ = catalogue()
+    controls = b.buttons['buttons']
+    if case == 'covered':
+        next(v for v in controls if v['path'].endswith('/adapt/top/back'))['raycast_top'] = False
+    elif case == 'no-banner':
+        controls[:] = [v for v in controls if 'BannerTpl' not in v['path']]
+    elif case == 'duplicate':
+        controls.append(copy.deepcopy(next(v for v in controls if v['path'].endswith('/adapt/top/back'))))
+    else:
+        controls.append(make_button('extra', 'OverlayCamera/Overlay/UIMain/' + {
+            'award': 'AwardInfoUI(Clone)/items/close', 'story': 'StoryUI(Clone)/skip',
+            'unknown': 'UnknownPanel(Clone)/extra'}[case]))
+    b.buttons['button_count'] = len(controls)
+    if case == 'duplicate':
+        with pytest.raises(SemanticGateClosed):
+            o.meta_catalogue_navigation_visible()
+    else:
+        assert not o.meta_catalogue_navigation_visible()
+    assert not b.taps

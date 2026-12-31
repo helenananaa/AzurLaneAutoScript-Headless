@@ -1,13 +1,28 @@
 import pytest
 from alas_headless import AlasSemanticAdapter,SemanticGateClosed
 from alas_headless.adapter.frame import _FrameBoundSemanticOracle
-from tests.semantic_support.observer_fixtures import make_oracle
+from tests.semantic_support.observer_fixtures import make_button, make_oracle
 from tests.semantic_support.oracle_cases import OperationSirenSemanticOracleTestsSupport
 
 
 def scene():
     backend=OperationSirenSemanticOracleTestsSupport._action_point_backend(selected_index=1)
     return backend,make_oracle(backend)
+
+
+@pytest.mark.parametrize('use', [True, False])
+@pytest.mark.parametrize('damage', ['loading', 'obscured'])
+def test_action_point_confirmation_never_operates_under_cover(use, damage):
+    backend, oracle = scene()
+    if damage == 'loading':
+        backend.buttons['buttons'].append(make_button(
+            'Loading(Clone)', 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)'))
+        backend.buttons['button_count'] += 1
+    else:
+        backend.buttons['buttons'][0]['raycast_top'] = False
+    with pytest.raises(SemanticGateClosed):
+        oracle.click_operation_siren_action_point_control(use)
+    assert not backend.taps
 
 
 def test_complete_ap_pair_can_settle_before_one_cancel_input():

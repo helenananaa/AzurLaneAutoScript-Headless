@@ -6,11 +6,22 @@ from alas_headless.adapter import semantic_runtime_fingerprint_sha256
 from tests.test_game_tips_loading_presence import host
 from tests.test_combat_automation_info import backend as popup_backend
 from tests.test_adapter_session_runtime_handle import FakeRuntimeHandle
-from tests.semantic_support.observer_fixtures import make_button
+from tests.semantic_support.observer_fixtures import FakeBackend, make_button, make_oracle
 from tests.test_presence_driven_reward_refresh import session_for
 from tests.test_alas_config_branch_compatibility import method
 from types import SimpleNamespace
 from unittest.mock import Mock
+
+
+def test_native_opsi_auto_search_keeps_empty_loading_probe_read_only():
+    backend = FakeBackend([])
+    session, adapter = session_for(make_oracle(backend))
+    adapter._minigame_context = None
+    adapter._operation_siren_auto_search_active = True
+    adapter._operation_siren_startup_search_provisional = False
+    assert not adapter.operation_siren_combat_committed()
+    assert session.appear(SimpleNamespace(name='AUTOMATION_CONFIRM_CHECK')) is False
+    assert not backend.taps
 
 
 def actual(drift=False):
@@ -68,6 +79,9 @@ def test_actual_session_preinput_information_proof_uses_its_fresh_frame():
     session=AlasSemanticSession(driver_revision=revision,runtime_handle=handle)
     try:
         session.refresh_frame();adapter=session.open();adapter._daily_kind='advance_mission'
+        adapter._daily_stage = 2
+        assert session.click_daily_precombat_start() is None
+        assert not b.taps and not adapter.daily_execution_receipts()
         live=adapter._live_oracle;original=live._combat_automation_info_state
         def no_split_before_tap(*args,**kwargs):
             if not b.taps:raise AssertionError('input proof used split live pair')
@@ -76,6 +90,45 @@ def test_actual_session_preinput_information_proof_uses_its_fresh_frame():
         assert session.click('AUTOMATION_CONFIRM').semantic_id=='os/precombat/info/confirm'
         assert len(b.taps)==1
     finally:session.close()
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_daily_precombat_yields_to_information_without_spending_entry(late):
+    b, oracle = actual()
+    session, adapter = session_for(oracle)
+    session._meta_beacon_active = False
+    adapter._daily_kind = "tactical_training"
+    adapter._daily_stage = 2
+    adapter._require_frame_observation_oracle = lambda: oracle
+    if late:
+        oracle.inherited_daily_automation_info_visible = Mock(side_effect=[False, True])
+    adapter.click_daily_precombat_start = Mock(
+        side_effect=SemanticGateClosed('daily precombat start is blocked: tactical-continue'))
+    assert session.click_daily_precombat_start() is None
+    assert adapter.click_daily_precombat_start.call_count == int(late)
+    assert not b.taps and not adapter.daily_execution_receipts()
+
+
+@pytest.mark.parametrize("case", ["unknown-message", "other-blocker", "already-dispatched"])
+def test_daily_precombat_does_not_swallow_an_unverified_or_dispatched_start(case):
+    b, oracle = actual()
+    session, adapter = session_for(oracle)
+    session._meta_beacon_active = False
+    adapter._daily_kind = "tactical_training"
+    adapter._daily_stage = 2
+    adapter._require_frame_observation_oracle = lambda: oracle
+    oracle.inherited_daily_automation_info_visible = Mock(side_effect=[False, case != "unknown-message"])
+    error = SemanticGateClosed('daily precombat start is blocked: ' +
+                               ('loading' if case == 'other-blocker' else 'tactical-continue'))
+    def start():
+        if case == 'already-dispatched':
+            oracle._input_dispatch_count += 1
+        raise error
+    adapter.click_daily_precombat_start = start
+    with pytest.raises(SemanticGateClosed) as caught:
+        session.click_daily_precombat_start()
+    assert caught.value is error
+    assert not b.taps
 
 
 @pytest.mark.parametrize('damage',[None,'missing-daily','duplicate-daily','other-underlay'])

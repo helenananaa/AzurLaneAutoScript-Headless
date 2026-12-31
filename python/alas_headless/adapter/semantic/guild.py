@@ -15,6 +15,7 @@ from ...semantic_oracle import (
 )
 from .dispatch_result import UNHANDLED
 from .contracts import GuildFormationFleetButton, AlasSemanticUnmapped
+from ...oracle.errors import ObserverForwardRestored
 from ...oracle.input_outcome import input_result_scope
 
 
@@ -43,9 +44,30 @@ class GuildAdapterPorts:
         if section not in ("lobby", "member", "logistics", "technology", "operations"):
             raise ValueError("unknown guild section: {0}".format(section))
         semantic_id = "guild/nav/" + section
-        if self.oracle.toggle_selected(semantic_id):
+        reader = self._fresh_input_oracle()
+        if reader.toggle_selected(semantic_id):
             return None
-        receipt = self.oracle.click_toggle(semantic_id)
+        dispatched = self._live_oracle.input_dispatch_count
+        previous = None
+        if self._input_frame_refresher is not None and self._frame_observation_oracle is not None:
+            previous = reader.guild_navigation_identity(semantic_id)
+        try:
+            receipt = reader.click_toggle(semantic_id)
+        except ObserverForwardRestored:
+            # Losing ADB during the last foreground check invalidates the
+            # whole frame. Only re-prepare a navigation that never reached
+            # the input backend, and only once on the same live guild page.
+            if (previous is None or type(dispatched) is not int
+                    or self._live_oracle.input_dispatch_count != dispatched):
+                raise
+            self._package_gate()
+            fresh = self._fresh_input_oracle()
+            current = fresh.guild_navigation_identity(semantic_id)
+            if (current is None or current[0] <= previous[0] or previous[1:] != current[1:]
+                    or self._live_oracle.input_dispatch_count != dispatched):
+                raise
+            receipt = fresh.click_toggle(semantic_id)
+        self._record_direct_action('guild', receipt)
         if section == "logistics":
             # The exact tab input can precede its panel mount, just as a
             # claim can precede the panel's return. Reuse that bounded read.

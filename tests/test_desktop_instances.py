@@ -106,6 +106,34 @@ def test_delete_profile_leaves_unrelated_files_and_uses_directory_identity(stand
     assert not bundle.config_path.exists() and not (bundle.directory / "manifest.json").exists()
 
 
+def test_delete_profile_excludes_setup_poll_while_files_are_staged(standalone, monkeypatch):
+    c = signed(standalone)
+    key = template(c)["active"]
+    bundle = active(standalone)[0]
+    persist = standalone._persist
+    observations = []
+
+    def poll():
+        acquired = standalone.lock.acquire(blocking=False)
+        try:
+            observations.append(acquired)
+        finally:
+            if acquired:
+                standalone.lock.release()
+
+    def while_staged(**changes):
+        assert standalone.active == key and not bundle.config_path.exists()
+        reader = threading.Thread(target=poll)
+        reader.start()
+        reader.join(timeout=3)
+        return persist(**changes)
+
+    monkeypatch.setattr(standalone, "_persist", while_staged)
+    result = submit(c, dict(action="deleteProfile", id=key))
+    assert observations == [False]
+    assert not result["profiles"] and not result["problem"]
+
+
 def test_delete_profile_rolls_back_locked_log(standalone, monkeypatch):
     c = signed(standalone)
     key = template(c)["active"]
@@ -212,7 +240,9 @@ def test_library_before_template_import_and_copy(standalone, devices, tmp_path, 
     assert copied["Alas"]["Error"]["OnePushConfig"] != "private user secret"
     assert second["connection"]["device"] == "" and not second["connection"]["serial"]
     imported = tmp_path / "旧配置.json"
-    write(imported, data)
+    incoming = dict(data, FutureTask={"Scheduler": {"Enable": False, "Command": "FutureTask"},
+                                     "Options": {"CustomFilter": "test", "OnePushConfig": "private user secret"}})
+    write(imported, incoming)
     monkeypatch.setattr(sources, "local_pick", lambda kind: imported)
     file = submit(c, dict(action="pick", kind="config"))["imported"]
     third = template(c, "导入", mode="import", importId=file["id"])
@@ -220,7 +250,12 @@ def test_library_before_template_import_and_copy(standalone, devices, tmp_path, 
     assert not third["connection"]["device"] and not third["connection"]["notification"]
     assert "private user secret" not in json.dumps(third)
     assert active(w)[1]["Hard"]["Scheduler"]["Enable"]
-    assert read(imported) == data == read(bundle.config_path)
+    imported_bundle, native = active(w)
+    assert "FutureTask" not in native
+    retained = read(imported_bundle.directory / "other-version.json")
+    assert retained["FutureTask"]["Options"] == {"CustomFilter": "test"}
+    assert "Alas" not in retained and "private user secret" not in json.dumps(retained)
+    assert read(imported) == incoming and data == read(bundle.config_path)
     fail = submit(c, {"action": "manage", "target": key, "operation": "forget"}, False)
     assert "解除连接" in fail["job"]["message"]
     submit(c, dict(action="switch", id=first))

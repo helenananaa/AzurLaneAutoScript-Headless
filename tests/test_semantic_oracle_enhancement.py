@@ -25,6 +25,39 @@ from tests.semantic_support.oracle_cases import SemanticOracleTestsSupport
 
 
 class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
+    def test_english_materials_titles_only_identify_the_exact_enhancement_panel(self):
+        for title, case in (("Materials", "ok"), ("Add Materials", "ok"),
+                            ("Materials", "other-package"), ("Materials", "duplicate"),
+                            ("Materials", "cut"), ("Materials", "no-tab"),
+                            ("Materials Shop", "wrong"), ("添 加 素 材", "wrong")):
+            with self.subTest(title=title, case=case):
+                backend = FakeBackend([])
+                set_enhancement_page(backend, 11)
+                ui = backend.ui
+                label = next(t for t in ui["texts"] if t["path"].endswith("/add_ship_panel/title/Image"))
+                label["text"] = title
+                if case == "duplicate":
+                    ui["texts"].append(dict(label, text="different"))
+                    ui["text_count"] += 1
+                if case == "cut":
+                    label["flags"] |= 0x10
+                if case == "no-tab":
+                    ui["toggles"] = []
+                    ui["toggle_count"] = 0
+                reader = make_oracle(backend)
+                if case != "other-package":
+                    for part in (backend.snapshot, backend.buttons, ui):
+                        part["package"] = "com.YoStarEN.AzurLane"
+                    reader.fingerprint = replace(reader.fingerprint, package=ui["package"])
+                if case == "ok":
+                    preview = reader.enhancement_preview()
+                    self.assertFalse(preview.materials)
+                    self.assertEqual(len(preview.attributes), 4)
+                else:
+                    with self.assertRaises(SemanticGateClosed):
+                        reader.enhancement_preview()
+                self.assertFalse(backend.taps)
+
     def test_meowfficer_enhance_state_and_submit_use_reviewed_controls(self):
         root = "root/UICamera/Canvas/UIMain/CommanderCatUI(Clone)/blur_panel/"
         play = root + "CommanderCatPlayUI(Clone)/select_panel/"

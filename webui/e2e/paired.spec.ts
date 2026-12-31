@@ -1,5 +1,52 @@
 import { test, expect } from '@playwright/test'
 
+test('offline replay reads the selected receipt without game commands and clears on host change', async ({page})=>{
+  const actions:string[]=[]
+  page.on('request',req=>{
+    if(req.method()==='POST' && /\/(action\/0|setup|diagnostics)$/.test(req.url()))
+      actions.push(req.postDataJSON()?.action)
+  })
+  await page.goto('/#/i/0/settings?tab=diagnostics')
+  const panel=page.getByRole('region',{name:'离线回放'})
+  await expect(panel).toBeVisible()
+  await panel.getByRole('button',{name:'离线回放'}).click()
+  await expect(panel).toContainText('回放 1 / 1 次任务')
+  await expect(panel).toContainText('本次调度异常退出。')
+  await expect(panel).toContainText('记录了停止请求')
+  await expect(panel).toContainText('退出时清理失败')
+  await expect(panel).toContainText('存在资源操作或结果不明')
+  await expect(panel).toContainText('仓库滑动回执 1 次')
+  await expect(panel).toContainText('1 次仓库滑动结果未核实')
+  await expect(panel).toContainText('用箱 8 个 · 拆解 8 件')
+  await expect(panel).toContainText('实际结算请核对游戏')
+  await expect(panel).toContainText('科研')
+  await panel.getByText('查看 1 次观测').click()
+  await expect(panel.getByText(/任务观测 · 第 \d+ 帧 · 科研/)).toBeVisible()
+  await expect(page.locator('body')).not.toContainText('private-replay-text')
+  expect(actions.filter(a=>a==='replay')).toHaveLength(1)
+  expect(actions).not.toContain('start')
+  expect(actions).not.toContain('stop')
+  await page.setViewportSize({width:390,height:844})
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+  await panel.getByRole('combobox',{name:'选择运行记录'}).click()
+  await page.getByRole('option').nth(1).click()
+  await expect(panel).not.toContainText('本次调度异常退出')
+  await panel.getByRole('button',{name:'离线回放'}).click()
+  await expect(panel).toContainText('自动接续')
+  await expect(panel).not.toContainText('仓库滑动')
+  await expect(panel).not.toContainText('仓库操作记录')
+  await expect(panel).toContainText('这份记录停在母港待机')
+  await expect(panel).not.toContainText('没有异常或延后记录')
+  await expect(page.locator('body')).not.toContainText('private-replay-text')
+  expect(actions.filter(a=>a==='replay')).toHaveLength(2)
+  expect(actions).not.toContain('start')
+  expect(actions).not.toContain('stop')
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+  await page.getByRole('combobox',{name:'日志主机'}).click()
+  await page.getByRole('option',{name:'测试 Linux'}).click()
+  await expect(panel).toHaveCount(0)
+})
+
 test('new templates default to the desktop even while viewing the independent peer',async({page})=>{
   await page.goto('/?host='+'a'.repeat(16)+'#/i/0/tasks')
   const tabs=page.getByRole('navigation',{name:'切换配置'})
@@ -14,6 +61,29 @@ test('new templates default to the desktop even while viewing the independent pe
   await tabs.getByRole('button',{name:'删除配置 桌面默认'}).click()
   await page.getByRole('dialog').getByRole('button',{name:'确认删除',exact:true}).click()
   await expect(page.locator('.profile-tab.current')).toContainText('AAA')
+})
+
+test('switching waits for a device inventory to finish', async ({page})=>{
+  await page.goto('/#/i/0/tasks')
+  const tab=(name:string)=>page.getByRole('navigation',{name:'切换配置'}).getByRole('button',{name,exact:true})
+  await expect(tab('AAA')).toHaveAttribute('aria-current','page')
+  let attempts=0, busy=false
+  await page.route('**/api/profile-view', async route=>{
+    if(++attempts>1)return route.continue()
+    busy=true
+    await route.fulfill({status:409,json:{message:'已有操作正在进行。'}})
+  })
+  await page.route('**/api/setup',async route=>{
+    if(!busy)return route.continue()
+    busy=false
+    const setup=await (await route.fetch()).json()
+    await route.fulfill({json:{...setup,job:{busy:true,action:'inventory'}}})
+  })
+  await tab('ALAS').click()
+  await expect(tab('ALAS')).toHaveAttribute('aria-current','page')
+  expect(attempts).toBe(2)
+  await tab('AAA').click()
+  await expect(tab('AAA')).toHaveAttribute('aria-current','page')
 })
 
 test('browsing another device host preserves the profile, binding moves only selected ALAS tasks', async ({page})=>{
@@ -326,7 +396,7 @@ test('an offline peer opens its own tasks and never redirects execution or devic
   await expect(toggle).toBeChecked({checked:!previous})
   await page.reload()
   await expect(toggle).toBeChecked({checked:!previous})
-  await page.getByRole('button',{name:'启动调度',exact:true}).first().click()
+  await page.getByRole('button',{name:'启动',exact:true}).first().click()
   await expect(page.getByText(/无法提交调度命令/)).toBeVisible()
   await page.getByRole('link',{name:'实例管理',exact:true}).click()
   await expect(page.locator('.machine')).toContainText('桌面设备')
@@ -363,7 +433,7 @@ test('a dropped remote run reports unknown outcome without replaying or blocking
   page.on('request',r=>{if(r.method()==='POST'&&r.url().includes('/action/'))calls.push(r.url())})
   await page.goto('/#/i/0/tasks')
   await tab('111').click()
-  await expect(page.getByRole('button',{name:'请求停止'}).first()).toBeVisible()
+  await expect(page.getByRole('button',{name: '停止', exact: true}).first()).toBeVisible()
   drop()
   await expect(page.getByRole('alert').filter({hasText:'运行中与主机断开'})).toBeVisible()
   await tab('AAA').click()

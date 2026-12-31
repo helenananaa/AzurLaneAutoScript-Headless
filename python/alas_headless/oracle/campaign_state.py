@@ -1191,6 +1191,64 @@ class CampaignStateOracle(CampaignHealthOracle):
             )
         return int(matches[0].text.strip())
 
+    def campaign_fleet_notice(self):
+        """CN has selected fleet 1 already. This notice is not a fleet selector."""
+        if self.fingerprint.package != 'com.bilibili.azurlane':
+            return None
+        state = self.read_state()
+        modal = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/'
+        panel = modal + 'button_container/'
+        choices = [b for b in state.buttons if b.active_in_hierarchy
+                   and '/Msgbox(Clone)/window/button_container/' in b.path]
+        if not choices:
+            return None
+        ui = self.read_ui_state()
+        text = '当前选中舰队无法成型，将自动切换到<color=#92fc63>第一舰队</color>'
+        if not any(t.path == modal + 'msg_panel/content' and t.active_in_hierarchy
+                   and t.text == text for t in ui.texts):
+            return None
+        button_path = panel + 'custom_button_1(Clone)'
+        if (state.generation != ui.generation or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('text_truncated') is not False
+                or ui.snapshot.get('toggle_truncated') is not False
+                or len(choices) != 1 or choices[0].path != button_path or not choices[0].actionable):
+            raise SemanticGateClosed('fleet notice is not a single actionable choice')
+        button = choices[0]
+        for path, expected in ((modal+'msg_panel/content', text), (button_path+'/pic', '确 定'),
+                               (modal+'top/bg/infomation/title', '信息')):
+            labels = [t for t in ui.texts if t.path == path and t.active_in_hierarchy]
+            if (len(labels) != 1 or labels[0].truncated or not labels[0].active_and_enabled
+                    or not labels[0].bounds or labels[0].text != expected):
+                raise SemanticGateClosed('fleet notice text is ambiguous')
+        icons = [i for i in ui.images if i.path == button_path and i.active_in_hierarchy]
+        if (len(icons) != 1 or icons[0].sprite != 'btn_big_blue' or icons[0].truncated
+                or not icons[0].active_and_enabled or not icons[0].raycast_target
+                or icons[0].raycast_top is False or icons[0].bounds != button.bounds):
+            raise SemanticGateClosed('fleet notice graphic is not proven')
+        level = 'LevelCamera/Canvas/LevelOrigin/top/LevelStageView(Clone)/'
+        for suffix in ('top_stage/back_button', 'bottom_stage/Normal/retreat_button',
+                       'right_stage/event/collapse/LevelStageAutoFightPanel(Clone)/Off'):
+            markers = [b for b in state.buttons if b.active_in_hierarchy and b.path == level+suffix]
+            if len(markers) != 1 or not markers[0].active_and_enabled or not markers[0].interactable:
+                raise SemanticGateClosed('fleet notice does not cover a paused campaign')
+        if (self._campaign_displayed_fleet_index_from_states(state, ui) != 1
+                or any(r.path_fragment != '/Msgbox(Clone)/' for r in
+                       self._blocking_rules(state, 'campaign/auto-search/fleet-notice'))
+                or any(b is not button and b.actionable and b.bounds.contains(button.point)
+                       for b in state.buttons)):
+            raise SemanticGateClosed('fleet notice is blocked or the displayed fleet changed')
+        return state.generation, button
+
+    def acknowledge_campaign_fleet_notice(self, minimum_generation):
+        notice = self.campaign_fleet_notice()
+        if (not notice or notice[0] < minimum_generation
+                or self._foreground_component() != self.fingerprint.component):
+            raise SemanticGateClosed('fleet notice changed before acknowledgment')
+        generation, button = notice
+        self._tap(round(button.point.x), round(button.point.y))
+        return ActionReceipt('campaign/auto-search/fleet-notice', generation,
+                             button.point, button.bounds, button.path)
+
     def campaign_battle_fail_tip_visible(self) -> bool:
         """Observe the shared defeat recommendation; this grants no input."""
         path = 'OverlayCamera/Overlay/UIMain/BattleFailTipUI(Clone)/Main/CloseBtn'
@@ -1351,6 +1409,41 @@ class CampaignStateOracle(CampaignHealthOracle):
         return self._click_exact_image(switch[0], switch[3], 'campaign/map/auto-search/on',
                                        post_input_foreground=post_input_foreground)
 
+    def en_campaign_withdraw_prompt(self, state, ui) -> bool:
+        """Match the two-choice EN retreat question over its own campaign map."""
+        package = "com.YoStarEN.AzurLane"
+        if (self.fingerprint.package != package or ui.generation != state.generation
+                or ui.snapshot.get('package') != package or state.snapshot.get('package') != package
+                or ui.snapshot.get('pid') != state.snapshot.get('pid')
+                or ui.skipped_count or ui.image_truncated
+                or ui.snapshot.get('text_truncated') is not False
+                or ui.snapshot.get('toggle_truncated') is not False):
+            return False
+        modal = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/'
+        level = 'LevelCamera/Canvas/LevelOrigin/top/LevelStageView(Clone)/'
+        buttons = [b for b in state.buttons if b.active_in_hierarchy]
+        for suffix in ('bottom_stage/Normal/retreat_button', 'top_stage/back_button'):
+            owner = [b for b in buttons if b.path == level + suffix]
+            if len(owner) != 1 or not owner[0].active_and_enabled or not owner[0].interactable:
+                return False
+        choices = [b for b in buttons if '/Msgbox(Clone)/window/button_container/' in b.path]
+        paths = [modal + f'button_container/custom_button_{i}(Clone)' for i in (1, 2)]
+        if (sorted(b.path for b in choices) != paths or not all(b.actionable for b in choices)
+                or self._blocking_rules(state, 'campaign/map/withdraw/confirm')):
+            return False
+        expected = {
+            modal + 'msg_panel/content': 'Commander, are you really sure you want to <color=#92fc63>retreat</color>?',
+            modal + 'top/bg/infomation/title': 'Info',
+            paths[0] + '/pic': 'Confirm',
+            paths[1] + '/pic': 'Cancel',
+        }
+        for path, label in expected.items():
+            found = [t for t in ui.texts if t.path == path and t.active_in_hierarchy]
+            if (len(found) != 1 or found[0].truncated or not found[0].active_and_enabled
+                    or found[0].text.strip() != label):
+                return False
+        return True
+
     def campaign_withdraw_control(self, *, confirm: bool = False):
         """Observe the exact map retreat or its own confirmation, without input."""
         state = self.read_state()
@@ -1365,7 +1458,10 @@ class CampaignStateOracle(CampaignHealthOracle):
                 return None
             if len(texts) != 1 or texts[0].truncated:
                 raise SemanticGateClosed('campaign withdrawal content is ambiguous')
-            if '真的要' not in texts[0].text or '撤退' not in texts[0].text:
+            if self.fingerprint.package == "com.YoStarEN.AzurLane":
+                if not self.en_campaign_withdraw_prompt(state, ui):
+                    return None
+            elif '真的要' not in texts[0].text or '撤退' not in texts[0].text:
                 return None
             path = root + 'button_container/custom_button_1(Clone)'
         else:
@@ -1402,6 +1498,8 @@ class CampaignStateOracle(CampaignHealthOracle):
                        and b.active_in_hierarchy and b.active_and_enabled
                        for b in state.buttons):
                 return None
+            if self.fingerprint.package == "com.YoStarEN.AzurLane":
+                return self.campaign_withdraw_control(confirm=True)
             content = tuple(t for t in self.read_ui_state().texts
                             if t.path == root + 'msg_panel/content'
                             and t.active_in_hierarchy and t.active_and_enabled)

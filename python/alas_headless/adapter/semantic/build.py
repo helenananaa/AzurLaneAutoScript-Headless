@@ -10,7 +10,8 @@ from ...semantic_oracle import (
     SemanticGateClosed,
     SemanticTargetMissing,
 )
-from .contracts import _BuildFlowContext
+from ...oracle.en_inventory import EN
+from .contracts import _BuildFlowContext, _BuildShipHandoff
 from .dispatch_result import UNHANDLED
 from .resources import (
     BUILD_POOL_NAVBAR_TARGETS,
@@ -103,6 +104,7 @@ class BuildAdapterPorts:
         state = self.build_submit_state()
         for _ in range(10):
             if state.count == target:
+                self._build_context.prep_order = (state.count, state.cubes_required, state.coins_required)
                 return state
             control = "build/prep/add" if state.count < target else "build/prep/minus"
             # The complete typed construction dialog can take longer to read
@@ -148,13 +150,33 @@ class BuildAdapterPorts:
                 if self.campaign_dock_full_visible():
                     return False
             if name == "BUILD_SUBMIT_ORDERS":
-                return self.oracle.enabled("build/page/start")
+                return not self._build_context.prep_opened and self.oracle.enabled("build/page/start")
+            if (name in ("POPUP_CANCEL", "POPUP_CONFIRM", "POPUP_CONFIRM_GACHA_PREP")
+                    and self._build_context.prep_opened
+                    and getattr(getattr(self.oracle, 'fingerprint', None), 'package', None) == EN):
+                reader = self._frame_or_live_observation_oracle()
+                state = reader.read_state()
+                if reader._matches(state, 'build/warning/confirm'):
+                    context = self._build_context
+                    if context.warning_confirmed or context.prep_validated:
+                        return False
+                    key = reader.en_build_warning_key(state, reader.read_ui_state())
+                    if (not key or not context.prep_entry or state.generation <= context.prep_entry.generation
+                            or key[2] != context.prep_pool):
+                        return False
+                    if name != 'POPUP_CANCEL':
+                        context.warning_proof = state.generation, key, reader.input_dispatch_count
+                    return True
             if name in ("BUILD_SUBMIT_WW_ORDERS", "BUILD_WW_CHECK", "SHOP_MEDAL_CHECK"):
                 return False
             if name in ("GET_SHIP", "STORY_SKIP"):
                 return self.oracle.new_ship_reward_visible()
             if name in ("GET_ITEMS_SHIP_1", "BUILD_FINISH_RESULTS"):
-                return self._award_close_target() is not None
+                visible = self._award_close_target() is not None
+                prior = self._build_context.ship_handoff
+                if prior is not None:
+                    prior.award_probe = name if visible else None
+                return visible
             if name == "BUILD_QUEUE_EMPTY":
                 try:
                     queue_selected = self.oracle.toggle_selected("build/nav/queue")
@@ -244,6 +266,19 @@ class BuildAdapterPorts:
                 if not queue_selected:
                     return False
                 try:
+                    context = self._build_context
+                    if getattr(getattr(self.oracle, 'fingerprint', None), 'package', None) == EN:
+                        if context.empty_return:
+                            return False
+                        reader = self._frame_or_live_observation_oracle()
+                        state = reader.read_state()
+                        if reader.build_queue_empty():
+                            key = reader.en_empty_build_queue(state, reader.read_ui_state())
+                            if not key:
+                                raise SemanticGateClosed('empty EN build queue or return tab is not verified')
+                            context.empty_offer = state.generation, key, reader.input_dispatch_count
+                            return True
+                        context.empty_offer = None
                     # The original load sentinel matches the visible button
                     # on an empty queue too; the click port independently
                     # requires a nonempty queue and an actionable control.
@@ -274,6 +309,8 @@ class BuildAdapterPorts:
                 return self.oracle.enabled("build/prep/add")
             if name in ("POPUP_CONFIRM", "POPUP_CONFIRM_GACHA_PREP"):
                 if self.oracle.enabled("build/warning/confirm"):
+                    if getattr(getattr(self.oracle, 'fingerprint', None), 'package', None) == EN:
+                        return False
                     return not self._build_context.warning_confirmed
                 if (
                     name == "POPUP_CONFIRM"
@@ -320,6 +357,8 @@ class BuildAdapterPorts:
                     receipt = self.oracle.click_toggle(target)
                     if target == "build/nav/queue":
                         self._build_context.queue_entry_receipt = receipt
+                        self._build_context.empty_return = False
+                        self._build_context.empty_offer = None
                         self._build_context.passive_transition_until = time.monotonic() + 8.0
                     return receipt
                 except SemanticGateClosed as exc:
@@ -358,9 +397,21 @@ class BuildAdapterPorts:
             and time.monotonic() <= context.submit_transition_until
         )
 
-    def _close_build_award(self, target):
+    def _continue_build_ship(self):
+        self._build_context.ship_handoff = None
+        reader = self._fresh_input_oracle()
+        if not reader.new_ship_reward_visible():
+            raise SemanticGateClosed("construction ship reward is absent")
+        ship = reader.build_ship_identity()
+        receipt = reader.click("reward/new-ship/continue")
+        if ship is not None and ship.generation == receipt.generation:
+            self._build_context.ship_handoff = _BuildShipHandoff(
+                receipt, ship, self.oracle.input_dispatch_count, time.monotonic() + 5.0)
+        return receipt
+
+    def _close_build_award(self, target, *, reader=None):
         oracle = self.oracle
-        receipt = oracle.click(target)
+        receipt = (reader if reader is not None else oracle).click(target)
         for attempt in range(20):
             state = oracle.read_state()
             if state.generation > receipt.generation and not any(
@@ -372,6 +423,79 @@ class BuildAdapterPorts:
             if attempt < 19:
                 time.sleep(0.1)
         raise SemanticGateClosed('construction reward did not close after one input')
+
+    def _leave_empty_en_queue(self):
+        # On EN, "Finish all" stays mounted even when the queue is empty
+        # and clicking it has no effect. ALAS is asking to return to pools.
+        from ...oracle.errors import SemanticNavigationPending
+        c = self._build_context
+        if c.empty_return or not c.empty_offer:
+            raise SemanticGateClosed('empty build queue return is not owned or already sent')
+        generation, expected, dispatches = c.empty_offer
+        for attempt in range(6):
+            if attempt:
+                time.sleep(.12)
+            reader = self._fresh_input_oracle()
+            state = reader.read_state()
+            if (state.generation < generation or reader.input_dispatch_count != dispatches
+                    or reader.en_empty_build_queue(state, reader.read_ui_state()) != expected):
+                raise SemanticGateClosed('empty build queue changed before return')
+            if state.generation > generation:
+                break
+        else:
+            raise SemanticGateClosed('empty build queue did not advance')
+        c.empty_offer = None
+        c.empty_return = True
+        receipt = reader.click_toggle('build/nav/pools')
+        previous = None
+        for _ in range(24):
+            time.sleep(.15)
+            reader = self._fresh_input_oracle()
+            state = reader.read_state()
+            if (state.snapshot.get('pid') != expected[0] or state.generation < receipt.generation
+                    or reader.input_dispatch_count != dispatches + 1):
+                raise SemanticGateClosed('build navigation owner changed after leaving the empty queue')
+            if state.generation <= receipt.generation:
+                continue
+            blockers = reader._blocking_rules(state, 'build/nav/pools')
+            if blockers:
+                if any(v.blocker_id != 'loading' for v in blockers):
+                    raise SemanticGateClosed('build navigation is covered')
+                previous = None
+                continue
+            if (reader._matches(state, 'build/page/start') and reader.enabled('build/page/start')
+                    and reader.toggle_selected('build/nav/pools') and not reader.toggle_selected('build/nav/queue')):
+                return receipt
+            key = reader.en_empty_build_queue(state, reader.read_ui_state())
+            if key == expected:
+                if previous is not None and state.generation > previous:
+                    raise SemanticNavigationPending('build/nav/pools', receipt, state.generation,
+                                                    '建造空队列未切回建造池，未重复点击')
+                previous = state.generation
+            else:
+                previous = None
+        raise SemanticGateClosed('unverified return from empty build queue')
+
+    def _click_en_build_warning(self, context):
+        """One warning acknowledgement, never an order or a reminder change."""
+        proof = context.warning_proof
+        if not proof or not context.prep_opened or context.warning_confirmed or context.prep_validated:
+            raise SemanticGateClosed("EN build warning has no active preparation")
+        generation, key, dispatches = proof
+        for attempt in range(5):
+            if attempt:
+                time.sleep(.12)
+            reader = self._fresh_input_oracle()
+            state = reader.read_state()
+            if (state.generation < generation or reader.input_dispatch_count != dispatches
+                    or reader.en_build_warning_key(state, reader.read_ui_state()) != key):
+                raise SemanticGateClosed("EN build warning changed before acknowledgement")
+            if state.generation > generation:
+                # Consume the proof first. A lost reply cannot authorize a second tap.
+                context.warning_confirmed = True
+                context.warning_proof = None
+                return reader.click("build/warning/confirm")
+        raise SemanticGateClosed("EN build warning did not advance")
 
     def _click_build(self, name):
         if self._build_context is not None and name in BUILD_VIRTUAL_RESOURCES:
@@ -393,7 +517,14 @@ class BuildAdapterPorts:
                 # otherwise a deferred submit strands unrelated native tasks
                 # behind this modal. Final dispatch still reserves the grant.
                 self._require_action_grant("build.submit")
-                receipt = self.oracle.click("build/page/start")
+                if context.prep_opened:
+                    raise SemanticGateClosed("build preparation already open")
+                reader = self._fresh_input_oracle()
+                if getattr(getattr(reader, 'fingerprint', None), 'package', None) == EN:
+                    context.prep_pool = reader.build_selected_pool()
+                receipt = reader.click("build/page/start")
+                context.prep_entry = receipt
+                context.warning_proof = context.prep_order = None
                 context.prep_opened = True
                 context.prep_validated = False
                 context.warning_confirmed = False
@@ -412,20 +543,31 @@ class BuildAdapterPorts:
                     "construction observation resource is not an admitted input"
                 )
             if name in ("GET_SHIP", "STORY_SKIP"):
-                if not self.oracle.new_ship_reward_visible():
-                    raise SemanticGateClosed("construction ship reward is absent")
-                return self.oracle.click("reward/new-ship/continue")
+                return self._continue_build_ship()
             if name in ("GET_ITEMS_SHIP_1", "BUILD_FINISH_RESULTS"):
-                target = self._award_close_target()
+                prior, context.ship_handoff = context.ship_handoff, None
+                reader = self._fresh_input_oracle()
+                target = self._award_close_target(reader=reader)
                 if target is None:
+                    # The final AwardInfo can disappear between ALAS' positive
+                    # probe and click. Return our own acknowledgement once,
+                    # without touching the uncovered pool or placing an order.
+                    if (prior is not None and prior.award_probe == name
+                            and self.oracle.input_dispatch_count == prior.input_count
+                            and time.monotonic() <= prior.until
+                            and reader.build_ship_result_returned(prior.ship)):
+                        return prior.receipt
                     raise SemanticGateClosed("construction reward popup is absent")
-                return self._close_build_award(target)
+                return self._close_build_award(target, reader=reader)
             if name == "BUILD_FINISH_ORDERS":
                 if self.oracle.new_ship_reward_visible():
-                    return self.oracle.click("reward/new-ship/continue")
+                    return self._continue_build_ship()
                 target = self._award_close_target()
                 if target is not None:
                     return self._close_build_award(target)
+                if (getattr(getattr(self.oracle, 'fingerprint', None), 'package', None) == EN
+                        and (context.empty_return or context.empty_offer)):
+                    return self._leave_empty_en_queue()
                 if self.oracle.build_queue_empty():
                     return self.oracle.click_build_empty_queue_return()
                 if not self.oracle.build_queue_all_launch_available():
@@ -446,6 +588,12 @@ class BuildAdapterPorts:
                 )
                 return self.oracle.click(target)
             if name in ("POPUP_CONFIRM", "POPUP_CONFIRM_GACHA_PREP"):
+                if (getattr(getattr(self.oracle, 'fingerprint', None), 'package', None) == EN
+                        and (name == "POPUP_CONFIRM_GACHA_PREP" or context.prep_opened
+                             or self.oracle.enabled("build/warning/confirm"))):
+                    if name != "POPUP_CONFIRM_GACHA_PREP":
+                        raise SemanticGateClosed("EN construction warning needs the native prep alias")
+                    return self._click_en_build_warning(context)
                 if (
                     name == "POPUP_CONFIRM"
                     and self.oracle.build_queue_finish_prompt_cost() is not None
@@ -475,7 +623,12 @@ class BuildAdapterPorts:
                     raise SemanticGateClosed(
                         "construction order alias cannot confirm a warning"
                     )
-                submit = self.oracle.build_submit_state()
+                reader = self._fresh_input_oracle()
+                submit = reader.build_submit_state()
+                if (getattr(getattr(reader, 'fingerprint', None), 'package', None) == EN
+                        and (reader.build_selected_pool() != context.prep_pool or not context.prep_validated
+                             or context.prep_order != (submit.count, submit.cubes_required, submit.coins_required))):
+                    raise SemanticGateClosed("EN construction pool, amount or quote changed")
                 if (
                     not 1 <= submit.count <= 10
                     or submit.cubes_owned < submit.cubes_required
@@ -488,9 +641,13 @@ class BuildAdapterPorts:
                     )
                 receipt = self._dispatch_mutation(
                     "build.submit",
-                    lambda: self.oracle.click("build/prep/confirm"),
+                    lambda: reader.click("build/prep/confirm"),
                 )
                 context.submit_receipt = receipt
+                # A new order has its own queue. The consumed empty-queue
+                # handoff cannot hide ALAS' BUILD_FINISH_ORDERS sentinel.
+                context.empty_offer = None
+                context.empty_return = False
                 context.submit_transition_until = time.monotonic() + 15.0
                 context.prep_opened = False
                 context.prep_validated = False

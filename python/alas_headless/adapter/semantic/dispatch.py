@@ -182,10 +182,33 @@ class DispatchAdapterPorts:
                 # still owns the destination and no additional input is sent.
                 return prior[0]
         receipt = self._click_once(button)
+        if (getattr(receipt, 'semantic_id', None) == 'academy/game-room'
+                and getattr(getattr(self.oracle, 'fingerprint', None), 'package', None)
+                == 'com.YoStarEN.AzurLane'):
+            # The translated client can still publish Academy during the
+            # transition. Wait for the destination before ALAS probes again.
+            # GameHall controls use delegated raycasts. Observe the page
+            # landmarks rather than waiting for a direct Button raycast.
+            deadline = time.monotonic() + 12.0
+            while time.monotonic() < deadline:
+                state = self._live_oracle.read_state()
+                if (state.generation > receipt.generation
+                        and self._live_oracle.game_room_page_visible()
+                        and not self._live_oracle._blocking_rules(state, 'game-room/back')):
+                    break
+                time.sleep(.2)
         if (target is not None and getattr(receipt, 'semantic_id', None) == target
                 and type(self.oracle.input_dispatch_count) is int):
             self._commission_navigation_handoff = (
                 receipt, self.oracle.input_dispatch_count, time.monotonic() + 12.0)
+        if (getattr(receipt, 'semantic_id', None) == 'commission/page/back'
+                and getattr(getattr(self.oracle, 'fingerprint', None), 'package', None)
+                == 'com.YoStarEN.AzurLane'):
+            # GOTO_MAIN and BACK_ARROW both leave Commission via the
+            # sidebar. Its root mounts before Loading releases its raycast.
+            # Wait on live state, never on the pre-navigation ALAS frame.
+            self._live_oracle.wait_for('reward/page/back', timeout_seconds=12.0,
+                                       minimum_generation=receipt.generation)
         return receipt
 
     def _click_once(self, button: Any) -> Union[ActionReceipt, PrivateQuartersPhysicsReceipt]:

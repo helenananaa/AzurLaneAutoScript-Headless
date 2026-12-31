@@ -121,7 +121,6 @@ def exchange(workspace, request):
 
         check(request.data and request.name and key not in w.entries, "目标主机已有此配置，请核对两端的配置。")
         check(request.copying == (request.binding is None), "请核对目标设备。")
-        w._idle()
         name = w._available_name(request.name)
         selected = w._discover()
         check(selected.root and selected.python, "请先在目标主机的软件设置中准备 ALAS。")

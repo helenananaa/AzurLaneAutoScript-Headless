@@ -191,7 +191,8 @@ class Registry:
             self.job = dict(self.job, message=message)
 
     def submit(self, cmd):
-        with self.lock:
+        with self.workspace.lock, self.lock:
+            check(not self.workspace.updating, "控制服务正在退出，请重新连接。")
             check(not self.job or not self.job["busy"], "请等待当前主机操作完成。")
             self.job = dict(id=secrets.token_hex(8), action=cmd.action, target=cmd.id, busy=True, started=time.time(),
                             success=False, message="正在处理…")
@@ -281,10 +282,7 @@ class Registry:
             if key:
                 item = ws.library.get(key)
                 check("tunnel" in item and not item.get("login"), "请先结束临时登录或重新选择 SSH 实例。")
-                if ws.active:
-                    view = ws.hub.at(0).instance.snapshot()
-                    if view.bundle and view.bundle.serial == item["runtime"]["serial"]:
-                        ws._idle()
+                ws.device_idle(item["runtime"]["serial"])
                 if cmd.action == "detachTunnel":
                     item["tunnel"]["paused"] = True
                     ws.library.save(item)
@@ -412,7 +410,7 @@ class Registry:
             link = self.require(key)
             check(link.secret, "独立手动启动的控制台请从原入口更新。")
             status, state = link.request("setup")
-            check(status == 200 and isinstance(state, dict) and state.get("running") is False
+            check(status == 200 and isinstance(state, dict) and state.get("running") is False and not state.get("anyRunning")
                   and not (state.get("job") or {}).get("busy") and isinstance(state.get("machines"), list)
                   and not any(item.get("login") for item in state["machines"]),
                   "请等调度、设备操作或临时登录结束后再更新。")

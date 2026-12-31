@@ -288,6 +288,9 @@ class AdbRuntimeHandleFactory:
             package_gate=package_gate,
         )
 
+    def prefer_top_resumed(self) -> None:
+        self._bridge.prefer_top_resumed = True
+
     def poll_startup(self) -> None:
         if self.startup_poll is not None:
             self.startup_poll(self._bridge)

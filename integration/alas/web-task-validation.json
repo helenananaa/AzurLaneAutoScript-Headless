@@ -1,7 +1,7 @@
 {
   "schema": "alas-headless.web-task-validation/v1",
   "source": "d6b0e87e0ae7783231e72d7b3a283f951fc37928",
-  "patch": "72317de14428d4ed0e7aaa5f99c8d4a59cf7131708ccc717a3a6fb36cfdbac79",
+  "patch": "ec13483a3e0829589f4bd32764a8b75e7f65557a0f1ad731cd754bee1395b765",
   "members": 35,
   "args": "2315dd00f1e92082f5d676569e73ca5d2ef6dee61b69bb72bb81b917d42cea4e",
   "servers": {

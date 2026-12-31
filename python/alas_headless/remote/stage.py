@@ -66,7 +66,7 @@ def _idle(base, port):
             conn.close()
 
     state = get("setup")
-    validate(state.get("running") is False and not (state.get("job") or {}).get("busy")
+    validate(state.get("running") is False and not state.get("anyRunning") and not (state.get("job") or {}).get("busy")
              and not any(row.get("login") for row in state["machines"]),
              "请等调度、设备操作或临时登录结束后再更新。")
     if state.get("active"):

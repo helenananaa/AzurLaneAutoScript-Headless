@@ -7,7 +7,9 @@ from contextlib import contextmanager, ExitStack, nullcontext
 import copy
 import dataclasses
 from datetime import datetime
+from functools import wraps
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -21,6 +23,14 @@ import uuid
 from run_alas_configured_task_live import parse_action_budgets, encode_receipt_value, storage_disassembly_evidence
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def task_receipt_offset(previous, current):
+    """Awakening resets its evidence per run, while other readers usually append."""
+    count = len(previous)
+    if count and len(current) >= count and current[count - 1] is previous[-1]:
+        return count
+    return 0
 
 
 def scheduler_receipt_payload(value):
@@ -57,7 +67,7 @@ def write_scheduler_receipt(path: Path, value) -> None:
 
 def commission_start_ui_record(observed):
     """Retain relevant fields from a read ALAS already performed."""
-    root = 'Overlay/UIMain/blur_panel/scrollItem/'
+    root = '/blur_panel/scrollItem/'
     return {
         'generation': observed.generation,
         'method_mask': observed.method_mask,
@@ -182,13 +192,19 @@ def project_backend(path):
 
 
 @contextmanager
-def managed_project(backend, record, *, disconnect_owned=False):
+def managed_project(backend, record, *, disconnect_owned=False, require_running=False):
     """Own only the host we start. Native Restart/LoginHandler owns the client."""
     machine = getattr(backend, 'desktop_machine', None)
     with ExitStack() as cleanup:
         if isinstance(machine, dict) and machine["kind"] in ("avd", "kvm", "mumu"):
             from alas_headless.instances import emulators
             if not emulators.running(machine):
+                if require_running:
+                    # The prior worker never owned this emulator. No host or
+                    # device resource has been acquired by the replacement
+                    # either, so a later explicit launch remains possible.
+                    record.update(not_acquired='emulator-stopped', owned=False, cleanup_completed=True)
+                    raise ValueError('等待期间模拟器已退出，未自动启动')
                 if not backend.local_profile.get("auto_start", True):
                     raise ValueError('Android emulator is stopped and automatic startup is disabled')
                 address = emulators.start(machine)
@@ -262,6 +278,31 @@ def run_native_loop(app, config_class=None):
     # Native loop() normally breaks and returns after a running task yields.
     # Idle waits instead use SystemExit above. Neither changes ALAS decisions.
     return stop_event is not None and stop_event.is_set()
+
+
+def poll_reward_stop(stop_event, task, button):
+    """Yield before another ALAS sidebar poll, never midway through a claim."""
+    if not task or not stop_event.is_set():
+        return
+    command = task.get('command')
+    probes = {'commission': ('REWARD_1', 'REWARD_1_WHITE'), 'tactical': ('REWARD_2', 'REWARD_2_WHITE')}
+    resource = getattr(button, 'name', button)
+    if resource not in probes.get(command, ()):
+        # A login notice can keep ui_goto polling before it ever reaches a
+        # sidebar. Yield only before this task has submitted any claim or
+        # assignment. Unrecorded/uncertain inputs must not look like navigation.
+        if command not in probes or resource != 'GET_MISSION':
+            return
+        actions, taps = task.get('actions'), task.get('native_taps')
+        navigation = {'event-list/page/back', 'overlay/bulletin/close',
+                      'reward/award-info/close', 'main/item-expiry/ack', 'main/more'}
+        if (not isinstance(actions, list) or not isinstance(taps, list)
+                or len(taps) != len(actions) or task.get('failed_click')
+                or any(not isinstance(a, dict) or a.get('semantic_id') not in navigation for a in actions)
+                or any(not isinstance(t, dict) or t.get('returned') is not True for t in taps)):
+            return
+    task['operator_interrupted'] = command + '-reward'
+    raise SystemExit(0)
 
 
 def managed_startup_poll(stop_event, get_task):
@@ -341,6 +382,697 @@ def request_startup_restart(app, requested):
         # Native loop normally skips its first scheduled Restart because it
         # assumes the client is ready. Explicit startup recovery needs it.
         app.is_first_task = False
+
+
+def startup_restart_reason(reason):
+    """Describe a Restart already chosen by the startup checks, without issuing input."""
+    return {
+        'inherited-meta-award': '上次 META 支援已到奖励页，未重发支援',
+        'inherited-mission-award': '上次任务停在奖励展示页，未重复提交领取',
+        'inherited-mission-overflow': '上次领取遗留奖励溢出弹窗，未点击弹窗',
+        'inherited-temporary-enhancement': '上次强化遗留临时角色确认框，未消耗材料',
+        'inherited-empty-enhancement': '进入时强化素材栏已空，未重复提交',
+        'inherited-enhancement-preview': '上次强化停在素材预览，重登后由 ALAS 重新检查，未沿用旧选择',
+        'inherited-minigame-ticket-limit': '上次游戏屋遗留奖券上限提示，未继续旧游戏',
+        'inherited-selected-mail': '上次任务遗留邮件领取确认框，未提交旧操作',
+        'inherited-collected-mail': '上次任务遗留邮件清理确认框，未提交旧操作',
+        'inherited-meta-preparation': '上次任务停在 META 支援准备页，未发起战斗',
+        'inherited-meta-auto': '上次任务遗留 META 自动作战报价，未确认旧报价',
+        'inherited-shop-exchange': '上次商店遗留兑换弹窗，未提交交易',
+        'inherited-opsi-order': '大世界指令确认框来自上次任务，未提交旧指令',
+        'inherited-archive-exit': '大世界档案退出提示来自上次任务，未确认旧提示',
+        'inherited-archive-overview': '已核实上次档案退出总览，重新登录核对区服，未重复退出',
+        'inherited-logging-result': '已核实记录仪适应性提升，未再次提交能源或点击结果页',
+        'inherited-build-order': '上次建造遗留确认弹窗，未提交订单',
+        'inherited-dock-filter': '上次任务遗留船坞筛选页，未选择舰船',
+        'inherited-rival-detail': '上次演习停在对手详情，未重复点返回或出击',
+        'inherited-login-return-summary': '上次登录停在回归手册，需重新核对区服',
+        'inherited-guild-contribution': '上次任务遗留公会后勤提交弹窗，未提交旧操作',
+        'inherited-meta-sync-complete': 'META 同步页面可领奖励均已领取，未重复领取',
+        'inherited-shipyard': '开发船坞页面已核实，重新登录核对指定区服',
+        'verify-selected-server': '需重新核对指定区服',
+    }.get(reason, '启动检查要求重新登录')
+
+
+def verify_running_client(runtime, session, pid, *, en_profile=None, cn_server=None, main_stage=None):
+    """Attach read-only first. A failed observation never authorizes killing a live game."""
+    from alas_headless.instances.device import current_pid
+    from alas_headless.game_monitor import STARTUP_SURFACES
+    handle = session.runtime_handle
+    oracle = session.open().oracle
+    if handle.pid != pid or handle.foreground_component() != runtime.component:
+        raise RuntimeError('游戏进程已变化或不在前台，请切回所选游戏后重试。')
+    if en_profile:
+        bridge = en_profile.bridge
+        if not en_profile.native_schedule or not bridge or bridge.pid != pid:
+            raise RuntimeError('美服游戏进程与当前实例不一致。')
+        bridge.verify_environment()
+
+    en_frame = None
+
+    def sample():
+        nonlocal en_frame
+        en_frame = getattr(bridge, 'startup_frame', bridge.frame)() if en_profile else None
+        state = en_frame[1] if en_profile else oracle.read_state()
+        if (state.snapshot['package'] != runtime.package or state.snapshot['pid'] != pid
+                or state.snapshot['generation'] != state.generation):
+            raise RuntimeError('游戏进程或语义帧不一致，未接管。')
+        return state
+
+    def inherited_en_order():
+        if not en_profile:
+            return None
+        reader, state, ui = en_frame
+        if not any('/SVOrderPanel(Clone)/' in b.path and b.active_in_hierarchy for b in state.buttons):
+            return None
+        if not any('/Msgbox/' in b.path and b.active_in_hierarchy for b in state.buttons):
+            return None
+        from alas_headless.oracle.opsi_order import en_order_prompt
+        return en_order_prompt(reader, state, ui, inherited=True)
+
+    def inherited_en_map():
+        if not en_profile or not en_frame or not getattr(en_frame[2], 'image_truncated', False):
+            return None
+        reader, state, ui = en_frame
+        if not any('/WorldResPanel(Clone)/' in b.path and b.active_in_hierarchy for b in state.buttons):
+            return None
+        from alas_headless.oracle.opsi_order import inherited_idle_map
+        return inherited_idle_map(reader, state, ui)
+
+    first = sample()
+    first_en_frame = en_frame
+    first_order = inherited_en_order()
+    first_map = None if first_order is not None else inherited_en_map()
+    deadline = time.monotonic() + 12
+    previous = first.generation
+    while True:
+        time.sleep(.15)
+        frame = sample()
+        if frame.generation < previous:
+            raise RuntimeError('游戏语义帧倒退，未接管。')
+        if frame.generation > previous:
+            previous = frame.generation
+            roots = {part for button in frame.buttons if button.active_in_hierarchy
+                     for part in button.path.split('/')}
+            pages = [page for page, markers in STARTUP_SURFACES if roots.intersection(markers)]
+            if (en_profile and en_profile.server and not pages and 'ShipDetailView(Clone)' in roots
+                    and 'AwakenCompleteWindows(Clone)' in roots):
+                from alas_headless.oracle import en_awaken
+                prior = en_awaken.completion(*first_en_frame)
+                current = en_awaken.completion(*en_frame)
+                if not prior or not current or prior[0] != current[0]:
+                    raise RuntimeError('美服觉醒结果未稳定，未关闭或重新提交。')
+                pages.append('awaken-complete')
+            if (en_profile and en_profile.server and not pages and 'ShipCustomMsgBox(Clone)' in roots
+                    and 'ShipDetailView(Clone)' in roots):
+                from alas_headless.oracle import en_awaken
+                if en_awaken.quote(*first_en_frame) == en_awaken.quote(*en_frame):
+                    pages.append('awaken-offer')
+            if (en_profile and en_profile.server and not pages and 'ShipDetailView(Clone)' in roots
+                    and 'ShipMainScene(Clone)' in roots and 'ShipCustomMsgBox(Clone)' not in roots):
+                from alas_headless.oracle import en_awaken
+                prior = en_awaken.inherited_entry(*first_en_frame)
+                if prior and prior == en_awaken.inherited_entry(*en_frame):
+                    pages.append('awaken-detail')
+            if en_profile and en_profile.server and not pages and 'GameRoomSnackUI(Clone)' in roots:
+                from alas_headless.adapter.en_restart import inherited_snack_lobby
+                old = inherited_snack_lobby(first_en_frame)
+                if old is not None and old == inherited_snack_lobby(en_frame):
+                    pages.append('unstarted-snack')
+            if en_profile and not pages and 'ShipBluePrintUI(Clone)' in roots and en_profile.server:
+                reader, state, ui = en_frame
+                if (reader is not None and ui is not None and state.generation == ui.generation
+                        and not ui.skipped_count and not ui.image_truncated
+                        and ui.snapshot.get('text_truncated') is False
+                        and ui.snapshot.get('toggle_truncated') is False
+                        and reader.shipyard_page_visible() and not reader.shipyard_series_choices_visible()
+                        and reader.enabled('shipyard/page/back') and reader.enabled('shipyard/series/open')
+                        and not reader._blocking_rules(state, 'shipyard/page/back')
+                        and reader.shipyard_selected_state().generation == state.generation):
+                    pages.append('shipyard-selection')
+            if (not en_profile and not pages and 'MetaCharacterSynUI(Clone)' in roots
+                    and runtime.package == 'com.bilibili.azurlane'):
+                # Candidate only. Verify two complete page snapshots below.
+                pages.append('meta-sync-complete')
+            if en_profile and not pages and 'MetaCharacterSynUI(Clone)' in roots:
+                reader, state, ui = en_frame
+                if (reader is not None and ui is not None and state.generation == ui.generation
+                        and not ui.skipped_count and not ui.image_truncated
+                        and ui.snapshot.get('text_truncated') is False
+                        and reader.meta_character_sync_page_visible()
+                        and reader.enabled('meta/character/back')
+                        and not reader.award_info_page_visible()):
+                    _, eligible, claimed = reader.meta_character_sync_rewards()
+                    if eligible == claimed:
+                        pages.append('meta-sync-complete')
+            if (not pages and 'ManualsUI(Clone)' in roots and 'RefluxSummaryUI(Clone)' in roots):
+                # Read the same page as the advancing sample. A new worker
+                # cannot inherit a previous worker's selected-server proof.
+                if en_profile:
+                    reader, state, ui = en_frame
+                else:
+                    reader, state, ui = oracle, frame, oracle.read_ui_state(check_foreground=False)
+                if reader is not None and reader.return_summary_ready(state, ui):
+                    pages.append('return-summary')
+            if (not pages and en_profile and 'ShipMainScene(Clone)' in roots
+                    and 'AwardInfoUI(Clone)' in roots):
+                old, before, old_ui = first_en_frame
+                reader, state, ui = en_frame
+                prior = old.inherited_en_enhancement_reward(before, old_ui)
+                if prior is None or reader.inherited_en_enhancement_reward(state, ui) != prior:
+                    raise RuntimeError('美服强化奖励或素材栏未稳定，未重放强化或装备分解。')
+                pages.append('enhancement-reward')
+            if not pages and 'ShipMainScene(Clone)' in roots:
+                preview = oracle.enhancement_preview()
+                if (not preview.materials and preview.rejection_text is None and not preview.image_snapshot_truncated
+                        and not oracle._blocking_rules(oracle.read_state(), 'enhancement/dock/back')):
+                    pages.append('enhancement')
+                elif preview.materials and preview.material_protection_proven and not preview.rejection_text:
+                    pages.append('enhancement-preview')
+            if (pages == ['dialog'] and 'ShipMainScene(Clone)' in roots
+                    and oracle.temporary_ship_warning_visible()):
+                pages.append('enhancement')
+            if pages and pages[0] != 'loading' and pages != ['dialog']:
+                break
+        if time.monotonic() >= deadline:
+            if previous == first.generation:
+                raise RuntimeError('游戏语义帧未更新，请在实例管理中检测连接。')
+            raise RuntimeError('当前游戏界面尚未识别，请回到母港后重试。')
+    if current_pid(runtime) != pid or handle.foreground_component() != runtime.component:
+        raise RuntimeError('验证期间游戏进程或前台已变化，未接管。')
+    login = 'login' in pages
+    evidence = dict(pid=pid, foreground=runtime.component, pages=pages,
+                    generations=[first.generation, frame.generation])
+    if pages == ['exercise'] and 'RivalInfoUI(Clone)' in roots:
+        from alas_headless.oracle.exercise_rival import panel
+        from alas_headless.oracle.errors import SemanticOracleError
+
+        # The lobby is mounted behind the panel. A new operator cannot
+        # infer that a previous Back took effect from the lobby alone.
+        try:
+            if en_profile:
+                old, new = panel(*first_en_frame), panel(*en_frame)
+                generations = [first.generation, frame.generation]
+            else:
+                pair = []
+                generations = []
+                for sample_index in range(2):
+                    if sample_index:
+                        time.sleep(.2)
+                    session.refresh_frame()
+                    reader = session.open()._require_frame_observation_oracle()
+                    state = reader.read_state()
+                    pair.append(panel(reader, state, reader.read_ui_state()))
+                    generations.append(state.generation)
+                old, new = pair
+            if (old == new and new.pid == pid and new.scene == frame.scene_handle
+                    and generations[0] >= (first.generation if en_profile else frame.generation)
+                    and generations[1] > generations[0] and current_pid(runtime) == pid
+                    and handle.foreground_component() == runtime.component):
+                return dict(evidence, mode='restart', reason='inherited-rival-detail',
+                            detail_generations=generations)
+        except SemanticOracleError as exc:
+            raise RuntimeError('演习对手详情尚未核实，未接管或重复出击。') from exc
+        raise RuntimeError('演习对手详情仍在变化，未接管或重复出击。')
+    if not en_profile and pages == ['opsi'] and 'SVGlobalBuff(Clone)' in roots:
+        from alas_headless.oracle.opsi_logging import logging_tower_result
+
+        # This completed overlay has no verified hit target. A new session
+        # can ask native ALAS for Restart, never dismiss it or repeat the event.
+        prior = None
+        for step in range(6):
+            if step:
+                time.sleep(.15)
+            session.refresh_frame()
+            reader = session.open()._require_frame_observation_oracle()
+            state = reader.read_state()
+            key = logging_tower_result(reader, state, reader.read_ui_state())
+            if (not key or key[0] != pid or key[1] != frame.scene_handle
+                    or state.generation < previous or prior is not None and key != prior):
+                break
+            if prior is not None and state.generation > previous:
+                if current_pid(runtime) != pid or handle.foreground_component() != runtime.component:
+                    break
+                return dict(evidence, mode='restart', reason='inherited-logging-result',
+                            result_generations=[previous, state.generation])
+            prior, previous = key, state.generation
+        raise RuntimeError('大世界适应性结果未能连续核实，未操作或重启。')
+    if (en_profile and pages == ['opsi'] and 'WorldOverviewUI(Clone)' in roots
+            and en_profile.server):
+        keys = []
+        for reader, state, ui in (first_en_frame, en_frame):
+            if reader is None or ui is None or state.generation != ui.generation:
+                break
+            keys.append(reader.archive_overview_key())
+        if len(keys) == 2 and keys[0] and keys[0] == keys[1] and keys[0][0] == pid:
+            return dict(evidence, mode='restart', reason='inherited-archive-overview')
+        raise RuntimeError('档案退出总览尚未稳定，未接管或退出。')
+    if pages == ['dialog', 'opsi'] and 'Msgbox(Clone)' in roots:
+        # Never inherit a previous task's authority to reset archive progress.
+        # Validate two frozen observations and let ALAS log in afresh.
+        previous_key = None
+        generation = None
+        for attempt in range(6):
+            if en_profile:
+                if attempt > 1:
+                    break
+                reader, state, ui = (first_en_frame, en_frame)[attempt]
+                if reader is None or ui is None:
+                    break
+            else:
+                if attempt:
+                    time.sleep(.15)
+                session.refresh_frame()
+                reader = session.open()._require_frame_observation_oracle()
+                state, ui = reader.read_state(), reader.read_ui_state()
+            key = reader.archive_reset_key(state, ui)
+            if key is None and previous_key is None:
+                break
+            if (not key or key[0] != pid or state.scene_handle != frame.scene_handle
+                    or (previous_key is not None and (key != previous_key or state.generation < generation))):
+                raise RuntimeError('档案海域退出提示已变化，未接管或确认。')
+            if previous_key is not None and state.generation > generation:
+                return dict(evidence, mode='restart', reason='inherited-archive-exit',
+                            prompt_generations=[generation, state.generation])
+            previous_key, generation = key, state.generation
+        if previous_key is not None:
+            raise RuntimeError('档案海域退出提示没有更新，未接管或确认。')
+    if first_order is not None or (en_profile and 'SVOrderPanel(Clone)' in roots and 'Msgbox' in roots):
+        # No command authority or server verification survives the old worker.
+        order = inherited_en_order()
+        if pages == ['opsi'] and first_order is not None and order and order.follows(first_order):
+            return dict(evidence, mode='restart', reason='inherited-opsi-order')
+        raise RuntimeError('美服大世界指令弹窗不一致，未接管或提交。')
+    idle_map = inherited_en_map()
+    if first_map is not None or idle_map is not None:
+        if (pages == ['opsi'] and first_map and idle_map and idle_map[0] > first_map[0]
+                and idle_map[1] == first_map[1]):
+            return dict(evidence, mode='restart', reason='verify-selected-server', inherited='opsi-idle-map')
+        raise RuntimeError('美服大世界地图状态变化，未中断游戏。')
+    if (en_profile and en_profile.server and pages == ['dialog', 'commission']
+            and 'Msgbox(Clone)' in roots and 'EventUI(Clone)' in roots):
+        observations = []
+        for reader, state, ui in (first_en_frame, en_frame):
+            if reader is None or ui is None or state.generation != ui.generation:
+                break
+            detail, buttons = reader.en_commission_oil_prompt()
+            observations.append((detail, tuple(b.raw['instance_id'] for b in buttons)))
+        if len(observations) == 2 and observations[0] == observations[1]:
+            return dict(evidence, mode='restart', reason='verify-selected-server', inherited='commission-oil')
+        raise RuntimeError('美服委托石油确认页已变化，未接管或确认。')
+    if (en_profile and en_profile.server and pages == ['opsi'] and 'WorldShopUI(Clone)' in roots):
+        keys = []
+        for reader, state, ui in (first_en_frame, en_frame):
+            if (reader is None or ui is None or state.generation != ui.generation
+                    or state.snapshot['pid'] != pid or reader.read_state().generation != state.generation):
+                break
+            keys.append(reader.inherited_voucher_key())
+        if len(keys) != 2 or keys[0] != keys[1]:
+            raise RuntimeError('美服凭证商店的库存或余额尚未稳定，未接管或提交。')
+        return dict(evidence, mode='restart', reason='verify-selected-server', inherited='opsi-vouchers')
+    if pages in (['awaken-offer'], ['awaken-detail'], ['awaken-complete']):
+        return dict(evidence, mode='restart', reason='verify-selected-server', inherited=pages[0])
+    if pages == ['unstarted-snack']:
+        return dict(evidence, mode='restart', reason='verify-selected-server', inherited='unstarted-snack')
+    if pages == ['shipyard-selection']:
+        # A fresh worker cannot inherit the previous selection or a purchase.
+        return dict(evidence, mode='restart', reason='inherited-shipyard')
+    if pages == ['meta-sync-complete']:
+        if not en_profile:
+            prior = None
+            for _ in range(6):
+                session.refresh_frame()
+                reader = session.open()._require_frame_observation_oracle()
+                state = reader.read_state()
+                key = reader.completed_meta_sync_key()
+                if (not key or key[:2] != (pid, frame.scene_handle) or state.generation < previous
+                        or (prior and key != prior)):
+                    break
+                if prior and state.generation > previous:
+                    if current_pid(runtime) != pid or handle.foreground_component() != runtime.component:
+                        break
+                    evidence['result_generations'] = [previous, state.generation]
+                    if not cn_server:
+                        return dict(evidence, mode='attach')
+                    return dict(evidence, mode='restart', reason='inherited-meta-sync-complete')
+                prior, previous = key, state.generation
+                time.sleep(.15)
+            raise RuntimeError('国服 META 同步页或奖励状态未核实，未操作或重新领取。')
+        return dict(evidence, mode='restart', reason='inherited-meta-sync-complete')
+    if pages == ['return-summary']:
+        if not en_profile and not cn_server:
+            return dict(evidence, mode='attach')
+        return dict(evidence, mode='restart', reason='inherited-login-return-summary')
+    if en_profile and pages == ['dialog', 'guild'] and 'Msgbox(Clone)' in roots:
+        reader, state, ui = en_frame
+        if (reader is not None and ui is not None and state.generation == ui.generation
+                and reader.en_inherited_guild_contribution_visible()):
+            return dict(evidence, mode='restart', reason='inherited-guild-contribution')
+        raise RuntimeError('美服公会弹窗未核实，未接管或提交。')
+    # A fresh scheduler has no claim receipt for this inherited popup. Do not
+    # dispatch either choice on the user's behalf. Let native Restart recover.
+    if pages == ['dialog', 'enhancement']:
+        return dict(evidence, mode='restart', reason='inherited-temporary-enhancement')
+    if pages == ['enhancement-preview']:
+        # The app was left on a recommendation. Never inherit an order or
+        # clear its slots: only a stable identity can admit a fresh Restart.
+        previous = None
+        for step in range(6):
+            if step:
+                time.sleep(.15)
+            if en_profile:
+                reader, _, _ = bridge.frame()
+            else:
+                session.refresh_frame()
+                reader = session.open()._require_frame_observation_oracle()
+            generation, key = reader.inherited_enhancement_selection()
+            if (key[:2] != (pid, frame.scene_handle) or generation < frame.generation
+                    or previous and (previous[1] != key or previous[0] > generation)):
+                raise RuntimeError('上次强化的角色或素材选择已变化，未接管或提交。')
+            if previous and generation > previous[0]:
+                if current_pid(runtime) != pid or handle.foreground_component() != runtime.component:
+                    raise RuntimeError('检查强化预览时游戏进程或前台已变化，未接管。')
+                return dict(evidence, generations=[previous[0], generation],
+                            mode='restart', reason='inherited-enhancement-preview')
+            previous = generation, key
+        raise RuntimeError('遗留强化预览没有取得更新的语义帧，未接管或提交。')
+    if pages == ['enhancement']:
+        return dict(evidence, mode='restart', reason='inherited-empty-enhancement')
+    if pages == ['enhancement-reward']:
+        return dict(evidence, mode='restart', reason='verify-selected-server',
+                    inherited='enhancement-reward')
+    if (pages == ['dialog', 'game_room'] and oracle.minigame_ticket_prompt_visible()
+            and not oracle._blocking_rules(oracle.read_state(), 'minigame/tickets/confirm')):
+        return dict(evidence, mode='restart', reason='inherited-minigame-ticket-limit')
+    if pages == ['mail'] and 'MailConfirmationMsgboxUI(Clone)' in roots:
+        pending_mail = oracle.mail_confirmation_kind(inspect_only=True)
+        if pending_mail in ('collected-only', 'selected-claim'):
+            reason = 'inherited-selected-mail' if pending_mail == 'selected-claim' else 'inherited-collected-mail'
+            return dict(evidence, mode='restart', reason=reason)
+    if (pages == ['meta'] and 'ArchivesWorldBossAutoBattleTipUI(Clone)' in roots
+            and oracle.meta_dossier_auto_prompt() is not None):
+        oracle.meta_dossier_detail_state(allow_auto_prompt=True)
+        return dict(evidence, mode='restart', reason='inherited-meta-auto')
+    if en_profile and set(pages) == {'dialog', 'prepare', 'meta'}:
+        # A new scheduler only restarts. Never dismiss another session's message.
+        old = first_en_frame[0].meta_assist_automation_info_key()
+        if (old and old[0] == pid and first.generation < frame.generation
+                and old == en_frame[0].meta_assist_automation_info_key()):
+            return dict(evidence, mode='restart', reason='inherited-meta-preparation',
+                        inherited='meta-assist-automation-info')
+        raise RuntimeError('美服 META 战前提示尚未核实，未关闭提示或出击。')
+    if pages == ['prepare', 'meta'] and oracle._daily_precombat_visible(frame):
+        # Another due task may not own the META assist back edge. Never use
+        # a home button from the WorldBossUI underlay or start a new assist.
+        oracle.meta_assist_state()
+        blockers = oracle._blocking_rules(frame, 'daily/precombat/back')
+        if all(rule.blocker_id == 'meta-assist' for rule in blockers):
+            return dict(evidence, mode='restart', reason='inherited-meta-preparation')
+        raise RuntimeError('META 支援准备页被遮挡，未接管。')
+    if en_profile and pages in (['missions'], ['combat']) and 'AwardInfoUI(Clone)' in roots:
+        before, prior, old_ui = first_en_frame
+        reader, state, ui = en_frame
+        if pages == ['missions']:
+            old = before.inherited_mission_award(prior, old_ui)
+            new = reader.inherited_mission_award(state, ui)
+            reason = 'inherited-mission-award'
+        else:
+            old = before.inherited_en_meta_award(prior, old_ui)
+            new = reader.inherited_en_meta_award(state, ui)
+            reason = 'inherited-meta-award'
+        if (state.snapshot['pid'] == prior.snapshot['pid'] == pid and old == new
+                and state.snapshot['snapshot_monotonic_ns'] > prior.snapshot['snapshot_monotonic_ns']):
+            return dict(evidence, mode='restart', reason=reason)
+        raise RuntimeError('美服奖励页还在变化，未提交领取或退出。')
+    if ('missions' in pages and 'dialog' in pages and not login
+            and oracle.mission_overflow_prompt_visible()):
+        return dict(evidence, mode='restart', reason='inherited-mission-overflow')
+    if ('shop' in pages and 'dialog' in pages and not login
+            and oracle.single_exchange_visible()):
+        return dict(evidence, mode='restart', reason='inherited-shop-exchange')
+    if not en_profile and set(pages) == {'shop', 'dialog'} and 'Msgbox(Clone)' in roots:
+        def inherited_fixed_exchange():
+            state, ui = oracle._coherent_image_input_states()
+            return (state.generation > frame.generation and state.snapshot['pid'] == pid
+                    and state.snapshot['package'] == runtime.package
+                    and oracle.inherited_guild_exchange_visible(state, ui))
+        if oracle._retry_transition_read(inherited_fixed_exchange):
+            return dict(evidence, mode='restart', reason='inherited-shop-exchange')
+    if en_profile and set(pages) == {'shop', 'dialog'} and 'Msgbox(Clone)' in roots:
+        # Never confirm an exchange or refresh left by a different process.
+        reader, state, ui = bridge.frame()
+        if (state.generation == ui.generation > frame.generation
+                and state.snapshot['pid'] == pid and state.snapshot['package'] == runtime.package
+                and (reader.inherited_guild_exchange_visible(state, ui)
+                     or reader.en_guild_refresh_quote().generation == state.generation)):
+            return dict(evidence, mode='restart', reason='inherited-shop-exchange')
+    if (pages == ['shop'] and 'GuildShopPurchaseMsgUI(Clone)' in roots
+            and oracle.munitions_page_visible()
+            and not oracle._blocking_rules(frame, 'shop/guild/choose')):
+        # A new scheduler never inherits a selection or its right to confirm.
+        return dict(evidence, mode='restart', reason='inherited-shop-exchange')
+    if 'build' in pages and 'BuildShipMsgBoxUI(Clone)' in roots and not login:
+        oracle.build_submit_state()
+        return dict(evidence, mode='restart', reason='inherited-build-order')
+    if pages == ['dock'] and 'CustomIndexUI(Clone)' in roots:
+        ui = oracle.read_ui_state()
+        oracle._enhancement_filter_option(ui, 'sort', '1', '等级')
+        oracle._enhancement_filter_option(ui, 'camp', 'tpl', '全阵营')
+        return dict(evidence, mode='restart', reason='inherited-dock-filter')
+    if not login and (cn_server or (en_profile and en_profile.server)):
+        if en_profile and pages == ['dialog', 'opsi', 'map'] and 'WorldResPanel(Clone)' in roots:
+            from alas_headless.oracle.opsi_dock import zone_dock_key
+            prior = zone_dock_key(*first_en_frame)
+            if prior and prior[0] == pid and first.generation < frame.generation and prior == zone_dock_key(*en_frame):
+                return dict(evidence, mode='restart', reason='verify-selected-server', inherited='opsi-dock-full')
+        if en_profile and pages == ['dock'] and 'DockyardUI(Clone)' in roots:
+            from alas_headless.oracle.en_dock import full_dock
+            prior = full_dock(*first_en_frame)
+            if prior and prior[0] == pid and first.generation < frame.generation and prior == full_dock(*en_frame):
+                return dict(evidence, mode='restart', reason='verify-selected-server', inherited='full-dock')
+            raise RuntimeError('美服满船坞筛选列表尚未核实，未选择舰船。')
+        if en_profile and pages == ['build'] and 'BuildShipDetailUI1(Clone)' in roots:
+            def empty_queue(sample):
+                reader, state, ui = sample
+                return reader.en_empty_build_queue(state, ui) if reader and ui else None
+            prior = empty_queue(first_en_frame)
+            if prior and prior[0] == pid and first.generation < frame.generation and prior == empty_queue(en_frame):
+                return dict(evidence, mode='restart', reason='verify-selected-server', inherited='empty-build-queue')
+            raise RuntimeError('美服建造队列未核实为空，未接管或点击批量完成。')
+        if en_profile and set(pages) == {'dialog', 'build'} and 'Msgbox(Clone)' in roots:
+            def build_cap(sample):
+                reader, state, ui = sample
+                return reader.en_build_warning_key(state, ui) if reader and ui else None
+            prior = build_cap(first_en_frame)
+            if prior and prior[0] == pid and first.generation < frame.generation and prior == build_cap(en_frame):
+                return dict(evidence, mode='restart', reason='verify-selected-server', inherited='build-ur-limit')
+            raise RuntimeError('美服建造提示未核实，未确认提示或提交建造。')
+        if en_profile and pages == ['event'] and 'NewShipUI(Clone)' in roots:
+            from alas_headless.adapter.en_signin import monthly_ship
+            previous = monthly_ship(*first_en_frame)
+            if (previous and previous[0] == pid and first.generation < frame.generation
+                    and previous == monthly_ship(*en_frame)):
+                return dict(evidence, mode='restart', reason='verify-selected-server',
+                            inherited='monthly-ship')
+            raise RuntimeError('美服签到获得页面尚未核实，未接管或重复领取。')
+        if en_profile and pages == ['research'] and 'TechnologyUI(Clone)' in roots:
+            from alas_headless.adapter.en_restart import inherited_research_page
+            previous = inherited_research_page(first_en_frame)
+            if (previous and previous[0] == pid and first.generation < frame.generation
+                    and previous == inherited_research_page(en_frame)):
+                return dict(evidence, mode='restart', reason='verify-selected-server',
+                            inherited='research-base')
+            raise RuntimeError('美服科研列表尚未核实，未接管或重复领取。')
+        if en_profile and pages == ['opsi'] and 'WorldInventoryUI(Clone)' in roots:
+            from alas_headless.oracle.opsi_storage import inventory_page_key
+            initial = inventory_page_key(*first_en_frame)
+            if (initial and initial[0] == pid and first.generation < frame.generation
+                    and initial == inventory_page_key(*en_frame)):
+                return dict(evidence, mode='restart', reason='verify-selected-server',
+                            inherited='opsi-inventory')
+            raise RuntimeError('美服大世界仓库页面或选择状态尚未核实，未接管或处理物品。')
+        if en_profile and pages == ['storage'] and 'StoreHouseUI(Clone)' in roots:
+            if 'ItemInfoUI(Clone)' in roots:
+                from alas_headless.oracle.en_tech_pack import inherited
+                prior = inherited(*first_en_frame)
+                if not prior or first.generation >= frame.generation or prior[1][0] != pid or prior != inherited(*en_frame):
+                    raise RuntimeError('美服仓库科技箱详情或用量未核实，未沿用上次选择。')
+                return dict(evidence, mode='restart', reason='verify-selected-server', inherited=prior[0])
+            from alas_headless.adapter.en_capacity import inherited_material_page
+            initial = inherited_material_page(*first_en_frame)
+            if (initial and initial[0] == pid and first.generation < frame.generation
+                    and initial == inherited_material_page(*en_frame)):
+                return dict(evidence, mode='restart', reason='verify-selected-server',
+                            inherited='storage-material')
+            raise RuntimeError('美服仓库材料页或选择状态尚未核实，未接管或处理物品。')
+        if en_profile and pages == ['campaign'] and 'LevelMainScene(Clone)' in roots:
+            from alas_headless.adapter.en_restart import inherited_main_chapter
+            chapter = inherited_main_chapter(first_en_frame)
+            if chapter is not None and inherited_main_chapter(en_frame) == chapter:
+                return dict(evidence, mode='restart', reason='verify-selected-server',
+                            inherited='campaign-chapter')
+            raise RuntimeError('美服主线章节页还未核实，未接管或出击。')
+        if en_profile and pages == ['dialog', 'opsi'] and 'Msgbox(Clone)' in roots:
+            # No new worker owns the input which opened this zone boundary.
+            # Only the native restart can re-establish the selected server.
+            for reader, state, ui in (first_en_frame, en_frame):
+                if (reader is None or ui is None or state.scene_handle != first.scene_handle
+                        or not reader.en_file_exit_prompt(state, ui)):
+                    raise RuntimeError('美服大世界档案海域离开提示尚未核实，未接管或确认。')
+            return dict(evidence, mode='restart', reason='verify-selected-server',
+                        inherited='opsi-file-exit')
+        if en_profile and pages == ['dialog', 'map'] and 'Msgbox(Clone)' in roots:
+            # Never answer an earlier worker's withdrawal prompt. Re-login
+            # and let native ALAS handle the remaining map with new receipts.
+            for reader, state, ui in (first_en_frame, en_frame):
+                if (reader is None or ui is None or state.scene_handle != first.scene_handle
+                        or not reader.en_campaign_withdraw_prompt(state, ui)):
+                    raise RuntimeError('美服战役撤退弹窗未核实，未接管或撤退。')
+            return dict(evidence, mode='restart', reason='verify-selected-server',
+                        inherited='campaign-withdraw')
+        if en_profile and pages == ['formation', 'campaign'] and 'LevelFleetSelectView(Clone)' in roots:
+            from alas_headless.adapter.en_restart import inherited_main_formation
+            previous_panel = inherited_main_formation(first_en_frame, main_stage)
+            if previous_panel is not None and previous_panel == inherited_main_formation(en_frame, main_stage):
+                return dict(evidence, mode='restart', reason='verify-selected-server',
+                            inherited='main-formation')
+            raise RuntimeError('美服出击前编队页未核实，未接管或出击。')
+        if (en_profile and pages == ['cat']
+                and {'CommanderCatDockUI(Clone)', 'CommanderReserveUI(Clone)',
+                     'CommanderMsgBoxUI(Clone)'} <= roots):
+            # A new worker cannot inherit a Cat Box transaction. Restart
+            # without answering it and let ALAS re-read the server quota.
+            reader, state, ui = en_frame
+            if (reader is not None and ui is not None and ui.generation == state.generation
+                    and not ui.image_truncated and not ui.skipped_count
+                    and ui.snapshot.get('text_truncated') is False
+                    and ui.snapshot.get('toggle_truncated') is False
+                    and reader._meowfficer_purchase_prompt_proven(state, ui=ui)):
+                return dict(evidence, mode='restart', reason='verify-selected-server',
+                            inherited='meowfficer-purchase')
+            raise RuntimeError('美服喵箱购买弹窗未核实，未接管或确认。')
+        if en_profile and pages == ['result', 'combat'] and 'NewBattleResultGradePage(Clone)' in roots:
+            reader, state, ui = en_frame
+            if reader is not None and ui is not None and reader.inherited_exercise_grade(state, ui):
+                return dict(evidence, mode='restart', reason='verify-selected-server',
+                            inherited='exercise-result')
+            raise RuntimeError('美服演习结算尚未核实，未接管或中断战斗。')
+        if en_profile and pages == ['home'] and 'NewBulletinBoardUI(Clone)' in roots:
+            from alas_headless.adapter.en_restart import inherited_home_bulletin
+            reader, state, ui = en_frame
+            if reader is not None and ui is not None and inherited_home_bulletin(reader, state, ui):
+                return dict(evidence, mode='restart', reason='verify-selected-server',
+                            inherited='home-bulletin')
+            raise RuntimeError('美服公告与母港归属未核实，未接管或点击公告。')
+        if en_profile and pages == ['dialog', 'home'] and 'Msgbox(Clone)' in roots:
+            # Network loss can leave the home battle button covered. Inspect
+            # the same immutable pair as the advancing home sample. A new
+            # worker has no server proof, so never click the inherited modal
+            # or mark this PID verified. Native Restart must check the server.
+            reader, state, ui = en_frame
+            choices = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/button_container/'
+            paths = sorted(b.path for b in state.buttons if b.active_in_hierarchy
+                           and '/Msgbox(Clone)/window/button_container/' in b.path)
+            if (reader is not None and ui is not None and ui.generation == state.generation
+                    and not ui.image_truncated and not ui.skipped_count
+                    and ui.snapshot.get('text_truncated') is False
+                    and paths == [choices + 'custom_button_1(Clone)', choices + 'custom_button_2(Clone)']
+                    and reader.main_page_visible()
+                    and reader.enabled('overlay/network-reconnect/confirm')
+                    and reader.enabled('overlay/network-reconnect/cancel')):
+                return dict(evidence, mode='restart', reason='verify-selected-server',
+                            inherited='network-reconnect')
+            raise RuntimeError('美服母港弹窗未核实，无法确认指定区服，未接管。')
+        if (en_profile and pages in (['dialog', 'tactical'], ['tactical'])
+                and 'NewNavalTacticsStudentsPage(Clone)' in roots):
+            # Do not answer a prompt inherited from a different worker.
+            # Re-login can verify the chosen server without spending a book.
+            for _ in range(6):
+                reader, state, ui = bridge.frame()
+                if (state.generation != ui.generation or state.generation < frame.generation
+                        or state.snapshot['pid'] != pid or state.snapshot['package'] != runtime.package):
+                    raise RuntimeError('战术学院的游戏进程或语义帧已变化，未接管。')
+                if state.generation == frame.generation:
+                    time.sleep(.15)
+                    continue
+                if pages == ['dialog', 'tactical']:
+                    ready = (reader.tactical_continue_prompt_text() is not None
+                             and not reader._blocking_rules(state, 'tactical/continue/cancel'))
+                else:
+                    ready = (reader.enabled('tactical/page/back')
+                             and not reader._blocking_rules(state, 'tactical/page/back')
+                             and not any(b.active_in_hierarchy and '/NewNavalTacticsLessonPage(Clone)/' in b.path
+                                         for b in state.buttons)
+                             and bool(reader.tactical_slots()))
+                if ready:
+                    return dict(evidence, mode='restart', reason='verify-selected-server')
+                break
+
+        def verified_opsi_surface():
+            if oracle.operation_siren_globe_visible():
+                return True
+            if 'WorldAutoFightRewardUI(Clone)' in roots:
+                return oracle._operation_siren_auto_search_reward_control_proven(oracle.read_state())
+            if 'blur_panel' in roots:
+                from alas_headless.oracle.opsi_merchant import field_merchant_key, shop_covers_map
+                if shop_covers_map(frame):
+                    # This is a restart-only proof. Do not combine a live
+                    # button list and a later UI or tap the obscured map.
+                    prior = generation = None
+                    for step in range(2 if en_profile else 6):
+                        if en_profile:
+                            reader, state, ui = (first_en_frame, en_frame)[step]
+                            if reader is None or ui is None:
+                                return False
+                        else:
+                            if step:
+                                time.sleep(.15)
+                            session.refresh_frame()
+                            reader = session.open()._require_frame_observation_oracle()
+                            state, ui = reader.read_state(), reader.read_ui_state()
+                            if state.generation < frame.generation:
+                                return False
+                        key = field_merchant_key(reader, state, ui)
+                        if (not key or key.pid != pid or key.scene != frame.scene_handle
+                                or prior and (key != prior or state.generation < generation)):
+                            return False
+                        if prior and state.generation > generation:
+                            return current_pid(runtime) == pid and handle.foreground_component() == runtime.component
+                        prior, generation = key, state.generation
+                    return False
+            return (oracle.operation_siren_local_map_visible()
+                    and not oracle._blocking_rules(oracle.read_state(), 'os/map/globe')
+                    and bool(oracle.operation_siren_state().zone_name))
+
+        # The reward sidebar keeps the home scene mounted, but blocks its
+        # battle button. It has its own verified owner, distinct from EventUI.
+        if ((pages in (['commission'], ['commission', 'home'])
+             and 'CommissionInfoUI4Mellow(Clone)' in roots
+             and oracle.reward_sidebar_entry_ready(frame)
+             and not oracle._blocking_rules(frame, 'reward/page/back'))
+                or ('home' in pages and 'CommissionInfoUI4Mellow(Clone)' not in roots
+                    and oracle.main_page_visible() and oracle.enabled('main/battle'))
+                or (pages == ['academy'] and oracle.academy_page_visible() and oracle.academy_munitions_available())
+                or (pages == ['game_room'] and oracle.game_room_page_visible()
+                    and not oracle._blocking_rules(oracle.read_state(), 'game-room/back'))
+                or (pages == ['commission'] and oracle.enabled('commission/page/back')
+                    and not oracle._blocking_rules(oracle.read_state(), 'commission/page/back'))
+                or (pages == ['shop'] and (oracle.munitions_page_visible() or oracle.gift_pack_page_visible())
+                    and not oracle._blocking_rules(oracle.read_state(), 'shop/home'))
+                or (pages == ['battle_pass'] and oracle.battle_pass_page_visible()
+                    and not oracle._blocking_rules(oracle.read_state(), 'battle-pass/home'))
+                or (pages == ['meta'] and oracle.meta_page_visible()
+                    and oracle.observation_target_present('meta/home')
+                    and not oracle._blocking_rules(oracle.read_state(), 'meta/home'))
+                or (pages == ['mail'] and 'MailConfirmationMsgboxUI(Clone)' in roots
+                    and oracle.mail_confirmation_kind() == 'empty')
+                or (pages == ['opsi'] and verified_opsi_surface())):
+            return dict(evidence, mode='restart', reason='verify-selected-server')
+        raise RuntimeError('游戏内无法核对指定区服。请选用当前区服，或退出游戏后由 ALAS 登录。')
+    if en_profile and not login:
+        en_profile.verified_pid = pid
+        en_profile.events.append(dict(surface='attach', pid=pid, generation=frame.generation))
+    return dict(evidence, mode='login' if login else 'attach')
 
 
 def resume_startup_login(app, requested):
@@ -471,7 +1203,7 @@ def bind_opsi_limits(session, limits, current_record, *, en_exchange_dir=None):
 
 
 @contextmanager
-def native_task(session, record, directory):
+def native_task(session, record, directory, *, config=None):
     """Scope accounting to the original scheduler call, including its native subflows."""
     from alas_headless.adapter.semantic.dorm_food_purchase import commission_food
     from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
@@ -483,6 +1215,12 @@ def native_task(session, record, directory):
         record['action_units'] = stack.enter_context(ledger.native_task())
         if command == 'commission':
             stack.enter_context(commission_food(directory, record))
+        if command in ('shop_once', 'shop_frequent'):
+            from alas_headless.adapter.semantic.shop_journal import shop_receipts
+            stack.enter_context(shop_receipts(directory, record))
+        if command == 'shop_once' and config is not None:
+            from alas_headless.adapter.semantic.guild_shop import guild_shop_scope
+            stack.enter_context(guild_shop_scope(config, directory, record))
         if command.startswith('opsi_'):
             if hasattr(session, 'opsi_current_record'):
                 stack.callback(setattr, session, 'opsi_current_record', session.opsi_current_record)
@@ -607,6 +1345,8 @@ def record_session_retirements(session, current_record):
 
 def record_session_enhancements(session, current_record):
     """Capture each selection before the next dock visit resets its receipts."""
+    from alas_headless.oracle.enhancement import EnhancementDetailMismatch
+
     choose = getattr(session, 'enhancement_choose', None)
     receipts = getattr(session, 'enhancement_receipts', None)
     if not callable(choose) or not callable(receipts):
@@ -623,6 +1363,9 @@ def record_session_enhancements(session, current_record):
             return choose(*values, **options)
         try:
             return choose(*values, **options)
+        except EnhancementDetailMismatch as exc:
+            record["enhancement_entry_mismatch"] = exc.detail
+            raise
         finally:
             # One selection can skip several candidates before succeeding
             # or failing. Keep the receipts already issued in either case.
@@ -633,6 +1376,204 @@ def record_session_enhancements(session, current_record):
                 record.setdefault('enhancement_recording_errors', []).append(str(exc))
 
     session.enhancement_choose = invoke
+
+
+def record_direct_actions(adapter, current_record, seen):
+    """Capture direct native task helpers, including frame-bound clicks."""
+    def observe(command, receipt):
+        record = current_record()
+        if record is not None and record.get('command') == command:
+            record_action_receipt(record, receipt, seen)
+
+    adapter._direct_action_sink = observe
+
+
+def record_session_click_ports(session, current_record, seen):
+    """Capture session inputs ALAS calls directly, including Continue and book selection."""
+    from typing import Optional
+    from alas_headless.oracle.errors import SemanticGlobeSelectionMissed
+    from alas_headless.semantic_oracle import ActionReceipt
+
+    def instrument(call):
+        @wraps(call)
+        def invoke(*args, **kwargs):
+            record = current_record()
+            taps = record.get('native_taps') if record is not None else None
+            before = len(taps) if isinstance(taps, list) else None
+            try:
+                result = call(*args, **kwargs)
+            except SemanticGlobeSelectionMissed as exc:
+                # A verified miss explains a tap but is not a successful
+                # selection. Native ALAS alone decides whether to refocus.
+                if (exc.unselected and before is not None and len(taps) == before + 1
+                        and current_record() is record and isinstance(taps[-1], dict)
+                        and taps[-1].get('returned') is True):
+                    try:
+                        target, start, end = exc.unselected
+                        if (target in ('os/globe/zone/select', 'os/globe/port/select')
+                                and type(start) is int and type(end) is int and 0 < start < end):
+                            miss = dict(semantic_id=target, generation=start, proof_generation=end,
+                                        tap_ordinal=before + 1)
+                            entries = record.setdefault('globe_selection_misses', [])
+                            if not entries or entries[-1] != miss:
+                                entries.append(miss)
+                    except Exception as error:
+                        record.setdefault('action_recording_errors', []).append(type(error).__name__)
+                raise
+            # Some ports return a cached acknowledgment or no action at all.
+            # Never turn either into another input, or infer a target from a tap.
+            if (before is not None and len(taps) > before and current_record() is record
+                    and isinstance(result, ActionReceipt) and not result.semantic_id.endswith('/already')):
+                record_action_receipt(record, result, seen)
+            return result
+        return invoke
+
+    receipt_types = (ActionReceipt, Optional[ActionReceipt], 'ActionReceipt', 'Optional[ActionReceipt]')
+    for name, method in inspect.getmembers(type(session), inspect.isfunction):
+        if name.startswith('_') or name in ('click', 'click_operation_siren_port_repair'):
+            continue
+        if name.startswith('click_') or method.__annotations__.get('return') in receipt_types:
+            setattr(session, name, instrument(getattr(session, name)))
+
+
+def record_storage_scrolls(oracle, current_record):
+    """Keep verified ALAS scrollbar movement separate from taps and resource actions."""
+    from alas_headless.oracle.storage import StorageScrollbarDragReceipt
+
+    drag = getattr(oracle, 'drag_storage_native_scroll_toward', None)
+    if not callable(drag):
+        return
+
+    @wraps(drag)
+    def invoke(*args, **kwargs):
+        record = current_record()
+        if record is None:
+            return drag(*args, **kwargs)
+        before = oracle.input_dispatch_count
+        result = None
+        try:
+            result = drag(*args, **kwargs)
+            return result
+        finally:
+            try:
+                dispatched = oracle.input_dispatch_count - before
+                if current_record() is record and dispatched > 0:
+                    if (dispatched == 1 and isinstance(result, StorageScrollbarDragReceipt)
+                            and result.post_generation > result.generation):
+                        record.setdefault('storage_scrolls', []).append(dataclasses.asdict(result))
+                    else:
+                        # Preserve the original exception. Do not infer an
+                        # accepted destination from the input count alone.
+                        record['unverified_storage_scrolls'] = record.get('unverified_storage_scrolls', 0) + dispatched
+            except Exception as exc:
+                record.setdefault('action_recording_errors', []).append(type(exc).__name__)
+
+    oracle.drag_storage_native_scroll_toward = invoke
+
+
+def record_direct_oracle_actions(oracle, current_record, seen):
+    """Collect existing typed returns from helpers ALAS calls outside session.click."""
+    from alas_headless.semantic_oracle import ActionReceipt, AwakenExecutionReceipt
+
+    nested = False
+
+    def actions(value):
+        if isinstance(value, ActionReceipt):
+            if not value.semantic_id.endswith('/already'):
+                yield value
+        elif isinstance(value, AwakenExecutionReceipt):
+            yield from actions(value.actions)
+        elif isinstance(value, tuple):
+            for part in value:
+                yield from actions(part)
+
+    def instrument(call):
+        @wraps(call)
+        def invoke(*args, **kwargs):
+            nonlocal nested
+            # Keep compound helpers as one scope. Exact filter inputs are
+            # recorded as they return, even if the final observation fails.
+            if nested:
+                return call(*args, **kwargs)
+            record = current_record()
+            taps = (record or {}).get('native_taps')
+            before = len(taps) if isinstance(taps, list) else None
+            nested = True
+            try:
+                result = call(*args, **kwargs)
+            finally:
+                nested = False
+            if before is not None and current_record() is record and len(taps) > before:
+                try:
+                    receipts = tuple(actions(result))
+                    # Only accept a complete correspondence. The same object
+                    # may already be recorded by the live EN callback.
+                    if len(receipts) == len(taps) - before:
+                        for receipt in receipts:
+                            record_action_receipt(record, receipt, seen)
+                except Exception as exc:
+                    record.setdefault('action_recording_errors', []).append(type(exc).__name__)
+            return result
+        return invoke
+
+    image_input = getattr(oracle, '_click_exact_image', None)
+    if callable(image_input):
+        @wraps(image_input)
+        def record_filter_input(*args, **kwargs):
+            record = current_record() if nested else None
+            taps = record.get('native_taps') if record else None
+            before = len(taps) if isinstance(taps, list) else None
+            result = image_input(*args, **kwargs)
+            if (before is not None and current_record() is record and len(taps) == before + 1
+                    and isinstance(result, ActionReceipt) and result.semantic_id.startswith((
+                        'enhancement/dock/filter/', 'enhancement/dock/favourite/', 'retirement/dock/filter/'))):
+                record_action_receipt(record, result, seen)
+            return result
+        oracle._click_exact_image = record_filter_input
+
+    for name in ('click_guild_exchange_item', 'click_operation_siren_mission_overview',
+                 'set_enhancement_dock_favourite', 'set_enhancement_dock_filter',
+                 '_click_enhancement_card', '_click_enhancement_tab', '_click_enhancement_control',
+                 'return_to_enhancement_dock', '_confirm_temporary_ship', 'set_awaken_dock_filter',
+                 'open_awaken_dock_candidate', 'open_awaken_confirmation',
+                 'cancel_awaken_confirmation', 'commit_awaken_confirmation',
+                 'return_from_awaken_detail_to_dock', 'reset_enhancement_dock',
+                 'return_from_awaken_dock_to_main'):
+        call = getattr(oracle, name, None)
+        if callable(call):
+            setattr(oracle, name, instrument(call))
+
+
+def record_session_shipyard(session, current_record, seen):
+    """Preserve each ALAS strengthening attempt before its finally block clears it."""
+    def instrument(kind, end):
+        def invoke():
+            record = current_record()
+            if record is not None and record.get('command') == 'shipyard':
+                try:
+                    context = getattr(session.adapter, '_shipyard_' + kind + '_context', None)
+                    if context is not None:
+                        for phase in ('submit', 'confirm'):
+                            record_action_receipt(record, context.get(phase), seen)
+                        after = context.get('after')
+                        record.setdefault('shipyard_attempts', []).append({
+                            'kind': kind,
+                            'before': encode_receipt_value(context['before']),
+                            'submitted': context.get('submit') is not None,
+                            'confirmed': context.get('confirm') is not None,
+                            'verified': bool(context.get('completed') and after is not None),
+                            'after': encode_receipt_value(after),
+                        })
+                except Exception as exc:
+                    record.setdefault('shipyard_recording_errors', []).append(str(exc))
+            return end()
+        return invoke
+
+    for kind in ('purchase', 'blueprint_use'):
+        name = 'end_shipyard_' + kind
+        end = getattr(session, name, None)
+        if callable(end):
+            setattr(session, name, instrument(kind, end))
 
 
 def record_research_queue_selection(record, receipt, seen, session):
@@ -669,7 +1610,33 @@ def record_research_queue_selection(record, receipt, seen, session):
         record.setdefault('research_queue_recording_errors', []).append(str(exc))
 
 
-def recorded_click(call, current_record, seen, *, session=None):
+def log_shop_purchases(record, logger):
+    """Report the actual debit only when the card and the balances were reconciled."""
+    currencies = {'Coins': '物资', 'Gems': '钻石', 'Merit': '功勋', 'GuildCoins': '舰队币',
+                  'Core': '核心数据', 'Medal': '勋章'}
+    for order in record.get('shop_purchases', ()):
+        try:
+            if order.get('verified') is True:
+                label = order['display_name']
+                if not re.fullmatch(r'[一-鿿A-Za-z0-9Ⅱ・]{1,40}', label):
+                    label = order['item']
+                currency = currencies[order['currency']]
+                logger.info(f"商店已核实兑换 {label} × {order['amount']}，消耗 {order['total']} {currency}，"
+                            f"余额 {order['balance_before']} → {order['balance_after']}")
+            elif order.get('pending'):
+                logger.warning('商店扣费待核实，已保留回执，请检查商品和余额，未重复提交')
+        except Exception as exc:
+            # A logging failure cannot justify a second purchase.
+            record.setdefault('action_recording_errors', []).append(type(exc).__name__)
+
+
+def _warn_mission_overflow(message):
+    # The standalone runner can be loaded before the ALAS environment.
+    from module.logger import logger
+    logger.warning(message)
+
+
+def recorded_click(call, current_record, seen, *, session=None, warn=_warn_mission_overflow):
     """Observe the session click boundary, including frame-bound operations."""
     def click(*values, **options):
         try:
@@ -695,6 +1662,16 @@ def recorded_click(call, current_record, seen, *, session=None):
             if session is not None and record is not None:
                 try:
                     button = values[0] if values else None
+                    from alas_headless.oracle.mission import MissionOverflowUnconfirmed
+                    if isinstance(exc, MissionOverflowUnconfirmed):
+                        record['unconfirmed_mission_overflow'] = dict(
+                            generation=exc.generation, overflow_items=exc.overflow_items, verified=False)
+                        if warn is not None:
+                            rows = '、'.join(f'{title} × {count}' for title, count in exc.overflow_items)
+                            try:
+                                warn(f'任务奖励超出上限，游戏提示无法获得 {rows}。确认结果未核实，未重复提交')
+                            except Exception as warning_error:
+                                record.setdefault('action_recording_errors', []).append(type(warning_error).__name__)
                     record['failed_click'] = {
                         'resource': button if isinstance(button, str) else getattr(button, 'name', None),
                         'error_type': type(exc).__name__,
@@ -705,7 +1682,23 @@ def recorded_click(call, current_record, seen, *, session=None):
                     record['failed_click_recording_error'] = str(diagnostic_error)
             raise
         record = current_record()
+        previous_count = len(seen)
         record_action_receipt(record, receipt, seen)
+        if (warn is not None and record is not None and len(seen) > previous_count
+                and getattr(receipt, 'semantic_id', None) == 'task/overflow/confirm'):
+            try:
+                rows = '、'.join(f'{title} × {count}' for title, count in receipt.overflow_items)
+                warn(f'任务奖励超出上限，游戏提示无法获得 {rows}。ALAS 已确认继续领取')
+            except Exception as exc:
+                # A logging failure must never repeat a confirmed action.
+                record.setdefault('action_recording_errors', []).append(type(exc).__name__)
+        if (record is not None and session is not None
+                and getattr(receipt, 'semantic_id', None) == 'meta/dossier/auto/confirm'):
+            try:
+                record.setdefault('meta_dossier_auto_costs', []).append(
+                    dict(session.open().oracle.last_meta_dossier_auto_costs))
+            except Exception as diagnostic_error:
+                record['meta_cost_recording_error'] = str(diagnostic_error)
         record_research_queue_selection(record, receipt, seen, session)
         return receipt
     return click
@@ -803,8 +1796,8 @@ def parse_args(argv=None):
     parser.add_argument('--continue-after-failure', action='store_true',
                         help='Let ALAS apply its native failure delay and select the next task')
     recovery = parser.add_mutually_exclusive_group()
-    recovery.add_argument('--restart-before-loop', action='store_true',
-                        help='Request native Restart/login before resuming scheduled tasks')
+    recovery.add_argument('--restart-before-loop', nargs='?', const='always', choices=('always', 'if-missing'),
+                          help='Bare flag forces native Restart. Use if-missing to attach to an active client.')
     recovery.add_argument('--login-before-loop', action='store_true',
                          help='Resume native login on the running client before scheduled tasks')
     recovery.add_argument('--resume-task',
@@ -822,10 +1815,14 @@ def parse_args(argv=None):
                         help='Request native cooperative stop at this timezone-qualified ISO timestamp')
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args(argv)
+    startup_policy = args.restart_before_loop
+    args.restart_before_loop = startup_policy == 'always'
     args.continue_after_failure = args.continuous or args.continue_after_failure
     if (args.runtime_config and args.continuous and not args.budget
             and args.opsi_limits is None and args.campaign_run_limit is None):
         args.native_task_settings = True
+    if startup_policy == 'if-missing' and not (args.runtime_config and args.continuous and args.native_task_settings):
+        parser.error('if-missing requires a managed native schedule')
     # Retirement._retirement_confirm and Enhancement._enhance_confirm
     # both confirm the equipment dialog as part of the ship transaction.
     if args.dock_equipment_policy is None:
@@ -847,6 +1844,10 @@ def run_scheduler(owner):
     if args.stop_at is not None and args.stop_at.timestamp() <= time.time():
         parser.error('stop-at has already elapsed')
     sys.path.insert(0, str(ROOT / 'python'))
+    import alas_headless.idle_recovery as idle_recovery
+    resume_token = os.environ.pop(idle_recovery.ENV, None)
+    launch_id = os.environ.pop(idle_recovery.LAUNCH_ENV, "")
+    resume_marker = None
     try:
         budgets = parse_action_budgets(args.budget)
     except ValueError as exc:
@@ -867,8 +1868,10 @@ def run_scheduler(owner):
         # No automatic retry after an unverified login or an unexpected screen.
         if not args.native_task_settings:
             args.continue_after_failure = False
-    if runtime_path and not (args.persistent_config and args.restart_before_loop and stop_file):
-        parser.error('managed launch requires --persistent-config, --restart-before-loop and --stop-file')
+    if runtime_path and not (args.persistent_config and stop_file and
+                             (args.restart_before_loop or (args.native_task_settings and
+                              not args.login_before_loop and not args.resume_task))):
+        parser.error('managed launch requires persistent config, stop file and native scheduling or explicit restart')
     try:
         runtime = project_backend(runtime_path) if runtime_path else None
         persistent = config_path(alas_root, args.persistent_config) if args.persistent_config else None
@@ -929,6 +1932,13 @@ def run_scheduler(owner):
         from alas_headless.config_sync import endpoint_lock
         owner.enter_context(endpoint_lock(source['Alas']['Emulator']['Serial']))
         owner.enter_context(scheduler_owner(alas_root, source['Alas']['Emulator']['Serial']))
+        if resume_token is not None:
+            if (not runtime or not args.continuous or not args.native_task_settings
+                    or args.restart_before_loop or args.login_before_loop or args.resume_task):
+                raise ValueError('仅允许接续等待中的原生调度')
+            resume_marker = idle_recovery.consume_request(
+                resume_token, runtime_path.parent, output, args.persistent_config,
+                hashlib.sha256(source_raw).hexdigest())
         name, temporary, config, overrides, resumed = prepare_run_config(
             alas_root, source, args.campaign_run_limit, args.persistent_config, runtime=runtime,
             native=args.native_task_settings)
@@ -979,6 +1989,17 @@ def run_scheduler(owner):
     def save():
         write_scheduler_receipt(output, scheduler_receipt_payload(result))
 
+    def cancelled():
+        if stop_file and stop_file.is_file():
+            reason = 'stop-file'
+        elif args.stop_at is not None and time.time() >= args.stop_at.timestamp():
+            reason = 'deadline'
+        else:
+            return False
+        result['cooperative_stop_request'].setdefault('reason', reason)
+        result['stopped_before_loop'] = True
+        return True
+
     try:
         if runtime:
             result['project'] = {}
@@ -988,10 +2009,16 @@ def run_scheduler(owner):
             from alas_headless.config_sync import PROTOCOL
             write_scheduler_receipt(runtime_path.parent / 'operator-current.json', {
                 'pid': os.getpid(), 'output': str(output), 'stop_file': str(stop_file),
+                **({'launch_id': launch_id, 'parent_pid': os.getppid()} if launch_id else {}),
                 'run_config': name, 'serial': runtime.serial,
                 'config_sync': PROTOCOL if args.native_task_settings else None,
             })
-            host.enter_context(managed_project(runtime, result['project'], disconnect_owned=en_profile is not None))
+            if resume_marker is not None:
+                result['worker_recovery'] = {'status': 'checking'}
+            host.enter_context(managed_project(runtime, result['project'], disconnect_owned=en_profile is not None,
+                                               require_running=resume_marker is not None))
+            if cancelled():
+                return 1
             if en_profile and not shared and not result['project']['owned']:
                 raise RuntimeError('EN ownership changed during startup')
             save()
@@ -1013,6 +2040,10 @@ def run_scheduler(owner):
             from alas_headless.adapter.en_restart import restart_only_config
             owner.enter_context(restart_only_config(AzurLaneConfig, en_profile.daily_tasks))
         app = AzurLaneAutoScript(name)
+        if args.native_task_settings and runtime and runtime.package == 'com.bilibili.azurlane':
+            from module.handler.info_handler import InfoHandler
+            from alas_headless.adapter.item_expiry import installed_item_expiry
+            owner.enter_context(installed_item_expiry(InfoHandler, lambda: session))
         app.stop_event = threading.Event()
         if stop_file is not None or args.stop_at is not None:
             stop_watcher = threading.Thread(
@@ -1026,8 +2057,9 @@ def run_scheduler(owner):
         current = None
         oracle = None
         last_observed_state = None
-        instrumented = []
-        instrumented_sessions = []
+        # Mark each reader in place. A registry of readers keeps every old
+        # client, its bound methods and its last UI alive across Restart.
+        instrumented = object()
         action_receipts_seen = []
         monitor = None
         if runtime and args.native_task_settings:
@@ -1051,29 +2083,36 @@ def run_scheduler(owner):
         def bind_runtime(*, before_cold_start=False):
             nonlocal session, oracle
             session = app.device.semantic_adapter
-            if runtime and args.native_task_settings and (factory := getattr(session, "_runtime_handle_factory", None)):
-                factory.startup_poll = managed_startup_poll(app.stop_event, lambda: current)
-            if not any(existing is session for existing in instrumented_sessions):
+            if getattr(session, '_scheduler_recording_owner', None) is not instrumented:
+                if runtime and args.native_task_settings and (factory := getattr(session, "_runtime_handle_factory", None)):
+                    factory.startup_poll = managed_startup_poll(app.stop_event, lambda: current)
+                    if getattr(runtime, 'desktop_machine', {}).get('kind') == 'mumu':
+                        factory.prefer_top_resumed()
                 if opsi_limits:
                     bind_opsi_limits(session, opsi_limits, lambda: current,
                                      en_exchange_dir=(runtime_path.parent / 'en-exchanges'
                                                       if en_profile else None))
-                instrumented_sessions.append(session)
+                session._scheduler_recording_owner = instrumented
                 if monitor is not None:
                     monitor.bind(session)
                 session.click = recorded_click(session.click, lambda: current, action_receipts_seen, session=session)
+                record_session_click_ports(session, lambda: current, action_receipts_seen)
                 record_session_retirements(session, lambda: current)
                 record_session_enhancements(session, lambda: current)
+                record_session_shipyard(session, lambda: current, action_receipts_seen)
                 port_repair = getattr(session, 'click_operation_siren_port_repair', None)
                 if callable(port_repair):
                     session.click_operation_siren_port_repair = recorded_click(
                         port_repair, lambda: current, action_receipts_seen, session=session)
                 original_appear = session.appear
                 def appear(button):
+                    if runtime and args.native_task_settings:
+                        poll_reward_stop(app.stop_event, current, button)
                     # LoginHandler can keep polling a modal without reaching
                     # ALAS' next task boundary. Honour a managed EN stop here.
                     if (en_profile and current and current['command'] == 'restart'
                             and app.stop_event.is_set()):
+                        current.setdefault('startup_interrupted', 'stop')
                         raise SystemExit(0)
                     # Holding this immutable object has no device-read or encoding
                     # cost. The session may refresh internally before it raises;
@@ -1134,16 +2173,27 @@ def run_scheduler(owner):
                 # Restart owns the first game launch. The session click hook
                 # is usable now, but there is no process or oracle to inspect.
                 return
-            oracle = session.open().oracle
-            if any(existing is oracle for existing in instrumented):
+            adapter = session.open()
+            oracle = adapter.oracle
+            if getattr(oracle, '_scheduler_recording_owner', None) is instrumented:
                 return
-            instrumented.append(oracle)
+            oracle._scheduler_recording_owner = instrumented
+            record_direct_actions(adapter, lambda: current, action_receipts_seen)
+            record_direct_oracle_actions(oracle, lambda: current, action_receipts_seen)
+            record_storage_scrolls(oracle, lambda: current)
             original_state, original_tap, original_click = oracle.read_state, oracle._tap, oracle.click
             original_ui = oracle.read_ui_state
             input_semantic_target = None
             guild_node_probe = False
             last_guild_ui = None
             commission_probe_owner = None
+
+            def release_observations():
+                nonlocal commission_probe_owner, guild_node_probe, last_guild_ui
+                commission_probe_owner = last_guild_ui = None
+                guild_node_probe = False
+
+            oracle._release_scheduler_observations = release_observations
 
             def record_guild_node_observation(kind, observed):
                 if guild_node_probe and current is not None and current['command'] == 'guild':
@@ -1214,12 +2264,18 @@ def run_scheduler(owner):
                               and [int(round(b.point.x)), int(round(b.point.y))] == list(values)]
                     if len(starts) == 1:
                         try:
+                            frame_ui = getattr(getattr(adapter, '_commission_context', None), 'start_input_ui', None)
+                            if frame_ui is None:
+                                frame_ui = last_guild_ui
                             current['commission_start_observation'] = {
                                 'scope': 'Existing pre-start and native post-start reads only; no extra request or input',
                                 'input_generation': last_observed_state.generation,
                                 'input_path': starts[0].path,
-                                'pre_input_ui': commission_start_ui_record(last_guild_ui),
+                                'pre_input_ui': (commission_start_ui_record(frame_ui) if frame_ui is not None
+                                                 and frame_ui.generation == last_observed_state.generation else None),
                             }
+                            current.setdefault('commission_start_observations', []).append(
+                                current['commission_start_observation'])
                             commission_probe_owner = current
                         except Exception as exc:
                             current['commission_start_recording_error'] = str(exc)
@@ -1251,6 +2307,10 @@ def run_scheduler(owner):
 
             oracle.read_state, oracle._tap, oracle.click = state, tap, click
             oracle.read_ui_state = ui
+            # ALAS calls the mission list oracle directly for checkout. Keep
+            # the drag even if its postcondition later rules out a row tap.
+            oracle._mission_action_sink = lambda receipt: record_action_receipt(
+                current, receipt, action_receipts_seen)
             original_guild_operations = oracle.guild_operations_state
             def guild_operations(*values, **options):
                 observed = original_guild_operations(*values, **options)
@@ -1302,6 +2362,7 @@ def run_scheduler(owner):
                 current['login_observations'] = []
             result['tasks'].append(current)
             task_started = time.monotonic()
+            prior_receipts = {}
             receipt_offsets = {}
             map_swipe_offset = 0
             last_observed_state = None
@@ -1329,7 +2390,8 @@ def run_scheduler(owner):
                                     'storage_equipment_disassembly_receipts'):
                             reader = getattr(session, key, None)
                             if callable(reader):
-                                receipt_offsets[key] = len(reader())
+                                prior_receipts[key] = tuple(reader())
+                                receipt_offsets[key] = len(prior_receipts[key])
                 except Exception as exc:
                     # Observation recording must not prevent original restart
                     # from restoring a runtime that cannot yet be observed.
@@ -1341,9 +2403,39 @@ def run_scheduler(owner):
                 if args.native_task_settings and not cold_start and command == inflection.underscore(scheduled):
                     journal = 'en-exchanges' if en_profile else 'cn-exchanges'
                     with ExitStack() as task:
+                        if command == 'opsi_ash_beacon':
+                            from module.os_ash.meta import OpsiAshBeacon
+                            from module.ui.page import page_reward
+                            from alas_headless.adapter.dossier_resume import installed_dossier_resume
+                            task.enter_context(installed_dossier_resume(OpsiAshBeacon, session, page_reward))
+                        if command == 'freebies':
+                            from module.freebies import mail_white
+                            from alas_headless.adapter.mail_selection import installed_mail_selection
+                            setting_type = getattr(mail_white, 'MailSelectSetting', None)
+                            task.enter_context(installed_mail_selection(setting_type, session))
+                        if command == 'shop_once':
+                            from module.shop.shop_guild import GuildShop_250814
+                            from alas_headless.adapter.guild_clerk import installed_guild_clerk
+                            task.enter_context(installed_guild_clerk(GuildShop_250814, session))
+                        if command.startswith('opsi_'):
+                            from module.os.camera import OSCamera
+                            from module.exception import MapDetectionError
+                            from alas_headless.adapter.opsi_camera import installed_opsi_camera
+                            task.enter_context(installed_opsi_camera(OSCamera, session, MapDetectionError, current))
+                        if command == 'opsi_shop':
+                            from module.os_shop.port_shop import PortShop
+                            from alas_headless.adapter.opsi_port_items import installed_port_shop
+                            task.enter_context(installed_port_shop(PortShop, session))
                         if en_profile and command != 'restart':
                             task.enter_context(en_profile.daily_command(scheduled, command, app.config.data[scheduled]))
-                        task.enter_context(native_task(session, current, runtime_path.parent / journal / name))
+                        task.enter_context(native_task(session, current, runtime_path.parent / journal / name,
+                                                       config=app.config))
+                        if args.continuous and runtime and command != 'restart':
+                            from alas_headless.adapter.managed_recovery import managed_recovery
+                            from module.exception import GamePageUnknownError, ScriptError
+                            task.enter_context(managed_recovery(
+                                app, session, runtime, current, runtime_path.parent / journal / name,
+                                logger, GamePageUnknownError, script_error=ScriptError))
                         current['return'] = original_run(command, *values, **options)
                 elif en_profile and command != 'restart':
                     if en_profile.capacity_recovery:
@@ -1393,7 +2485,8 @@ def run_scheduler(owner):
                     return outcome
                 return current['return']
             except BaseException as exc:
-                if isinstance(exc, SystemExit) and exc.code == 0 and current.get("startup_interrupted"):
+                if (isinstance(exc, SystemExit) and exc.code == 0 and app.stop_event.is_set()
+                        and (current.get('startup_interrupted') or current.get('operator_interrupted'))):
                     raise
                 current['exception'] = {'type': type(exc).__name__, 'message': str(exc),
                                         'traceback': traceback.format_exc()}
@@ -1404,6 +2497,8 @@ def run_scheduler(owner):
                 current['elapsed_seconds'] = round(time.monotonic() - task_started, 3)
                 current['native_error'] = getattr(session, 'last_task_error', None)
                 current['task_outcome'] = dict(getattr(session, 'last_task_outcome', {}))
+                if args.native_task_settings and current.get('shop_purchases'):
+                    log_shop_purchases(current, logger)
                 if en_profile and command == 'hard' and session is not None:
                     try:
                         proof = session.last_campaign_auto_search_completion()
@@ -1431,8 +2526,11 @@ def run_scheduler(owner):
                     if ledger is not None and not args.native_task_settings:
                         current['remaining_action_grants'] = {
                             key: ledger.remaining(key) for key in ledger.initial_grants}
-                    for key, offset in receipt_offsets.items():
-                        current[key] = encode_receipt_value(getattr(session, key)()[offset:])
+                    for key, previous in prior_receipts.items():
+                        observed = getattr(session, key)()
+                        offset = task_receipt_offset(previous, observed)
+                        receipt_offsets[key] = offset
+                        current[key] = encode_receipt_value(observed[offset:])
                 except Exception as exc:
                     current['resource_recording_error'] = str(exc)
                 try:
@@ -1464,21 +2562,74 @@ def run_scheduler(owner):
                 if should_stop(current['return'], len(result['tasks']), args.max_tasks,
                                args.continue_after_failure):
                     app.stop_event.set()
+                if args.native_task_settings and args.continuous and args.persistent_config:
+                    from alas_headless.recovery_evidence import compact_task
+                    detail = scheduler_receipt_payload({'tasks': [current]})['tasks'][0]
+                    result['tasks'][-1] = compact_task(output, len(result['tasks']), detail)
+                    if result['tasks'][-1].get('archive_error'):
+                        logger.warning('任务证据归档失败，完整内容仍保留在调度收据内')
                 save()
+                if args.native_task_settings and args.continuous:
+                    # Drop only evidence that is now durably represented by
+                    # this task. Keep unmatched camera attempts on any error.
+                    if release := getattr(oracle, '_release_scheduler_observations', None):
+                        release()
+                    attempts = getattr(oracle, '_operation_siren_map_swipe_attempts', None)
+                    if (isinstance(attempts, list) and 'opsi_map_swipe_attempts' in current
+                            and len(attempts) == map_swipe_offset + len(current['opsi_map_swipe_attempts'])):
+                        del attempts[map_swipe_offset:]
+                    action_receipts_seen.clear()
+                    last_observed_state = None
                 current = None
 
         app.run = run
-        if ((stop_file and stop_file.is_file()) or
-                (args.stop_at is not None and time.time() >= args.stop_at.timestamp())):
-            result['cooperative_stop_request'].setdefault(
-                'reason', 'stop-file' if stop_file and stop_file.is_file() else 'deadline')
-            result['stopped_before_loop'] = True
+        if (args.native_task_settings and args.continuous and runtime
+                and getattr(runtime, 'desktop_machine', {}).get('kind') == 'mumu'):
+            idle_recovery.install_idle_checkpoint(app, result, lambda: session, runtime, output, isolation,
+                                                  save, logger)
+        if cancelled():
             return 1
         request_startup_task(app, args.resume_task)
-        request_startup_restart(app, args.restart_before_loop)
-        if args.login_before_loop:
+        restart = args.restart_before_loop
+        if runtime and args.native_task_settings and not restart:
+            from alas_headless.instances.device import current_pid
+            pid = current_pid(runtime)
+            if resume_marker is not None and pid != resume_marker['game_pid']:
+                raise RuntimeError('等待期间游戏进程已变化，未自动接续或重启')
+            if pid is None:
+                result['startup'] = {'mode': 'cold'}
+                restart = True
+                logger.info('游戏尚未启动，交给 ALAS Restart 登录')
+            else:
+                bind_runtime()
+                main_campaign = source.get('Main', {}).get('Campaign', {})
+                result['startup'] = verify_running_client(
+                    runtime, session, pid, en_profile=en_profile, cn_server=args.cn_login_server,
+                    main_stage=(main_campaign.get('Name') if main_campaign.get('Event') == 'campaign_main'
+                                and main_campaign.get('Mode') == 'normal' else None))
+                if cancelled():
+                    return 1
+                if resume_marker is not None:
+                    idle_recovery.verify_reentry(session, runtime, resume_marker, result['startup'], app.stop_event)
+                    if cancelled():
+                        return 1
+                    idle_recovery.restore_retry_state(resume_marker, isolation, result['worker_recovery'], logger)
+                    result['worker_recovery']['status'] = 'verified'
+                    logger.warning('等待期间调度进程意外退出，已核实原设备和母港，自动接续 ALAS 调度')
+                restart = result['startup']['mode'] == 'restart'
+                if restart:
+                    reason = startup_restart_reason(result['startup']['reason'])
+                    logger.info(f'{reason}，交给 ALAS Restart 登录')
+                else:
+                    logger.info(f'热启动：接管当前游戏进程 PID {pid}，保留原生调度顺序')
+        result['startup_restart_requested'] = restart
+        request_startup_restart(app, restart)
+        if args.login_before_loop or result.get('startup', {}).get('mode') == 'login':
+            result['startup_login_requested'] = True
             bind_runtime()
             resume_startup_login(app, True)
+            if en_profile:
+                result['startup']['en_home'] = en_profile.verify_home()
             result['startup_login_completed'] = True
         save()
         result['native_stop_exit'] = run_native_loop(app, AzurLaneConfig)

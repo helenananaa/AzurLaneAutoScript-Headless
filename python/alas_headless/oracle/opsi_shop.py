@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import dataclass
 from typing import Optional, Tuple
 from .contracts import (
     ActionReceipt,
@@ -12,7 +13,34 @@ from .contracts import (
     OperationSirenVoucherItemState,
     Point,
 )
-from .errors import SemanticGateClosed
+from .errors import SemanticGateClosed, SemanticVoucherIconPending
+
+
+@dataclass(frozen=True)
+class VoucherCatalog:
+    owner: tuple
+    generation: int
+    balance: int
+    items: Tuple[OperationSirenVoucherItemState, ...]
+
+    def selection(self, name, slot):
+        found = [v for v in self.items if v.canonical_name == name or v.index == slot]
+        if (len(found) != 1 or found[0].index != slot or found[0].canonical_name != name
+                or found[0].generation != self.generation or found[0].currency != 'Voucher'):
+            raise SemanticGateClosed('archive voucher card is ambiguous or changed')
+        return found[0]
+
+    def after_one(self, previous, before):
+        if self.owner != previous.owner or self.generation <= previous.generation:
+            raise SemanticGateClosed('archive voucher catalog owner changed or did not advance')
+        after = self.selection(before.canonical_name, before.index)
+        if (any(getattr(before, k) != getattr(after, k) for k in (
+                'price', 'total', 'icon_sprite', 'amount', 'currency', 'display_name'))
+                or after.remaining not in (before.remaining, before.remaining - 1)
+                or after.sold_out != (after.remaining == 0)
+                or self.balance not in (previous.balance, previous.balance - before.price)):
+            raise SemanticGateClosed('archive voucher price, stock or balance diverged')
+        return after.remaining == before.remaining - 1 and self.balance == previous.balance - before.price
 
 
 class OpsiShopOracle:
@@ -465,10 +493,10 @@ class OpsiShopOracle:
                     or not image.path.endswith(suffix)
                     or not image.active_in_hierarchy
                     or not image.active_and_enabled
-                    or image.truncated
-                    or image.bounds is None
                 ):
                     continue
+                if image.truncated or image.bounds is None:
+                    raise SemanticGateClosed("Operation Siren voucher card image is incomplete")
                 point = Point(
                     (image.bounds.left + image.bounds.right) / 2.0,
                     (image.bounds.top + image.bounds.bottom) / 2.0,
@@ -478,8 +506,8 @@ class OpsiShopOracle:
                     and card.bounds.top - 20.0 <= point.y <= card.bounds.bottom + 30.0
                 ):
                     matches.append(image.sprite)
-            if not matches and en:
-                raise SemanticGateClosed("EN voucher icon not mounted")
+            if not matches and not ui_state.image_truncated and not ui_state.skipped_count:
+                raise SemanticVoucherIconPending("Operation Siren voucher icon not mounted")
             if len(matches) != 1:
                 raise SemanticGateClosed("Operation Siren voucher card icon is ambiguous")
             return matches[0]
@@ -549,8 +577,11 @@ class OpsiShopOracle:
         return tuple(items), state, ui_state
 
     def operation_siren_voucher_currency(self) -> int:
-        self.operation_siren_voucher_items()
-        ui_state = self.read_ui_state()
+        _, _, ui_state = self._voucher_catalog_frame()
+        return self._voucher_balance(ui_state)
+
+    @staticmethod
+    def _voucher_balance(ui_state):
         matches = tuple(
             text
             for text in ui_state.texts
@@ -563,6 +594,32 @@ class OpsiShopOracle:
         if len(matches) != 1:
             raise SemanticGateClosed("Operation Siren voucher balance is ambiguous")
         return int(matches[0].text.strip())
+
+    def archive_voucher_catalog(self) -> VoucherCatalog:
+        """Read balance and whole inventory together, with no active purchase prompt."""
+        items, state, ui = self._voucher_catalog_frame()
+        back = self._unique(state, 'os/voucher/back')
+        identity = back.raw.get('instance_id')
+        if (state.generation != ui.generation or state.snapshot.get('pid') != ui.snapshot.get('pid')
+                or state.snapshot.get('package') != ui.snapshot.get('package')
+                or ui.snapshot.get('text_truncated') is not False or ui.image_truncated
+                or ui.snapshot.get('toggle_truncated') is not False or ui.skipped_count
+                or type(identity) is not int or not identity
+                or self._blocking_rules(state, 'os/voucher/back')
+                or any(b.active_in_hierarchy and any(part in b.path for part in (
+                    '/ShopsUISinglebox(Clone)', '/ShopsUIMsgbox(Clone)', '/Msgbox(Clone)', '/AwardInfoUI(Clone)'))
+                       for b in state.buttons)):
+            raise SemanticGateClosed('archive voucher page is incomplete or covered')
+        owner = (state.snapshot['package'], state.snapshot['pid'], state.scene_handle, identity)
+        return VoucherCatalog(owner, state.generation, self._voucher_balance(ui), items)
+
+    def inherited_voucher_key(self):
+        view = self.archive_voucher_catalog()
+        if not self.enabled('os/voucher/back'):
+            raise SemanticGateClosed('archive voucher page has no usable navigation control')
+        return view.owner, view.balance, tuple(
+            (item.index, item.canonical_name, item.icon_sprite, item.amount, item.price, item.currency,
+             item.total, item.remaining, item.sold_out) for item in view.items)
 
     def _voucher_scrollbar(self, item, state, ui):
         if (not state.generation <= ui.generation == item.generation <= state.generation + 2

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { ArrowLeft, FolderOpen, HardDrive, History, RefreshCw, Trash2 } from 'lucide-react'
 import type { SetupStore } from '../api/setup'
 import { diagnostics, DiagnosticExport } from '../components/DiagnosticExport'
+import { RecoveryReplay, type ReplayRun } from '../components/RecoveryReplay'
 import { Dialog } from '../components/Dialog'
 import { Select } from '../components/Select'
 import { Input } from '../components/ui/input'
@@ -47,6 +48,7 @@ function HostHistory({host}:{host:string}){
   const [days,setDays]=useState('')
   const [mb,setMb]=useState('')
   const [text,setText]=useState('')
+  const [runs,setRuns]=useState<ReplayRun[]>([])
   const [refresh,setRefresh]=useState(0)
   const [error,setError]=useState('')
   const [notice,setNotice]=useState('')
@@ -69,8 +71,9 @@ function HostHistory({host}:{host:string}){
     if(!profile)return
     const controller=new AbortController()
     setText('')
-    diagnostics<{text:string}>(host,{action:'read',profile,day:day||undefined},AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]))
-      .then(data=>setText(data.text))
+    setRuns([])
+    diagnostics<{text:string;runs?:ReplayRun[]}>(host,{action:'read',profile,day:day||undefined},AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]))
+      .then(data=>{if(!controller.signal.aborted){setText(data.text);setRuns(data.runs||[])}})
       .catch(e=>{if(!controller.signal.aborted)setText(e.message)})
     return ()=>controller.abort()
   },[host,profile,day,status])
@@ -114,6 +117,8 @@ function HostHistory({host}:{host:string}){
             </Select></label>
           </div>
           {status.unavailable.includes(profile)&&<p role="alert">已跳过部分记录，可能位于外部运行包目录之外，或文件不完整。</p>}
+          {profile!=='system'&&runs.length>0&&<RecoveryReplay key={profile+day+refresh}
+            host={host} profile={profile} day={day} runs={runs}/>}
           <pre tabIndex={0} aria-label="日志预览">{text||'正在读取…'}</pre>
           {profile!=='system'&&!status.days[profile]?.length&&<p className="muted">当前模板还没有日志。排查连接和安装问题时，请将日志来源切换到「主机与设备」。</p>}
           <div className="device-actions">

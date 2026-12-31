@@ -28,6 +28,19 @@ def test_storage_without_loggers_is_proven_from_complete_item_identity():
     assert backend.taps == []
 
 
+@pytest.mark.parametrize('item,icon', [(103,'Wsairencailiao3'), (104,'Wsairencailiao1'), (105,'Wsairencailiao2')])
+def test_arbiter_material_must_match_id_and_icon(item, icon):
+    backend = inventory()
+    backend.buttons['buttons'][1] = make_button(str(item), GRID + str(item))
+    path = GRID + str(item) + '/bg/icon_bg/icon'
+    backend.ui = make_ui([], images=[make_image(path, icon)])
+    assert make_oracle(backend).operation_siren_storage_loggers_absent()
+    backend.ui = make_ui([], images=[make_image(path, 'unknown_logger')])
+    with pytest.raises(SemanticGateClosed):
+        make_oracle(backend).operation_siren_storage_loggers_absent()
+    assert not backend.taps
+
+
 @pytest.mark.parametrize('icon,include_icon', [
     ('unreviewed_logger', True), ('Wdashijiehuobi', False),
 ])

@@ -8,6 +8,7 @@ snapshot; a present owner still delegates to the original feature contract.
 from enum import Enum
 
 from .errors import SemanticGateClosed
+from .opsi_zones import EN_ABYSSAL_WARNING, EN_FILE_BOUNDARY
 
 
 class ObservationSurface(Enum):
@@ -97,9 +98,11 @@ def observation_prompt_kind(oracle):
     if len(texts) != 1:
         return None
     text = texts[0]
-    if (text == "Return to the home screen?"
-            and getattr(getattr(oracle, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane"):
-        return "opsi-exit"
+    if getattr(getattr(oracle, "fingerprint", None), "package", None) == "com.YoStarEN.AzurLane":
+        if text in ("Return to the home screen?", EN_FILE_BOUNDARY):
+            return "opsi-exit"
+        if text == EN_ABYSSAL_WARNING:
+            return "opsi-abyssal-entry"
     if text == "保存当前编队并出击？":
         return "meta-sortie"
     if text.startswith("是否进入当前信标META的模拟战斗？"):

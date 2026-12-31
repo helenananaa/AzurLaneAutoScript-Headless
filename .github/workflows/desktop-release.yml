@@ -1,0 +1,92 @@
+name: Windows desktop release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Select build version and validate stable release tag
+        shell: pwsh
+        run: |
+          $version = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
+              throw 'Push a stable vX.Y.Z tag'
+            }
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+          }
+          "ALAS_DESKTOP_VERSION=$version" >> $env:GITHUB_ENV
+      - run: python -m pip install uv==0.13.12
+      - run: npm ci --prefix webui
+      - run: npm ci --prefix desktop
+      - run: node desktop/node_modules/electron/install.js
+      - run: npm test --prefix desktop
+      - name: Build local NSIS installer and verify update metadata
+        env:
+          CSC_LINK: ${{ github.event_name == 'push' && secrets.WIN_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ github.event_name == 'push' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          UV_LINK_MODE: copy
+        run: npm run build --prefix desktop
+      - name: Launch isolated controller and exercise NSIS update downloads
+        run: npm run smoke --prefix desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/*.exe
+            desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/*.exe.blockmap
+            desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/latest.yml
+            desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/SHA256SUMS
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'helenananaa/AzurLaneAutoScript-Headless'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: desktop-stable-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+      - name: Verify files and publish a new stable GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          exe="ALAS-Headless-${tag#v}-x64.exe"
+          sha256sum --check --strict SHA256SUMS
+          test -s "$exe.blockmap"
+          grep -Fx "version: ${tag#v}" latest.yml
+          grep -Fx "path: $exe" latest.yml
+          latest=$(gh release list --limit 100 --json isLatest,tagName --jq '.[] | select(.isLatest) | .tagName')
+          if [[ -n "$latest" ]] && [[ "$latest" == "$tag" || "$(printf '%s\n' "$latest" "$tag" | sort -V | tail -1)" != "$tag" ]]; then
+            echo "Refusing to replace $latest with $tag"
+            exit 1
+          fi
+          gh release create "$tag" --verify-tag --generate-notes --latest \
+            "$exe" "$exe.blockmap" latest.yml SHA256SUMS

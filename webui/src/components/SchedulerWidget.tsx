@@ -1,8 +1,9 @@
 /* Adapted wess09/AzurPilot frontend/src/components/SchedulerWidget.tsx · c8ddc0c6f · GPL-3.0-only · modified 2026-12-22 */
 import { CalendarClock, Play, Square, LockKeyhole } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import type { Controls } from './useSchedulerControls'
 import type { Mode, Overview } from '../api/types'
-import { statusLabel } from '../api/session'
+import { commandTitle, outcomeCounts, statusLabel } from '../api/session'
 import { useDesktop } from '../pages/InstanceSetup'
 import { DiagnosticExport } from './DiagnosticExport'
 
@@ -10,15 +11,21 @@ export function SchedulerWidget({
   controls,
   data,
   mode,
-  taskCenter,
 }: {
   controls: Controls
   data: Overview
-  taskCenter?: boolean
   mode: Mode
 }) {
   const { disabled, busy, isRunning, running, pending, waiting, toggleScheduler } = controls
   const state = data.report.state
+  const counts = outcomeCounts(data.report)
+  const recovery = [
+    data.report.worker_resumed && '进程已自动接续',
+    data.report.observation_retries && `重读页面 ${data.report.observation_retries} 次`,
+    data.report.recovery_deferrals && `核实页面后延后 ${data.report.recovery_deferrals} 次`,
+    data.report.recovery_restarts && `已请求重启游戏 ${data.report.recovery_restarts} 次`,
+    data.report.isolated_tasks?.length && `已隔离 ${data.report.isolated_tasks.length} 项任务`,
+  ].filter(Boolean).join(' · ')
   const desktop=useDesktop()
   const failed=['error','unknown','foreign','failed'].includes(state)
   return (
@@ -28,7 +35,7 @@ export function SchedulerWidget({
           <CalendarClock size={18} strokeWidth={1.8} />
           <span>调度器</span>
         </div>
-        <span className={'status ' + state}>{controls.settings.offline?'主机离线':statusLabel[state]}</span>
+        <span className={'status ' + state}>{controls.settings.offline?'主机离线':data.report.recovery_pending?'等待接续':statusLabel[state]}</span>
       </div>
       <div className="scheduler-stats" data-apu-part="counts">
         <div className="running">
@@ -67,16 +74,26 @@ export function SchedulerWidget({
             : state === 'stopping'
               ? '等待退出'
               : isRunning
-                ? '请求停止'
-                : taskCenter ? '启动调度' : '启动日用'}
+                ? '停止'
+                : '启动'}
       </button>
+      {recovery && <div className="scheduler-recovery" role="status">{recovery}</div>}
       {failed && (
-        <div className="warning">{data.report.detail}
+        <div className="warning">
+          {state === 'failed' && data.report.last_command && data.report.failed > 0 &&
+            <strong>最后调用 {commandTitle(data, data.report.last_command)} · </strong>}
+          {data.report.detail}
+          {state === 'failed' && data.report.history.length > 0 &&
+            <Link to={`/i/${data.id}/overview?tab=details`}>查看详情</Link>}
           {desktop&&<DiagnosticExport compact host={desktop.hostId} profile={desktop.data.active}/>}
         </div>
       )}
-      {!failed&&desktop&&data.report.failed>0&&<div className="warning">
-        本次运行有 {data.report.failed} 项未成功。<DiagnosticExport compact host={desktop.hostId} profile={desktop.data.active}/>
+      {!failed && data.report.failed > 0 && <div className={counts.failed ? 'warning' : 'scheduler-deferred'}>
+        {state === 'stopped' ? '上次调度' : '本次调度'}
+        {counts.deferred > 0 && `有 ${counts.deferred} 次任务已延后`}
+        {counts.failed > 0 && `${counts.deferred ? '，另有' : '有'} ${counts.failed} 次任务未成功`}。
+        <Link to={`/i/${data.id}/overview?tab=details`}>查看详情</Link>
+        {desktop && <DiagnosticExport compact host={desktop.hostId} profile={desktop.data.active}/>}
       </div>}
       {data.warning && mode !== 'demo' && <div className="warning">{data.warning}</div>}
     </section>

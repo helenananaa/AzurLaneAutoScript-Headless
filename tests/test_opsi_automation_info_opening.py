@@ -28,8 +28,13 @@ def dismiss(backend):
 
 
 @pytest.mark.parametrize('drift', [False, True])
-def test_actual_opening_information_original_handler_closes_once_without_pause(drift):
+@pytest.mark.parametrize('search', [False, True])
+def test_actual_opening_information_original_handler_closes_once_without_pause(drift, search):
     backend, oracle, session = actual(drift)
+    if search:
+        session.open()._operation_siren_combat_active = False
+        session.open()._operation_siren_auto_search_active = True
+        assert session.appear('AUTOMATION_CONFIRM')
     assert not oracle._daily_combat_visible(oracle.read_state())
     assert oracle.combat_automation_info_visible()
     backend.on_tap = lambda: dismiss(backend)
@@ -45,6 +50,24 @@ def test_actual_opening_information_original_handler_closes_once_without_pause(d
     # requires its existing PauseBtn proof.
     assert not oracle.daily_combat_visible()
     assert not oracle.combat_automation_info_visible()
+
+
+@pytest.mark.parametrize('case', ['provisional', 'ended', 'disappeared'])
+def test_retained_search_requires_same_owner_and_fresh_information(case):
+    backend, _, session = actual()
+    adapter = session.open()
+    adapter._operation_siren_combat_active = False
+    adapter._operation_siren_auto_search_active = True
+    assert session.appear('AUTOMATION_CONFIRM_CHECK')
+    if case == 'provisional':
+        adapter._operation_siren_startup_search_provisional = True
+    elif case == 'ended':
+        session.refresh_frame.side_effect = lambda: setattr(adapter, '_operation_siren_auto_search_active', False)
+    else:
+        session.refresh_frame.side_effect = lambda: dismiss(backend)
+    with pytest.raises(SemanticGateClosed):
+        session.click('AUTOMATION_CONFIRM')
+    assert backend.taps == []
 
 
 @pytest.mark.parametrize('case', ['foreign-title', 'foreign-choice', 'no-painting', 'no-weapons',
@@ -86,3 +109,50 @@ def test_accepted_information_close_does_not_retry_if_combat_owner_disappears():
     with pytest.raises(SemanticGateClosed, match='did not restore'):
         oracle.click_combat_automation_info()
     assert len(backend.taps) == 1
+
+
+@pytest.mark.parametrize('change', [None, 'different-battle', 'disabled', 'duplicate', 'no-auto',
+                                    'foreign', 'expired', 'invalid', 'loading', 'covered', 'truncated',
+                                    'retained-dialog'])
+def test_same_active_fight_between_cut_ins_only_acknowledges_one_exact_info_input(change):
+    from tests.semantic_support.observer_fixtures import make_button
+    backend, oracle, _ = actual()
+
+    def closed():
+        dismiss(backend)
+        buttons = [b for b in backend.buttons['buttons'] if '/SkillPainting(Clone)' not in b['path']]
+        skills = [b for b in buttons if b['name'] == 'ActCtl']
+        if change == 'different-battle':
+            skills[0]['instance_id'] -= 1
+        if change == 'disabled':
+            skills[0]['interactable'] = False
+        if change == 'duplicate':
+            buttons.append(dict(skills[0]))
+        if change == 'covered':
+            buttons.append(make_button('overlay', 'other/press'))
+        if change == 'loading':
+            buttons.append(make_button('Loading(Clone)', 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)'))
+        backend.buttons.update(buttons=buttons, button_count=len(buttons))
+        ui = backend.ui
+        if change != 'retained-dialog':
+            images = [i for i in ui['images'] if not i['path'].endswith('/Msgbox(Clone)')]
+            ui.update(images=images, image_count=len(images))
+        toggles = [v for v in ui['toggles'] if '/Msgbox(Clone)/' not in v['path']]
+        if change == 'no-auto':
+            toggles[0]['checked'] = False
+        if change == 'foreign':
+            toggles[0]['path'] = 'another/AutoBtn'
+        ui.update(toggles=toggles, toggle_count=len(toggles))
+        timer = next(t for t in ui['texts'] if t['path'].endswith('/CombatUIStandard(Clone)/Timer/Text'))
+        timer['text'] = {'expired': '00:00', 'invalid': '1:65'}.get(change, '02:57')
+        if change == 'truncated':
+            timer['flags'] |= 0x10
+
+    backend.on_tap = closed
+    if change:
+        with pytest.raises(SemanticGateClosed):
+            oracle.click_combat_automation_info()
+    else:
+        assert oracle.click_combat_automation_info().semantic_id == 'os/precombat/info/confirm'
+        assert not oracle.daily_combat_visible() and not oracle.combat_automation_info_visible()
+    assert len(backend.taps) == 1 and not backend.swipes

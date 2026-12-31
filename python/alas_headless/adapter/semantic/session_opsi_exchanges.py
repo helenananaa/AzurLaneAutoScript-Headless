@@ -35,6 +35,23 @@ class SessionOpsiExchanges:
         if (current_semantic_task() != "opsi_daily" or not self._survey_selected()
                 or not self.action_ledger.allowed("shop.purchase")):
             return False
+        # ALAS probes after exhausting ordinary checkouts on both clients.
+        # An empty EN list is not a request for a CN exchange grant.
+        if self.package == "com.YoStarEN.AzurLane":
+            view = self._opsi_exchange_frame()
+            if view.fingerprint.package == self.package:
+                state, ui, _, _, finish = view._operation_siren_mission_list_state()
+                if not finish:
+                    return False
+                if view.en_supply_exchange_only(state, ui, finish) is True:
+                    # ALAS asks specifically for the logger survey here. The
+                    # separate coin exchange is not a free Collect action.
+                    record = getattr(self, 'opsi_current_record', lambda: None)()
+                    if record and record.get('command') == 'opsi_daily':
+                        record['opsi_non_survey'] = dict(label='Supply Exchange II', generation=ui.generation,
+                                                         submitted=False)
+                    return False
+            raise AlasSemanticActionDeferred("美服大世界存在待领取条目，暂无法核实调查兑换，未提交")
         record = self._opsi_selected_record("opsi_daily")
         return (not record.get("opsi_purchases")
                 and self._opsi_exchange_frame().operation_siren_survey_offer_visible())

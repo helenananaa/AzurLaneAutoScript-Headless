@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from subprocess import SubprocessError
 from threading import RLock
 
 from ..config_sync import profile_lock
-from . import control
+from . import control, supervisor
 from .files import Bundle, ConsoleError, check
 from .logs import LogTail
 from .receipts import Report, Session, observe
@@ -97,6 +97,8 @@ class ManagedInstance:
         self.runner = self.repo / "scripts/python/run_alas_configured_scheduler_live.py"
         self._lock = RLock()
         self._pending = None
+        self._watch = None
+        self.resume_guard = ManagedInstance._resume
         self._logs = LogTail()
         self._log_profile = None
 
@@ -107,21 +109,50 @@ class ManagedInstance:
             except READ_ERRORS as exc:
                 return Snapshot(self.label, Report("error", diagnostic(exc)))
 
-    def _snapshot(self):
-        bundle, data = Bundle.load(self.directory)
-        schema = Schema.load(bundle.root)
+    def _activity(self, bundle):
         try:
             session, report = observe(bundle)
         except READ_ERRORS as exc:
             session, report = None, Report("unknown", diagnostic(exc))
-        if self._pending:
-            output, process = self._pending
+        pending = self._pending
+        if pending:
+            output, process = pending
             if session and session.output == output:
-                self._pending = None
+                if self._pending is pending:
+                    self._pending = None
             elif process.poll() is not None:
-                report = Report("error", "启动进程已退出，未收到新收据，请核查原生启动条件")
+                if (report.interrupted_idle and self._watch and self._watch.process is process
+                        and self._watch.restarts):
+                    # The replacement declined before publishing a session.
+                    # Keep explicit launch available against the prior receipt.
+                    report = replace(report, detail="自动接续未能启动，已保留原运行记录，可重新核查后启动")
+                    if self._pending is pending:
+                        self._pending = None
+                else:
+                    report = Report("error", "启动进程已退出，未收到新收据，请核查原生启动条件")
             else:
                 report = Report("starting", "启动请求已发出 · 等待新收据")
+        watch = self._watch
+        if watch and watch.owns(session) and report.interrupted_idle:
+            if watch.pending and not watch.cancelled.is_set():
+                report = replace(report, state="running", recovery_pending=True,
+                                 detail="等待时调度进程意外退出，准备自动接续。点击停止可取消。")
+            elif watch.notice:
+                report = replace(report, detail=watch.notice)
+        return session, report
+
+    def activity(self):
+        """Read a background worker without building panels or calling start_check."""
+        try:
+            bundle, _ = Bundle.load(self.directory)
+            return bundle, self._activity(bundle)[1]
+        except READ_ERRORS as exc:
+            return None, Report("error", diagnostic(exc))
+
+    def _snapshot(self):
+        bundle, data = Bundle.load(self.directory)
+        schema = Schema.load(bundle.root)
+        session, report = self._activity(bundle)
         tasks = schema.schedule(data, report.current_task, datetime.now())
         if report.state in ("running", "stopping") and report.isolated_tasks:
             for task in tasks:
@@ -135,17 +166,21 @@ class ManagedInstance:
             and report.state == "running"
             and session
             and session.managed_output(bundle)
-            and session.matches_process(bundle, self.runner)
+            and (report.recovery_pending or session.matches_process(bundle, self.runner))
         )
         live_edit = bool(
-            enabled and report.state == "running" and session and session.config_sync
+            enabled and report.state == "running" and not report.recovery_pending and session and session.config_sync
             and session.managed_output(bundle)
             and (can_stop or (self.live_owner and self.live_owner(session)))
         )
-        editable = enabled and (released or live_edit) and not schema.warning
+        editable = enabled and (released or live_edit or report.interrupted_reboot) and not schema.warning
         warning = schema.warning
         can_start = False
-        if editable and released:
+        # Only the controller supervising this exact launch can resume it.
+        # Old interrupted runs remain available for explicit launch.
+        if report.recovery_pending:
+            warning = report.detail
+        elif enabled and not schema.warning and (released or report.interrupted_idle or report.interrupted_reboot):
             try:
                 control.validate_daily(bundle, data)
                 if getattr(self, "start_check", None):
@@ -202,20 +237,43 @@ class ManagedInstance:
 
     def start(self, view: Snapshot):
         with self._lock:
-            self._fresh(view, "can_start")
-            output = control.new_output(view.bundle)
-            bundle, data = Bundle.load(self.directory)
-            check(bundle == view.bundle, "配置已变化，请刷新")
-            control.validate_daily(bundle, data)
-            plan = control.launch_plan(view.bundle, self.repo, output)
-            with control.native_owner(view.bundle):
-                self._fresh(view, "can_start")
-            # The original runner acquires this same lock before touching the device.
-            self._pending = output, control.spawn(plan, self.repo)
+            self._launch(view)
         return "已提交启动请求，等待托管进程"
+
+    def _launch(self, view, *, watch=None, proof=None, restarts=()):
+        self._fresh(view, "can_start")
+        output = control.new_output(view.bundle)
+        bundle, data = Bundle.load(self.directory)
+        check(bundle == view.bundle, "配置已变化，请刷新")
+        control.validate_daily(bundle, data)
+        plan = control.launch_plan(bundle, self.repo, output)
+        with control.native_owner(bundle):
+            self._fresh(view, "can_start")
+            if watch:
+                check(watch.proof(bundle) == proof, "自动接续条件已变化")
+        # The original runner takes the same locks, checks the old session
+        # and verifies the game independently before attempting any action.
+        process = (control.spawn(plan, self.repo, resume=proof) if watch else control.spawn(plan, self.repo))
+        self._pending = output, process
+        supervisor.supervise(self, bundle, data, output, process, restarts)
+
+    def _resume(self, watch, proof, restarts):
+        with self._lock:
+            check(self._watch is watch and watch.pending and not watch.cancelled.is_set(),
+                  "自动接续已取消")
+            watch.pending = False
+            view = self._snapshot()
+            check(view.report.interrupted_idle and watch.owns(view.session), "已切换运行实例")
+            self._launch(view, watch=watch, proof=proof, restarts=restarts)
 
     def stop(self, view: Snapshot):
         with self._lock:
             current = self._fresh(view, "can_stop")
+            watch = self._watch
+            if watch and watch.owns(current.session):
+                watch.cancelled.set()
+                if current.report.recovery_pending:
+                    watch.notice = "已取消自动接续，已保留上次运行记录"
+                    return watch.notice
             control.request_stop(current.bundle, current.session, self.runner)
         return "已请求协作停止，等待原任务退出"

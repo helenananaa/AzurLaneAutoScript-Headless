@@ -4,6 +4,18 @@ import { bootstrap, apiBase, deviceHost, remoteId, commitDeviceRoute } from './c
 import type { Logs, Packet, Status, Overview } from './types'
 import { mergeLogEntries } from '../components/log-panel/buffer'
 
+// The API retains its original unsuccessful total for older clients.
+export function outcomeCounts({failed, deferred = 0}: {failed: number; deferred?: number}) {
+  const delayed = Number.isInteger(deferred) && deferred >= 0 && deferred <= failed ? deferred : 0
+  return {failed: failed - delayed, deferred: delayed}
+}
+
+export function commandTitle(data: Overview, command: string) {
+  const name = command.replaceAll('_', '').toLowerCase()
+  if (name === 'gotomain') return '返回母港'
+  return data.tasks.find(task => task.name.toLowerCase() === name)?.title || command
+}
+
 export const statusLabel: Record<Status, string> = {
   running: '运行中',
   starting: '启动中',
