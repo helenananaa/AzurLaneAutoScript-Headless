@@ -41,6 +41,9 @@ jobs:
       - name: Test the actual installer, portable upgrade and offline repair without development tools
         env:
           ALAS_TEST_RUNNER: ${{ runner.environment }}
+          PYTHONUTF8: '1'
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: python -Bu desktop/test/qualify.py "$env:RUNNER_TEMP/candidate" --nsis
 
   build:
@@ -93,6 +96,9 @@ jobs:
       - name: Validate portable update, offline bootstrap and clean installation
         env:
           ALAS_TEST_RUNNER: ${{ runner.environment }}
+          PYTHONUTF8: '1'
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: python -Bu desktop/test/qualify.py "desktop/release/$env:ALAS_DESKTOP_VERSION" --nsis
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

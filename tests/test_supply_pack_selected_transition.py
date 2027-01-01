@@ -83,3 +83,14 @@ def test_unproven_page_check_click_remains_closed(case):
     with pytest.raises(SemanticGateClosed):
         a.click('SUPPLY_PACK_CHECK')
     assert not b.taps
+
+
+def test_gift_pack_unknown_swipe_defers_without_campaign_or_purchase():
+    from alas_headless.adapter.semantic.contracts import AlasSemanticActionDeferred
+    b, _, adapter = frozen_host()
+    adapter.begin_supply_pack()
+    with pytest.raises(AlasSemanticActionDeferred, match="未滑动或购买"):
+        adapter.begin_campaign_map_swipe_vector(
+            (-400, 0), box=(230, 200, 1060, 600), random_range=None, padding=0,
+            duration=0.4, whitelist_area=None, blacklist_area=None, name="SWIPE", distance_check=True)
+    assert not b.taps and not b.swipes

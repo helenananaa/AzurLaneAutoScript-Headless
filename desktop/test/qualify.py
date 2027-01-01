@@ -127,6 +127,44 @@ def smoke(root, env):
     print(result.stdout.decode("utf8", "replace").strip(), flush=True)
 
 
+def portable_handoff(tmp, root, source, sha512, version, env):
+    """Exercise the real Windows parent/child exit. In-process ZIP tests cannot catch a job-object kill."""
+    cache, previous = tmp / "cache", tmp / "old"
+    cache.mkdir()
+    helper = "resources/controller/scripts/python/portable_update.py"
+    (previous / helper).parent.mkdir(parents=True)
+    shutil.copyfile(root / helper, previous / helper)
+    (previous / portable_update.ENTRY).write_bytes(b"old release")
+    (previous / portable_update.MARKER).write_text(json.dumps({
+        "schema": "alas-headless.portable/v1", "version": "0.1.0",
+        "entries": sorted(p.name for p in previous.iterdir())}), encoding="utf8")
+    dest = cache / source.name
+    shutil.copyfile(source, dest)
+    node = shutil.which("node")
+    require(node, "The release test harness requires Node.js")
+    parent = """
+const [modulePath, root, cache, home, dest, sha512, version] = process.argv.slice(1)
+const { Portable } = require(modulePath)
+const job = new Portable(root, cache, home)
+job.ready = { dest, file: { sha512 }, version }
+job.prepare(version, false).then(commit => commit(true)).catch(error => {
+  console.error(error)
+  process.exitCode = 1
+})
+"""
+    subprocess.run([node, "-e", parent, ROOT / "desktop/portable.cjs", previous, cache, tmp / "桌面 数据",
+                    dest, sha512, version], cwd=tmp, env=env, check=True, timeout=300)
+    deadline = time.monotonic() + 75
+    while dest.exists() and time.monotonic() < deadline:
+        time.sleep(.25)
+    require(not dest.exists() and portable_update.marker(previous)["version"] == version,
+            "Portable updater did not survive parent exit")
+    require(digest(previous / portable_update.ENTRY).digest() == digest(root / portable_update.ENTRY).digest()
+            and (next(tmp.glob("old-backup-0.1.0-*")) / portable_update.ENTRY).read_bytes() == b"old release",
+            "Unexpected replacement or backup")
+    print("Detached Windows portable updater completed after parent exit", flush=True)
+
+
 def qualify(folder, version, tmp, nsis):
     sha512 = verify(folder, version)
     exe, _, _, portable, *_ = files(version)
@@ -159,6 +197,7 @@ def qualify(folder, version, tmp, nsis):
     subprocess.run([controller / "host/python.exe", "-I", "-B", "-X", "utf8", Path(__file__).resolve(),
                     "--exercise", controller, tmp], check=True, cwd=controller, env=env, timeout=480)
     smoke(root, env)
+    portable_handoff(tmp, root, source, sha512, version, env)
     if nsis:
         require(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("ALAS_TEST_RUNNER") == "github-hosted",
                 "Use a clean GitHub-hosted Windows runner for installer tests")
@@ -184,4 +223,4 @@ if __name__ == "__main__":
         ver = opts.version or json.loads((ROOT / "desktop/package.json").read_bytes())["version"]
         portable_update.version(ver)
         with tempfile.TemporaryDirectory(prefix="alas-release-") as temp:
-            qualify(opts.directory.resolve(), ver, Path(temp), opts.nsis)
+            qualify(opts.directory.resolve(), ver, Path(temp).resolve(), opts.nsis)

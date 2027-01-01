@@ -324,6 +324,12 @@ class CampaignMapAdapterPorts:
         """Authorize ALAS's complete map-swipe selection, but no raw input."""
 
         self._package_gate()
+        if name == "SWIPE" and self._supply_pack_context is not None and self._campaign_context is None:
+            # SupplyPack.supply_pack_find uses an untyped horizontal swipe
+            # when its free offer isn't visible. Never treat that as map
+            # motion, scroll a paid card into place, or repeat prior claims.
+            from .contracts import AlasSemanticActionDeferred
+            raise AlasSemanticActionDeferred("未找到已核实的免费补给包，礼包列表滑动尚无语义映射，未滑动或购买")
         context = self._require_campaign_context()
         self._rebase_campaign_partial_route_if_proven(context)
         combat_ready = (

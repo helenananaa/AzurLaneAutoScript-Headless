@@ -62,7 +62,9 @@ class Portable {
     const child = spawn(path.join(this.home, 'runtime/worker/python.exe'), [
       '-I', '-S', '-B', '-X', 'utf8', path.join(this.root, 'resources/controller/scripts/python/portable_update.py'),
       this.root, this.ready.dest, this.ready.file.sha512, version, String(process.pid), restart ? '1' : '0',
-    ], { cwd: this.cache, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+    // On Windows a child in Node's kill-on-close job would die while it
+    // waits for this parent to release the executable and the app directory.
+    ], { cwd: this.cache, detached: true, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
     child.stdin.on('error', () => {})
     const lines = createInterface({ input: child.stdout })
     const abort = new AbortController()
