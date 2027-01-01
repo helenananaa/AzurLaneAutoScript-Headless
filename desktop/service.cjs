@@ -56,7 +56,7 @@ class Controller {
         this.failure ||= this.tail || '控制服务退出，退出码 ' + code
         if (this.started && !this.stopping) this.unexpectedExit()
       })
-      const deadline = Date.now() + 45000
+      const deadline = Date.now() + 240000
       while (!info) {
         if (this.closed || this.failure) throw new Error(this.failure)
         if (Date.now() > deadline) throw new Error('本机控制服务启动超时。')

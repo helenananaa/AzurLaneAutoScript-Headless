@@ -82,6 +82,33 @@ class DispatchObservationPorts:
                 return True
             raise
 
+    def _settled_storage_box_amount(self, oracle):
+        """Only re-observe a pending EN adjustment. Never repeat its input."""
+        previous = self._storage_box_adjustment
+        generation = previous.generation if previous is not None else 0
+        for attempt in range(9):
+            amount = oracle.storage_box_amount()
+            self._validate_storage_box_identity(amount)
+            if previous is None:
+                return oracle, amount
+            change = {'storage/box/amount/plus': 1, 'storage/box/amount/minus': -1}.get(previous.semantic_id)
+            if not change or amount.name != previous.item_name or amount.generation < generation:
+                break
+            if amount.generation > generation and amount.quantity == previous.quantity + change:
+                return oracle, amount
+            # EN can publish a newer frame with the old preview for several
+            # ticks. Its proof also binds the item, original stock, controls
+            # and input counter. A partial, replaced or skipped state fails.
+            if (not amount.proof or self._storage_box_amount_key != amount.proof[:-1]
+                    or amount.quantity != previous.quantity or amount.remaining_preview != previous.remaining_preview
+                    or self._storage_box_amount_observed is not None or attempt == 8):
+                break
+            generation = amount.generation
+            time.sleep(.12)
+            self._package_gate()
+            oracle = self._fresh_input_oracle()
+        raise SemanticGateClosed('storage box adjustment has not reached the expected quantity')
+
     def _validate_storage_box_identity(self, detail):
         candidate = getattr(self, '_storage_box_candidate', None)
         if candidate is None:
@@ -173,7 +200,8 @@ class DispatchObservationPorts:
                    for b in state.buttons):
                 if self._storage_box_equipment_receipt is not None:
                     return False
-                self._storage_box_equipment_observation(oracle)
+                if self._storage_box_equipment_observation(oracle, passive=True) is None:
+                    return False
                 targets = tuple(b for b in state.buttons if b.path ==
                     'OverlayCamera/Overlay/UIMain/ResolveEquipmentUI(Clone)/main/ok_btn')
                 return name == 'EQUIP_CONFIRM' and len(targets) == 1 and targets[0].actionable
@@ -198,7 +226,7 @@ class DispatchObservationPorts:
             return name == 'MATERIAL_CHECK'
         return None
 
-    def _storage_box_equipment_observation(self, oracle):
+    def _storage_box_equipment_observation(self, oracle, *, passive=False):
         equipment = oracle._retirement_equipment_state()
         receipt = getattr(self, '_storage_box_use_receipt', None)
         if (receipt is None or equipment.generation <= receipt.generation
@@ -207,15 +235,30 @@ class DispatchObservationPorts:
                 or sum(count for _, count in equipment.item_quantities) != self._storage_box_use_quantity):
             raise SemanticGateClosed('storage box equipment batch does not match confirmed box use')
         if self.oracle.fingerprint.package == 'com.YoStarEN.AzurLane':
-            from ...oracle.en_tech_pack import selected_gear
+            from ...oracle.en_tech_pack import progress_points_toast, selected_gear
             reward = self._storage_box_reward_receipt
             if (reward is not None and equipment.generation <= reward.generation
                     or self.oracle.input_dispatch_count != self._storage_box_dispatches
-                    or not self._storage_box_amount_key or not selected_gear(oracle, equipment)):
+                    or not self._storage_box_amount_key):
+                raise SemanticGateClosed('EN Tech Pack equipment has lost its owned operation')
+            if passive and reward is not None:
+                ui = oracle.read_ui_state()
+                if ui.generation == equipment.generation and progress_points_toast(ui):
+                    # Let ALAS take another screenshot. The click path still
+                    # rejects every foreign overlay, including this toast.
+                    return None
+            if not selected_gear(oracle, equipment):
                 raise SemanticGateClosed('EN Tech Pack gear does not match the confirmed batch')
         return equipment
 
     def _appear_priority(self, name):
+        if name in ("GOTO_MAIN", "GOTO_MAIN_WHITE", "RPG_HOME", "OS_CHECK"):
+            page = self._frame_or_live_observation_oracle()
+            if (page.observation_target_present("os/page/back")
+                    and page.observation_surface_present(ObservationSurface.RESET_SHOP)):
+                # Let ALAS handle the monthly exchange question through
+                # ui_additional() before it navigates the world underneath.
+                return False
         if (name in ('LOGIN_ANNOUNCE', 'LOGIN_ANNOUNCE_2')
                 and self._late_bulletin_leaving()):
             return False
@@ -1031,6 +1074,10 @@ class DispatchObservationPorts:
             # shell also proves the earlier MailWhite alias absent while a
             # task-list transition temporarily hides MISSION_CHECK.
             return False
+        if (name in ('DOSSIER_REWARD_CHECK', 'DOSSIER_REWARD_RECEIVE')
+                and self.oracle.observation_target_present('meta/dossier/sync/back')
+                and getattr(self.oracle, 'new_ship_reward_page_visible', lambda: False)()):
+            return False  # Only ALAS' ship-result handler owns the foreground.
         if (name in ('DOSSIER_REWARD_CHECK', 'DOSSIER_REWARD_RECEIVE')
                 and self.oracle.observation_target_present('meta/dossier/sync/back')
                 and self.oracle.award_info_page_visible()):

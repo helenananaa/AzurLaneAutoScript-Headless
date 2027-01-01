@@ -777,7 +777,8 @@ class ResearchAdapterPorts:
             raise SemanticGateClosed("research queue used outside ALAS research flow")
         if not self._action_ledger.allowed("research.start"):
             return 0
-        source = self._frame_or_live_observation_oracle()
+        # ALAS can ask for capacity immediately after closing a project.
+        source = self._current_or_refreshed_observation()
         if source.enabled("research/queue/enter"):
             # ALAS calls get_queue_slot() from its card page. The queue modal
             # is not open there, so read its five status marks from the same
@@ -1112,7 +1113,22 @@ class ResearchAdapterPorts:
                 # cannot close the panel or repeat an input without progress.
                 return self._confirm_research_queue_entry(receipt)
             if name == "RESEARCH_DETAIL_QUIT":
-                return self.oracle.click("research/detail/root")
+                target = "research/detail/root"
+                prior = context.navigation_receipts.get(target)
+                if prior is not None:
+                    # ALAS can request the same exit twice after it fills the
+                    # queue. A later card selection clears this receipt. Never
+                    # issue another tap while a previous exit is in flight.
+                    reader = self._fresh_input_oracle()
+                    state = reader.read_state()
+                    if (state.generation > prior.generation and not reader.exists(target)
+                            and reader.research_page_visible()
+                            and not reader._blocking_rules(state, "research/page/back")):
+                        return prior
+                    raise SemanticGateClosed("research detail exit has no verified card-page result")
+                receipt = self.oracle.click(target)
+                context.navigation_receipts[target] = receipt
+                return receipt
             if name == "RESEARCH_START":
                 detail = self.oracle.research_detail_state()
                 if (

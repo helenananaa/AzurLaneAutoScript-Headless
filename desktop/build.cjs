@@ -15,6 +15,8 @@ function run(command, ...args) {
 
 run(process.execPath, process.env.npm_execpath, '--prefix', '../webui', 'run', 'build')
 run('python', '-B', '../scripts/python/build_desktop.py')
+const host = path.join(__dirname, 'stage/host/python.exe')
+run(host, '-I', '-X', 'utf8', '-B', '../scripts/python/build_desktop_components.py')
 run(process.execPath, require.resolve('electron-builder/cli.js'), '--win', 'nsis', '--x64',
   '--publish', 'never', '--config.extraMetadata.version=' + version, '--config.directories.output=release/' + version)
 const read = name => fs.readFileSync(path.join(release, name))
@@ -23,6 +25,15 @@ if (feed.version !== version || feed.files.length !== 1 || feed.files[0].url !==
     feed.files[0].sha512 !== createHash('sha512').update(read(exe)).digest('base64')) {
   throw new Error('Update metadata does not match this installer')
 }
-const hashes = [exe, exe + '.blockmap', 'latest.yml'].map(name =>
-  createHash('sha256').update(read(name)).digest('hex') + '  ' + name + '\n')
-fs.writeFileSync(path.join(release, 'SHA256SUMS'), hashes.join(''))
+run(host, '-I', '-X', 'utf8', '-B', '../scripts/python/build_desktop_components.py', '--export')
+
+const portable = 'ALAS-Headless-' + version + '-x64-portable.zip'
+feed.portable = {
+  url: portable,
+  size: fs.statSync(path.join(release, portable)).size,
+  sha512: createHash('sha512').update(read(portable)).digest('base64'),
+}
+fs.writeFileSync(path.join(release, 'latest.yml'), yaml.dump(feed, { lineWidth: -1 }))
+const sums = read('SHA256SUMS').toString('ascii').replace(/^[a-f0-9]{64}  latest\.yml$/m,
+  createHash('sha256').update(read('latest.yml')).digest('hex') + '  latest.yml')
+fs.writeFileSync(path.join(release, 'SHA256SUMS'), sums)

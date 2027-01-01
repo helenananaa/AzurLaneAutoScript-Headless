@@ -1317,8 +1317,9 @@ class SessionTasksPorts:
 
     def storage_box_amount_quantity(self):
         adapter = self.open()
-        amount = adapter._frame_or_live_observation_oracle().storage_box_amount()
-        adapter._validate_storage_box_identity(amount)
+        # A final native quantity read must see the accepted +/- transition
+        # before ALAS computes another multi-click from a stale preview.
+        _, amount = adapter._settled_storage_box_amount(adapter._frame_or_live_observation_oracle())
         adapter._storage_box_amount_observed = amount.name, amount.quantity
         if amount.proof:
             adapter._storage_box_amount_key = amount.proof[:-1]

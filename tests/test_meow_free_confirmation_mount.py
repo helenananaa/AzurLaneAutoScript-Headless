@@ -75,3 +75,22 @@ def test_unrelated_or_invalid_close_refusal_is_not_swallowed(error, monkeypatch)
     with pytest.raises(type(error)):
         adapter.buy_meowfficer_boxes(count)
     assert oracle.click_calls == ['meowfficer/buy/enter', 'meowfficer/buy/submit']
+
+
+@pytest.mark.parametrize("bad_delta", [True, False])
+def test_purchase_with_lingering_reward_does_not_repeat_input(monkeypatch, bad_delta):
+    adapter, oracle, count, after = transaction(budget=1, bad_postcondition=bad_delta)
+    before = next(oracle.meowfficer_dock_state.side_effect)
+    oracle.meowfficer_dock_state = Mock(side_effect=[
+        before, SemanticGateClosed("result"), SemanticGateClosed("still visible"), after])
+    oracle.enabled = lambda key: key == "reward/award-info/close"
+    monkeypatch.setattr("alas_headless.adapter.semantic.meowfficer.time.sleep", lambda _: None)
+    if bad_delta:
+        with pytest.raises(SemanticGateClosed, match="coin postcondition"):
+            adapter.buy_meowfficer_boxes(count)
+    else:
+        assert adapter.buy_meowfficer_boxes(count) is after
+    assert oracle.click_calls == [
+        "meowfficer/buy/enter", "meowfficer/buy/add", "meowfficer/buy/add",
+        "meowfficer/buy/submit", "reward/award-info/close"]
+    assert adapter._action_ledger.remaining("shop.purchase") == 0

@@ -39,7 +39,7 @@ ALAS Headless uses ANGLE NULL to skip scene rendering while the Azur Lane client
 
 ## Quick start
 
-**Windows x64 desktop** builds appear on [GitHub Releases](https://github.com/helenananaa/AzurLaneAutoScript-Headless/releases) as `ALAS-Headless-<version>-x64.exe`. The app bundles the production WebUI and local controller and reuses your profiles and devices. It downloads stable updates automatically. Stop your tasks and choose Install and restart in the application menu. [Build and release guide (Chinese)](docs/desktop-release.zh-CN.md)
+**Windows x64 desktop** builds are available from [GitHub Releases](https://github.com/helenananaa/AzurLaneAutoScript-Headless/releases). Starting with 0.2.0, choose the installer or extract the full portable ZIP. Both include the controller, ALAS, Python, ANGLE NULL, and the ARM64 observer for the EN client. Connect your MuMu Android 15 instance, enable headless mode, and select the intended profile and server. Stable updates apply after tasks stop and you exit. [Installation and update guide (Chinese)](docs/desktop-release.zh-CN.md)
 
 > [!IMPORTANT]
 > **One-click setup simplifies installation, but it cannot guarantee that the game will run on your device.** In our MuMu 6.8.21.0 tests, the Android 12 instances could not provide continuous game state. After copying them to Android 15 on the same PC, we could reach port and collect rewards. [Test report](docs/mumu-system-angle-20261223.zh-CN.md)

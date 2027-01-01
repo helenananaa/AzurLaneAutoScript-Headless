@@ -20,13 +20,14 @@ const missing: Record<Source, string> = {
 
 export function SourceRow({ kind, store, optional }: { kind: Source; store: SetupStore; optional?: boolean }) {
   const { data: { assets }, busy, run } = store
+  const bundled = assets.desktopVersion && (kind === 'observer' || kind === 'mumuGuest')
   return <div className="setup-source">
     <div className={'source-icon' + (assets[kind] ? ' found' : '')}>
       {assets[kind] ? <Check size={15} /> : <FolderOpen size={15} />}
     </div>
     <div><strong>{fileLabels[kind]}{optional && <small>可选</small>}</strong>
-      <span className="muted">{assets[kind] ? assets.files[kind] : missing[kind]}</span></div>
-    {!(store.hostId && ['adb','sdk','kvm','mumu','mumuGuest','mirror'].includes(kind))&&<button type="button" className="text-button" disabled={busy} onClick={() => void run({ action: 'pick', kind })}>
+      <span className="muted">{bundled ? '桌面版内置 · 随版本更新' : assets[kind] ? assets.files[kind] : missing[kind]}</span></div>
+    {!bundled && !(store.hostId && ['adb','sdk','kvm','mumu','mumuGuest','mirror'].includes(kind))&&<button type="button" className="text-button" disabled={busy} onClick={() => void run({ action: 'pick', kind })}>
       {store.hostId?'上传':assets[kind] ? '更换' : '选择'}<ChevronRight size={14}/>
     </button>}
   </div>
@@ -53,9 +54,9 @@ export function RuntimeRow({ store }: { store: SetupStore }) {
   const ready = assets.alas && assets.python
   return <div className="setup-source">
     <div className={'source-icon' + (ready ? ' found' : '')}>{ready ? <Check size={15}/> : <RefreshCw size={15}/>}</div>
-    <div><strong>ALAS 运行环境</strong><span className="muted">{ready ? '已找到 ALAS 和 Python' : '自动配置 ALAS、Python 和依赖'}</span></div>
+    <div><strong>ALAS 运行环境</strong><span className="muted">{assets.desktopVersion ? `内置 ${assets.desktopVersion} · ALAS 和 Python 随桌面版更新` : ready ? '已找到 ALAS 和 Python' : '自动配置 ALAS、Python 和依赖'}</span></div>
     <button type="button" className="text-button" disabled={busy} onClick={() => void run({ action: 'prepare' })}>
-      {ready ? '检查' : '准备环境'}<ChevronRight size={14}/>
+      {assets.desktopVersion ? '修复环境' : ready ? '检查' : '准备环境'}<ChevronRight size={14}/>
     </button>
   </div>
 }

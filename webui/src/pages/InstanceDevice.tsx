@@ -168,7 +168,7 @@ export function DevicePage({store,refreshing,setup}:{store:SetupStore;refreshing
             {tool('mirror')}{!m.login && primary!=='login' && tool('login')}
           </div></div>}
           {on && !m.login && <div className="device-command"><span>游戏与资源</span><div className="device-actions">
-            {data.assets.linux && m.supported && !m.null && tool('prepare')}
+            {(data.assets.linux || system && data.assets.desktopVersion) && m.supported && !m.null && !restore && tool('prepare')}
             {restore && tool('installGame')}
             {extras.filter(x=>['importGame','resources'].includes(x)&&x!==primary).map(tool)}
             {canReuse && (!preferCopy||upgrade) && copy}

@@ -155,3 +155,39 @@ def test_native_update_owns_all_new_frames_and_its_timeout(case):
     if case != 'recovered':
         host._update_view_data.assert_not_called()
     assert not backend.taps and not backend.swipes
+
+
+def test_native_walk_watchdog_uses_only_advancing_confirmed_cells(monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "module.map.map_base", NS(location_ensure=lambda shape: shape))
+    oracle = Mock()
+    def frame(gen, cell):
+        return NS(current_fleet=1, generation=gen, fleet_cells=((1, cell), (2, "D1")))
+    oracle.operation_siren_map_geometry.side_effect = [
+        frame(29165, "E3"), frame(29165, "E4"), SemanticGateClosed("between"),
+        frame(29166, "E3"), frame(29167, "E4")]
+    adapter = NS(_frame_or_live_observation_oracle=lambda: oracle)
+    session = NS(open=lambda: adapter)
+
+    class Camera:
+        device = NS(semantic_adapter=session)
+        zone = NS(cn="西大陆架D", shape=(7, 12))
+        _load_semantic_os_view = _update_view = Mock()
+        def get_walk_counter(self):
+            raise AssertionError("unexpected pixel access")
+
+    original = Camera.get_walk_counter
+    camera = Camera()
+    slot = bind_semantic_session(session)
+    token = _current_task.set("opsi_explore")
+    try:
+        with installed_opsi_camera(Camera, session, RuntimeError, {"command": "opsi_explore"}):
+            first = camera.get_walk_counter()
+            for _ in range(3):
+                assert camera.get_walk_counter() == first
+            assert camera.get_walk_counter() != first
+        assert Camera.get_walk_counter is original
+        oracle.operation_siren_map_geometry.assert_called_with("西大陆架D", rows=13, columns=8)
+    finally:
+        _current_task.reset(token)
+        reset_semantic_session(slot)

@@ -63,6 +63,29 @@ def inventory(generation=10, change=None, *, en=True):
     return b, r
 
 
+@pytest.mark.parametrize('case', ['expired', 'leased', 'foreign'])
+def test_sample_scan_reacquires_only_an_expired_inventory_frame(case):
+    from unittest.mock import Mock
+    from alas_headless import AlasSemanticAdapter, AlasSemanticSession
+
+    b, frozen = inventory(change='wrong-icon' if case == 'foreign' else None)
+    _, live = inventory(change='split')
+    live.operation_siren_sample_buttons = Mock(side_effect=AssertionError('live split read'))
+    lease = [None if case == 'expired' else frozen]
+    refresh = Mock(side_effect=lambda: lease.__setitem__(0, frozen))
+    adapter = AlasSemanticAdapter(live, lambda: None, frame_observation_oracle=lambda: lease[0],
+                                  input_frame_refresher=refresh)
+    session = AlasSemanticSession.__new__(AlasSemanticSession)
+    session.open = lambda: adapter
+    if case == 'foreign':
+        with pytest.raises(SemanticReadUnavailable):
+            session.operation_siren_sample_buttons('TEMPLATE_STORAGE_OFFENSE')
+    else:
+        assert session.operation_siren_sample_buttons('TEMPLATE_STORAGE_OFFENSE') == ()
+    assert refresh.call_count == int(case == 'expired')
+    assert not b.taps and not b.swipes
+
+
 def test_map_coordinate_is_not_a_logger_or_abyssal_checkout():
     b, r = inventory()
     assert r.operation_siren_storage_loggers_absent()

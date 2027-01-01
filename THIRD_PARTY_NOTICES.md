@@ -13,7 +13,7 @@ Copyright remains with the respective contributors.
 ## AzurLaneAutoScript (ALAS)
 
 - Upstream: <https://github.com/LmeSzinc/AzurLaneAutoScript>
-- Pinned integration commit: `81ccf63b4540f00241628c82a58c02c7a2bb11af`
+- Pinned integration commit: `d6b0e87e0ae7783231e72d7b3a283f951fc37928`
 - Upstream license: GNU General Public License v3.0
 - Editable integration surface: `integration/alas/series/*.patch` ordered by
   `integration/alas/series/series.json`
@@ -22,8 +22,10 @@ Copyright remains with the respective contributors.
 
 The integration patch series modifies and contains context from GPL-covered ALAS
 source. It is distributed under `GPL-3.0-only`. This repository does not
-contain a complete ALAS checkout; users obtain ALAS from its upstream project
-and apply the pinned patch explicitly.
+contain a complete ALAS checkout. Desktop releases starting at 0.2.0 include
+the patched scheduler source, campaigns, configuration metadata and deployment
+templates. They omit the upstream game artwork and runtime accounts. The
+release tag supplies the controller, build scripts, patches and dependency locks.
 
 ## AzurPilot terminal UI
 
@@ -70,11 +72,26 @@ Those directories contain patches for, or source intended to be placed into,
 ANGLE and retain ANGLE's BSD license and copyright notices. The root GPL
 license does not replace those file-specific terms.
 
-No built ANGLE APK is tracked or distributed by this source repository. A
-future binary distribution must preserve the notices for ANGLE and every
-third-party component included in that particular build; this single ANGLE
-license file is not a substitute for the complete notice bundle produced from
-the pinned checkout.
+The source tree does not track compiled Android binaries. Windows 0.2.0
+distributes the x86_64 ANGLE NULL APK and the ARM64 EGL observer built with
+Android NDK 23.1.7779620. The exact input hashes and observer revision are in
+[ANGLE notices](LICENSES/desktop/ANGLE-NULL.txt) along with notices from the
+pinned GN build graph. See also the [NDK notices](LICENSES/desktop/Android-NDK-NOTICE.txt).
+The ARM64 implementation is in `overlays/mumu/GuestEgl.cpp` and
+`overlays/angle-g3/`, built by `scripts/python/build_mumu_egl.py`. No MuMu
+system libraries, game code or installation-specific device disk is distributed.
+
+## Windows desktop packages
+
+The installer, portable archive and runtime archive include a generated
+`THIRD-PARTY-NOTICES.txt` for the packaged dependencies. Electron and Chromium
+license files are also in the application directory. Additional license files
+remain in Python package metadata. The supplemental notices for wheels and npm
+packages that omit license text are kept in `LICENSES/desktop/`. The desktop
+build uses the CPython 3.11.18 standalone distribution, the AutoScriptCore
+revision pinned in `scripts/python/bootstrap_alas_webui.py` and the locked
+desktop and WebUI dependencies. The emulator supplies ADB. The build removes
+bundled third-party device agents, ADB binaries and unused video capture codecs.
 
 ## Unity
 

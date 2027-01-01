@@ -7,6 +7,20 @@ def test_pinned_and_calendar_countdown_labels(text, days):
     assert OpsiGlobeOracle._globe_reset_days(text) == days
 
 
+@pytest.mark.parametrize("hour", ["0", "00", "23"])
+def test_english_calendar_label_is_not_a_duration(hour):
+    label = f"Operation Siren resets tomorrow at   {hour}"
+    assert OpsiGlobeOracle._globe_reset_days(label, en=True) == 1
+    with pytest.raises(SemanticGateClosed):
+        OpsiGlobeOracle._globe_reset_days(label)
+
+
+@pytest.mark.parametrize("hour", ["24", "01:30", "?", "-1", "0 hours", ""])
+def test_unknown_english_reset_times_remain_closed(hour):
+    with pytest.raises(SemanticGateClosed):
+        OpsiGlobeOracle._globe_reset_days(f"Operation Siren resets tomorrow at {hour}", en=True)
+
+
 def test_english_globe_countdown_is_scoped():
     label = "Operation Siren resets in   11   day(s)"
     assert OpsiGlobeOracle._globe_reset_days(label, en=True) == 11

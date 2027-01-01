@@ -14,7 +14,8 @@
 
 | 场景 | 操作 |
 | --- | --- |
-| Windows 本机 | 在项目根目录运行 `.\ALAS-Web.cmd`。源码版检查 Git、PowerShell 7、uv 或 Python 3.11。缺少预构建 WebUI 时还需 Node.js 22.12+ 和 npm。[首次使用](operator-webui.zh-CN.md#第一次使用) |
+| Windows x64 桌面版 | 优先选择 [完整安装包或免安装 ZIP](desktop-release.zh-CN.md)。0.2.0 起内置 ALAS、Python、ANGLE NULL 和美服 ARM64 组件。使用已有 MuMu Android 15 时由多开器提供 ADB。 |
+| Windows 本机源码版 | 在项目根目录运行 `.\ALAS-Web.cmd`。源码版检查 Git、PowerShell 7、uv 或 Python 3.11。缺少预构建 WebUI 时还需 Node.js 22.12+ 和 npm。[首次使用](operator-webui.zh-CN.md#第一次使用) |
 | x86_64 Linux 本机 | 检查 Bash、Git、Python 3、uv 和前端构建依赖，在项目根目录运行 `bash ALAS-Linux.sh`。本地交互登录需要桌面和 scrcpy。[独立启动](remote-linux.zh-CN.md#独立在-linux-上启动) |
 | Windows 管理 WSL 或远程 Linux | 用「实例管理 → 添加主机」，选择本机 WSL 或用户指定的 SSH 主机。由用户核对指纹，在本机完成认证。使用现有服务或按[部署指南](remote-linux.zh-CN.md)准备执行端。不要把控制台和 ADB 暴露到公网。 |
 

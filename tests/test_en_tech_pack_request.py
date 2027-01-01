@@ -5,8 +5,8 @@ import pytest
 
 from alas_headless import AlasSemanticSession, SemanticGateClosed
 from alas_headless.oracle.en_inventory import RETIRE
-from alas_headless.oracle.en_tech_pack import EQUIPMENT_ROOT, ROOT, quantity
-from tests.test_en_tech_pack_information import DESCRIPTION, grid, panel
+from alas_headless.oracle.en_tech_pack import EQUIPMENT_ROOT, ROOT, inherited_gear, quantity
+from tests.test_en_tech_pack_information import DESCRIPTION, grid, panel, verify_startup
 from tests.test_game_tips_loading_presence import host
 from tests.test_storage_box_native_request import native
 
@@ -96,9 +96,53 @@ def equipment_page(n, confirmation=False, change=None):
     return b
 
 
+def progress_notification(page):
+    prefix = 'OverlayCamera/Overlay/UIOverlay/ToastUI(Clone)/container/crusing_pt_tpl(Clone)/'
+    for path, text in [('info/pt', '+60'), ('info/name', 'Progress Pts')]:
+        page.ui['texts'].append(dict(page.ui['texts'][0], path=prefix + path, text=text))
+    for path, sprite in [('PointIcon', 'battlepass_pt'), ('BG', 'bg')]:
+        page.ui['images'].append(dict(page.ui['images'][0], path=prefix + path, sprite=sprite))
+    page.ui.update(text_count=len(page.ui['texts']), image_count=len(page.ui['images']))
+    return page
+
+
+def test_inherited_selection_is_a_read_only_restart_identity():
+    b, r, _ = grid()
+    def key(page, generation):
+        publish(b, page, generation)
+        return inherited_gear(r, r.read_state(), r.read_ui_state())
+
+    before = key(equipment_page(8), 2600)
+    assert before and key(equipment_page(8), 2602) == before
+    assert key(equipment_page(7), 2604) != before
+    assert not key(equipment_page(8, change='higher-rarity'), 2605)
+    assert not key(equipment_page(8, change='partial'), 2606)
+    assert not key(progress_notification(equipment_page(8)), 2607)
+    assert not key(equipment_page(8, confirmation=True), 2608)
+    assert not b.taps
+
+
+@pytest.mark.parametrize('case', ['stable', 'changed-stack', 'same-generation', 'toast', 'destroy'])
+def test_selection_can_only_restart_with_two_matching_frames(monkeypatch, case):
+    b, first, _ = grid()
+    c, second, _ = grid()
+    publish(b, equipment_page(8), 2600)
+    after = equipment_page(7 if case == 'changed-stack' else 8, confirmation=case == 'destroy')
+    if case == 'toast':
+        progress_notification(after)
+    publish(c, after, 2600 if case == 'same-generation' else 2602)
+    if case == 'stable':
+        report = verify_startup(monkeypatch, first, second)
+        assert report['mode'] == 'restart' and report['inherited'] == 'storage-gear-selection'
+    else:
+        with pytest.raises((RuntimeError, SemanticGateClosed)):
+            verify_startup(monkeypatch, first, second)
+    assert not b.taps and not c.taps
+
+
 @pytest.mark.parametrize('case', [
     'ok', 'partial', 'higher-rarity', 'other-reward', 'missing-title', 'new-panel', 'different-cell',
-    'wrong-preview', 'wrong-gear',
+    'wrong-preview', 'wrong-gear', 'progress-toast', 'unknown-toast',
     'rewards', 'foreign-input', 'superseded-reward', 'stale-reward', 'same-gear-frame', 'lost-reward',
 ])
 def test_approved_quantity_handoff(monkeypatch, case):
@@ -131,6 +175,7 @@ def test_approved_quantity_handoff(monkeypatch, case):
             return
         assert a.click('BOX_AMOUNT_CONFIRM').quantity == 8
         if case in ('rewards', 'foreign-input', 'superseded-reward', 'stale-reward',
+                    'progress-toast', 'unknown-toast',
                     'same-gear-frame', 'lost-reward'):
             award = host(fixture='storage-equipment-disassembly-award-20261027.json')[0]
             publish(b, award, 2508 if case == 'stale-reward' else 2590)
@@ -163,6 +208,22 @@ def test_approved_quantity_handoff(monkeypatch, case):
             assert not a.appear('GET_ITEMS_1')
             with pytest.raises(SemanticGateClosed):
                 a.click('MATERIAL_ENTER')
+            if case in ('progress-toast', 'unknown-toast'):
+                notice = progress_notification(equipment_page(8))
+                if case == 'unknown-toast':
+                    notice.ui['texts'][-1]['text'] = 'Unknown'
+                publish(b, notice, 2595)
+                if case == 'progress-toast':
+                    for name in ('BOX_USE', 'EQUIP_CONFIRM', 'EQUIP_CONFIRM_2'):
+                        assert not a.appear(name)
+                else:
+                    with pytest.raises(SemanticGateClosed):
+                        a.appear('BOX_USE')
+                with pytest.raises(SemanticGateClosed):
+                    a.click('EQUIP_CONFIRM')
+                assert len(b.taps) == 11 and counts == {'storage.box_use': 8}
+                if case == 'unknown-toast':
+                    return
             if case == 'superseded-reward':
                 r.click('reward/award-info/close')
             if case in ('same-gear-frame', 'superseded-reward'):
@@ -189,7 +250,7 @@ def test_approved_quantity_handoff(monkeypatch, case):
         assert a.appear('EQUIP_CONFIRM_2')
         a.click('EQUIP_CONFIRM_2')
         assert counts == {'storage.box_use': 8, 'storage.disassemble': 8}
-        if case == 'rewards':
+        if case in ('rewards', 'progress-toast'):
             publish(b, award, 2620)
             assert a.appear('GET_ITEMS_1')
             a.click('MATERIAL_ENTER')
@@ -210,3 +271,53 @@ def test_incomplete_order_cannot_be_inherited_or_confirmed(change):
         reader.click_storage_box_amount('confirm', expected_name='T1 Eagle Tech Pack',
                                         expected_rarity=1, expected_quantity=1)
     assert not b.taps
+
+
+@pytest.mark.parametrize('case', ['plus', 'minus', 'last', 'stuck', 'skipped', 'foreign', 'same-frame',
+                                  'new-panel', 'different-cell', 'preview', 'no-hit', 'result'])
+def test_delayed_adjustment_is_observed_before_any_next_tech_pack_action(monkeypatch, case):
+    from types import SimpleNamespace
+    from alas_headless.adapter.semantic import dispatch_observation
+    from alas_headless.oracle import en_inventory
+
+    monkeypatch.setattr(en_inventory, 'native_schedule', lambda: True)
+    b, reader, adapter = grid()
+    session = AlasSemanticSession.__new__(AlasSemanticSession)
+    session.open = lambda: adapter
+    adapter._fresh_input_oracle = lambda: reader
+    start, target = (2, 1) if case == 'minus' else (1, 2)
+    with native(adapter) as counts:
+        selected = session.storage_box_candidate(1).for_requested_quantity(1 if case == 'minus' else 8)
+        publish(b, grid()[0], 1920)
+        session.click(selected)
+        publish(b, panel()[0], 2476)
+        assert adapter.appear('BOX_USE')
+        publish(b, panel()[0], 2480)
+        adapter.click('BOX_USE')
+        publish(b, amount_page(start), 2500)
+        assert session.storage_box_amount_quantity() == start
+        receipt = adapter.click('AMOUNT_MINUS' if case == 'minus' else 'AMOUNT_PLUS')
+        assert receipt.quantity == start and len(b.taps) == 3
+        publish(b, amount_page(start), 2503)
+        reads = []
+
+        def settle(delay):
+            reads.append(delay)
+            assert len(b.taps) == 3  # No second adjustment while the value is unchanged.
+            if case == 'foreign':
+                reader._mark_input_dispatched()
+            value = {'stuck': start, 'skipped': 3}.get(case, target)
+            publish(b, amount_page(value, case), 2503 if case == 'same-frame' else 2503 + len(reads))
+
+        monkeypatch.setattr(dispatch_observation, 'time', SimpleNamespace(sleep=settle))
+        if case == 'plus':
+            assert adapter.click('AMOUNT_PLUS').quantity == 2
+            assert len(b.taps) == 4 and len(reads) == 1
+        elif case in ('last', 'minus'):
+            assert session.storage_box_amount_quantity() == target
+            assert len(b.taps) == 3 and len(reads) == 1
+        else:
+            with pytest.raises(SemanticGateClosed):
+                adapter.click('AMOUNT_PLUS')
+            assert len(b.taps) == 3 and len(reads) == (8 if case == 'stuck' else 1)
+        assert not counts

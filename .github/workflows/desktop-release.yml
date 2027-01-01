@@ -4,12 +4,48 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      draft_id:
+        description: "Optional unpublished candidate to verify on clean Windows (never publishes)"
+        type: string
+        required: false
+      checksums_sha256:
+        description: "Expected SHA-256 of the candidate SHA256SUMS (required with draft_id)"
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 jobs:
+  verify-candidate:
+    if: github.event_name == 'workflow_dispatch' && inputs.draft_id != '' && github.repository == 'helenananaa/AzurLaneAutoScript-Headless'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    # GitHub restricts reading unpublished assets to users with push access.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.11'
+      - name: Fetch only the unpublished files matching this commit and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+          SUMS_SHA: ${{ inputs.checksums_sha256 }}
+        run: python -B desktop/test/download_candidate.py
+      - name: Test the actual installer, portable upgrade and offline repair without development tools
+        env:
+          ALAS_TEST_RUNNER: ${{ runner.environment }}
+        run: python -Bu desktop/test/qualify.py "$env:RUNNER_TEMP/candidate" --nsis
+
   build:
+    # v0.2.0 is promoted only from its verified draft. Later tags reuse that pair.
+    if: (github.event_name == 'push' && github.ref_name != 'v0.2.0') || (github.event_name == 'workflow_dispatch' && inputs.draft_id == '')
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -39,6 +75,13 @@ jobs:
       - run: npm ci --prefix desktop
       - run: node desktop/node_modules/electron/install.js
       - run: npm test --prefix desktop
+      - name: Reuse the qualified Android pair (builder verifies pinned hashes)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.2.0 --repo "$env:GITHUB_REPOSITORY" --dir runtime/inputs --pattern angle-null-x86_64.apk --pattern mumu-arm64-egl.so
+          if ($LASTEXITCODE) { throw 'Could not fetch the pinned components' }
       - name: Build local NSIS installer and verify update metadata
         env:
           CSC_LINK: ${{ github.event_name == 'push' && secrets.WIN_CSC_LINK || '' }}
@@ -47,6 +90,10 @@ jobs:
         run: npm run build --prefix desktop
       - name: Launch isolated controller and exercise NSIS update downloads
         run: npm run smoke --prefix desktop
+      - name: Validate portable update, offline bootstrap and clean installation
+        env:
+          ALAS_TEST_RUNNER: ${{ runner.environment }}
+        run: python -Bu desktop/test/qualify.py "desktop/release/$env:ALAS_DESKTOP_VERSION" --nsis
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64
@@ -55,6 +102,11 @@ jobs:
           path: |
             desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/*.exe
             desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/*.exe.blockmap
+            desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/*.zip
+            desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/*.apk
+            desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/*.so
+            desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/THIRD-PARTY-NOTICES.txt
+            desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/components.json
             desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/latest.yml
             desktop/release/${{ env.ALAS_DESKTOP_VERSION }}/SHA256SUMS
 
@@ -88,5 +140,7 @@ jobs:
             echo "Refusing to replace $latest with $tag"
             exit 1
           fi
-          gh release create "$tag" --verify-tag --generate-notes --latest \
-            "$exe" "$exe.blockmap" latest.yml SHA256SUMS
+          assets=("$exe" "$exe.blockmap" "${exe%.exe}-portable.zip" latest.yml SHA256SUMS
+                  components.json runtime-windows-x64.zip angle-null-x86_64.apk mumu-arm64-egl.so THIRD-PARTY-NOTICES.txt)
+          for asset in "${assets[@]}"; do test -s "$asset"; done
+          gh release create "$tag" --verify-tag --generate-notes --latest "${assets[@]}"

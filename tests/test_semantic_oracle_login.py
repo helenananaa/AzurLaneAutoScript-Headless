@@ -244,6 +244,47 @@ class SemanticOracleTests(SemanticOracleTestsSupport, unittest.TestCase):
             oracle.click("login/update/download")
         self.assertEqual(backend.taps, [(640, 360)])
 
+    def test_minimum_resource_download_requires_complete_wifi_prompt(self):
+        dialog = "OverlayCamera/Overlay/UIMain/DialogPanel/dialog/"
+        prompt = (
+            "您当前处于Wi-Fi下载环境下\n最小资源包需要下载88MB的文件，是否继续下载？\r\n"
+            "下载完成后，剩余基础资源213.1KB将在游玩过程中自动下载，可前往设置-资源-资源管理界面查看下载进度"
+        )
+        backend = FakeBackend([
+            make_button("exit_button", dialog + "exit_button", raycast_top=None),
+            make_button("action_button", dialog + "action_button", raycast_top=True),
+        ])
+        backend.ui = make_ui([
+            make_text(prompt, dialog + "content/Text"),
+            make_text("正在下载资源配置文件:splitpack/group_default_res",
+                      "OverlayCamera/Overlay/UIMain/UpdatePanel/progressInfo"),
+        ])
+        oracle = make_oracle(backend)
+        for invalid in (
+            prompt.replace("Wi-Fi", "移动网络"),
+            prompt.replace("最小资源包", "完整资源包"),
+            prompt.replace("88MB", "0MB"),
+            prompt.replace("213.1KB", "未知"),
+            prompt.split("\r")[0],
+            prompt + "是否购买资源？",
+        ):
+            with self.subTest(invalid=invalid):
+                backend.ui["texts"][0]["text"] = invalid
+                self.assertFalse(oracle.login_update_download_available())
+                self.assertFalse(oracle.login_update_in_progress())
+                self.assertFalse(oracle._login_update_seen)
+                with self.assertRaises(SemanticGateClosed):
+                    oracle.click("login/update/download")
+        backend.ui["texts"][0]["text"] = prompt
+        backend.buttons["buttons"][1]["raycast_top"] = False
+        self.assertFalse(oracle.login_update_download_available())
+        backend.buttons["buttons"][1]["raycast_top"] = True
+        self.assertFalse(backend.taps)
+        self.assertTrue(oracle.login_update_download_available())
+        self.assertFalse(oracle.login_update_in_progress())
+        self.assertEqual(oracle.click("login/update/download").path, dialog + "action_button")
+        self.assertEqual(len(backend.taps), 1)
+
     def test_login_update_progress_uses_exact_typed_status(self):
         backend = FakeBackend([])
         backend.ui = make_ui(

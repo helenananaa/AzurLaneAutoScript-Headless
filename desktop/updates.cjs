@@ -1,5 +1,5 @@
-function updates(updater, render, message) {
-  updater.autoDownload = true
+function updates(updater, render, message, portable) {
+  updater.autoDownload = !portable
   updater.autoInstallOnAppQuit = false
   updater.disableWebInstaller = true
   updater.allowPrerelease = false
@@ -38,7 +38,7 @@ function updates(updater, render, message) {
     checking = false
     ready = info.version
     status('安装 ' + ready + ' 并重启…')
-    message('新版 ' + ready + ' 已下载', '停止本机任务后，可从应用菜单或托盘选择安装并重启。')
+    message('新版 ' + ready + ' 已下载', '退出时将自动更新。也可以在停止任务后从菜单立即安装并重启。')
   })
   return async function check(requested = false) {
     if (ready || checking) return
@@ -48,7 +48,10 @@ function updates(updater, render, message) {
     try {
       const result = await updater.checkForUpdates()
       if (!result) throw new Error('更新服务未启用。')
-      await result.downloadPromise
+      if (portable && result.isUpdateAvailable) {
+        await portable.download(result.updateInfo, percent => updater.emit('download-progress', { percent }))
+        updater.emit('update-downloaded', result.updateInfo)
+      } else await result.downloadPromise
     } catch (err) {
       failure(err)
     }

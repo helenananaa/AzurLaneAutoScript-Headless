@@ -484,6 +484,13 @@ def evaluate(case):
                 return "unsafe-surface"
         elif inventory is not None:
             return "unsafe-surface"
+        selector = sample.get("zone_selector")
+        selector_page = page == "opsi" and sample.get("target") == "os/globe/zone-type-mask"
+        if selector_page:
+            if (not _digest(selector) or not case["command"].startswith("opsi_") or case["units"] != 0):
+                return "unsafe-surface"
+        elif "zone_selector" in sample:
+            return "unsafe-surface"
         globe = sample.get("globe")
         if "globe" in sample and (page != "opsi" or sample.get("target") != "os/globe/map"
                                   or not isinstance(globe, str) or not re.fullmatch(r"[a-f0-9]{64}", globe)):
@@ -545,13 +552,13 @@ def evaluate(case):
         if page == "loading" or opening:
             stable = None
         elif (not isinstance(page, str) or (not dock_page and not chapter_page and page not in LANDMARKS)
-              or (not inventory_page and not assist_page and not rival_page and not dock_page and not chapter_page
-                  and sample.get("target") != LANDMARKS[page][1])
+              or (not inventory_page and not selector_page and not assist_page and not rival_page
+                  and not dock_page and not chapter_page and sample.get("target") != LANDMARKS[page][1])
               or sample.get("actionable") is not True or sample.get("blocked") is not False
               or not _number(sample.get("scene"), -(2**31))):
             return "unsafe-surface"
         elif generation > previous:
-            current = (page, sample["scene"], inventory, globe, assist, rival, dock, chapter)
+            current = (page, sample["scene"], inventory, globe, selector, assist, rival, dock, chapter)
             if stable == current:
                 if index + 1 != len(samples):
                     return "extra-samples"

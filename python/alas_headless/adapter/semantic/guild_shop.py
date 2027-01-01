@@ -336,9 +336,20 @@ def refresh_guild_shop(adapter):
                 or reader._blocking_rules(state, 'shop/home')
                 or not reader._munitions_page_visible_from_states(state, ui)):
             continue
-        if (reader.shop_currency_balance('GuildCoins') == balance - 50
-                and reader._other_balances(ui, ROOT) == resources
-                and not reader.guild_shop_offers_match(reader.general_shop_items(), before_items)):
+        if (reader.shop_currency_balance('GuildCoins') != balance - 50
+                or reader._other_balances(ui, ROOT) != resources):
+            continue
+        try:
+            offers = reader.general_shop_items()
+        except SemanticGateClosed as exc:
+            # Currency can settle while the replacement shelf is mounting.
+            # Only retry the read. Keep the pending debit on every exit until
+            # all balances and the complete ten-card shelf are proven.
+            if str(exc) not in ("general-shop item image is absent or ambiguous",
+                                "general-shop item text is absent or ambiguous"):
+                raise
+            continue
+        if len(offers) == 10 and not reader.guild_shop_offers_match(offers, before_items):
             attempt.update(verified=True, balance_after=balance - 50, after_generation=state.generation)
             pending.unlink()
             return receipt

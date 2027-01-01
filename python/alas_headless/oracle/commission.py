@@ -622,7 +622,6 @@ class CommissionOracle:
             item
             for item in ui_state.texts
             if item.path.endswith("EventUI(Clone)/empty/Text")
-            and item.text == "暂无可以进行的委托"
             and item.active_in_hierarchy
             and item.active_and_enabled
             and not item.truncated
@@ -635,6 +634,26 @@ class CommissionOracle:
         if len(matches) > 1:
             raise SemanticGateClosed("commission empty marker is ambiguous")
         if matches:
+            if self.fingerprint.package == "com.YoStarEN.AzurLane":
+                # The EN client keeps recycled -1 rows mounted underneath
+                # its explicit empty notice. Never infer absence from them.
+                if (matches[0].text != "No urgent commissions available."
+                        or ui_state.generation != button_state.generation
+                        or ui_state.skipped_count or ui_state.image_truncated
+                        or ui_state.snapshot.get("text_truncated") is not False):
+                    return False
+                for key, selected in (("commission/nav/urgent", True), ("commission/nav/daily", False)):
+                    target = self._image_mapping(key)
+                    images = self._image_matches(ui_state, key)
+                    sprite = target.selected_sprite if selected else target.inactive_sprite
+                    if len(images) != 1 or images[0].truncated or images[0].sprite != sprite:
+                        return False
+                if any(b.active_in_hierarchy and "/EventUI(Clone)/scrollRect$/content/" in b.path
+                       and b.name in ("bgNormal$", "bgEmergence$")
+                       and ("/content/-1/" not in b.path or b.actionable) for b in button_state.buttons):
+                    raise SemanticGateClosed("commission empty notice conflicts with a row")
+            elif matches[0].text != "暂无可以进行的委托":
+                return False
             row_pattern = re.compile(
                 r"(?:^|/)EventUI\(Clone\)/scrollRect\$/content/([0-9]+)/"
                 r"(?:bgNormal|bgEmergence)\$$"

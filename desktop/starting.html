@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>ALAS Headless</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif }
+  body { app-region: drag; padding: 18px 22px; color: #1c273b; background: #f6f8fc; user-select: none }
+  h1 { font-size: 21px; letter-spacing: -.4px; margin: 0 0 6px }
+  p { margin: 0 0 20px; opacity: .76 }
+  div { height: 3px; overflow: hidden; border-radius: 3px; background: #8191ab30 }
+  div::after { content: ""; display: block; width: 40%; height: 100%; background: #4975e6; animation: run 1.4s infinite ease-in-out }
+  @keyframes run { from { transform: translateX(-100%) } to { transform: translateX(250%) } }
+  @media (prefers-color-scheme: dark) { body { color: #f2f5fc; background: #182134 } }
+  @media (prefers-reduced-motion: reduce) { div::after { animation: none } }
+</style>
+<h1>ALAS Headless</h1>
+<p>正在校验运行组件，首次启动需要解压文件。</p>
+<div role="progressbar" aria-label="正在准备运行环境"></div>
+</html>

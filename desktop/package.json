@@ -1,6 +1,6 @@
 {
   "name": "alas-headless-desktop",
-  "version": "0.1.53",
+  "version": "0.2.0",
   "description": "ALAS Headless 本地控制台",
   "author": "helenananaa",
   "license": "GPL-3.0-only",
@@ -32,7 +32,9 @@
       "preload.cjs",
       "titlebar.css",
       "service.cjs",
-      "updates.cjs"
+      "updates.cjs",
+      "portable.cjs",
+      "starting.html"
     ],
     "extraResources": [
       {

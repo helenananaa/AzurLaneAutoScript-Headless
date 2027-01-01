@@ -11,6 +11,31 @@ from .errors import SemanticGateClosed, SemanticTargetMissing, SemanticExerciseH
 class ExerciseOracle:
     """Exercise operations sharing the oracle frame and input boundary."""
 
+    def inherited_exercise_overview(self, state, ui):
+        """Identify a settled EN list for ALAS Restart, never for an opponent action."""
+        root = 'UICamera/Canvas/UIMain/MilitaryExerciseUI(Clone)/'
+        resources = 'OverlayCamera/Overlay/UIMain/ResPanel(Clone)/'
+        if (not ui or self.fingerprint.package != 'com.YoStarEN.AzurLane'
+                or ui.generation != state.generation or ui.skipped_count or ui.image_truncated
+                or any(v.active_in_hierarchy and not v.path.startswith((root, resources))
+                       and v.path not in (root.rstrip('/'), 'OverlayCamera/Overlay/UIOverlay/FpsPanel')
+                       and not v.path.startswith(('OverlayCamera/Adpter/', '__Pool__/'))
+                       for items in (state.buttons, ui.toggles, ui.texts, ui.images) for v in items)
+                or self._blocking_rules(state, 'exercise/page/back')
+                or not self.exercise_page_visible()):
+            return None
+        controls = [b for b in state.buttons if b.active_in_hierarchy and
+                    (b.path == root + 'blur_panel/adapt/top/backBtn'
+                     or b.path.startswith(root + 'center/rival_list/rivaltpl_'))]
+        ids = [b.raw.get('instance_id') for b in controls]
+        if (len(controls) != 5 or len({b.path for b in controls}) != 5
+                or len(set(ids)) != 5 or any(type(i) is not int or not i for i in ids)
+                or any(not b.active_and_enabled or not b.interactable or not b.bounds
+                       or b.raycast_top is False for b in controls)):
+            return None
+        return (state.snapshot['pid'], state.scene_handle, self.exercise_remaining(),
+                tuple(sorted((b.path, b.raw['instance_id']) for b in controls)))
+
     def click_exercise_home(self) -> ActionReceipt:
         """Use the reviewed home option, independently of the stack back."""
         if not self.exercise_page_visible():

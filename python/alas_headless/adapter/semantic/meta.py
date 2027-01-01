@@ -37,10 +37,50 @@ class MetaAdapterPorts:
             self._meta_reward_close_receipt = None
             return None
         if (reader.observation_target_present('reward/award-info/close')
-                or reader.observation_target_present('reward/award-info1/close')
-                or reader.read_state().generation <= prior.generation):
+                or reader.observation_target_present('reward/award-info1/close')):
             return None
-        if getattr(reader, 'meta_character_sync_page_visible', lambda: False)():
+        state = reader.read_state()
+        if state.generation <= prior.generation:
+            return None
+        # After AwardInfo closes, the client briefly remounts the sync
+        # page under Loading before it publishes the duplicate ship.
+        loading = 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)'
+        dossier = None
+        for _ in range(24):
+            if not any(b.active_in_hierarchy and b.path == loading for b in getattr(state, 'buttons', ())):
+                break
+            if (count is None
+                    or {b.blocker_id for b in reader._blocking_rules(state, 'meta/character/rewards')} != {'loading'}):
+                return None
+            if self._meta_beacon_active and reader.observation_target_present('meta/dossier/sync/back'):
+                key = reader.claimed_dossier_key(state, reader.read_ui_state())
+                if not key or (dossier is not None and key != dossier):
+                    raise SemanticGateClosed('META dossier changed while closing rewards')
+                dossier = key
+            elif dossier is not None or not reader.meta_character_sync_page_visible():
+                return None
+            time.sleep(.15)
+            reader = self._fresh_input_oracle()
+            current = reader.read_state()
+            if (self._live_oracle.input_dispatch_count != count or time.monotonic() > self._meta_reward_close_until
+                    or current.generation < state.generation
+                    or reader.observation_target_present('reward/award-info/close')
+                    or reader.observation_target_present('reward/award-info1/close')):
+                return None
+            state = current
+        else:
+            raise SemanticGateClosed('META reward transition did not settle')
+        if (dossier is not None
+                and (reader.claimed_dossier_key(state, reader.read_ui_state()) != dossier
+                     or reader._blocking_rules(state, 'meta/dossier/sync/rewards'))):
+            raise SemanticGateClosed('META dossier reward return is not proven')
+        if any(b.active_in_hierarchy and '/NewShipUI(Clone)/' in b.path for b in getattr(state, 'buttons', ())):
+            if count is None or not reader.completed_meta_repeat(state, reader.read_ui_state()):
+                raise SemanticGateClosed('META acquisition after reward is not proven')
+        elif dossier is not None:
+            if reader.meta_dossier_sync_reward_available():
+                raise SemanticGateClosed('META dossier reward is still pending')
+        elif getattr(reader, 'meta_character_sync_page_visible', lambda: False)():
             _, eligible, claimed = reader.meta_character_sync_rewards()
             if sync_only and (not eligible or eligible != claimed):
                 return None
@@ -482,7 +522,8 @@ class MetaAdapterPorts:
                     or self.oracle.meta_character_menu_visible())
         if name in ('SYNC_ENTER', 'SYNC_ENTER2', 'SYNC_REWARD_NOTICE', 'SYNC_TAP',
                     'META_REWARD_NOTICE', 'REWARD_ENTER'):
-            if self.oracle.award_info_page_visible():
+            if (self.oracle.award_info_page_visible()
+                    or getattr(self.oracle, 'new_ship_reward_page_visible', lambda: False)()):
                 return False
             if self.oracle.meta_character_sync_page_visible():
                 _, eligible, claimed = self.oracle.meta_character_sync_rewards()

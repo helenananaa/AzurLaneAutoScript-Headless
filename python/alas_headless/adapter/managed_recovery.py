@@ -76,8 +76,8 @@ def _units(record):
     return sum(units.values())
 
 
-def _globe_key(reader, state, ui, back):
-    """Read the pinned globe with its native non-raycast return control. Never tap it."""
+def _globe_key(reader, state, ui, back, *, selector=False):
+    """Identify either the pinned globe or its topmost selector. Never tap either."""
     root = "OverlayCamera/Overlay/UIMain/top/"
     panel = root + "SVFloatPanel(Clone)/"
     if (back.path != root + "adapt/top_chapter/back_button" or back.raycast_top is not None
@@ -97,9 +97,26 @@ def _globe_key(reader, state, ui, back):
     if (len(pins) != 1 or pins[0].path != panel + "point" or not pins[0].active_and_enabled
             or pins[0].truncated or not pins[0].bounds or not pins[0].sprite):
         return None
-    zone = reader.operation_siren_globe_state()
-    return (back.raw["instance_id"], back.point.x, back.point.y, pins[0].sprite,
-            zone.zone_name, zone.zone_type, zone.danger_level)
+    zone = reader.operation_siren_globe_state(selector=True) if selector else reader.operation_siren_globe_state()
+    key = (back.raw["instance_id"], back.point.x, back.point.y, pins[0].sprite,
+           zone.zone_name, zone.zone_type, zone.danger_level)
+    if not selector:
+        return key
+    mask = reader._unique(state, "os/globe/zone-type-mask")
+    owner = mask.raw.get("instance_id")
+    if (mask.path != panel + "select_mask/bg" or type(owner) is not int or not owner
+            or owner == back.raw["instance_id"] or not mask.point or not mask.bounds.contains(mask.point)
+            or not 0 <= mask.point.x < reader.fingerprint.width
+            or not 0 <= mask.point.y < reader.fingerprint.height
+            or reader._blocking_rules(state, "os/globe/zone-type-mask")):
+        return None
+    options = reader.operation_siren_globe_zone_types()
+    labels = sorted((v.text, v.bounds.left, v.bounds.top, v.bounds.right, v.bounds.bottom)
+                    for v in ui.texts if v.active_in_hierarchy and v.bounds
+                    and v.path.startswith(panel + "select_mask/marking/toggles/") and v.path.endswith("/Text"))
+    if len(labels) != len(options):
+        return None
+    return (*key, owner, labels)
 
 
 def _assist_list(reader, state):
@@ -198,10 +215,15 @@ def _probe(session, runtime, pid, fingerprint):
         if page == "opsi" and len(matches) == 1 and matches[0].raycast_top is None:
             from .frame import _canonical_sha256
 
-            key = _globe_key(reader, state, ui, matches[0])
+            selector = any(b.active_in_hierarchy and b.path.endswith("SVFloatPanel(Clone)/select_mask/bg")
+                           for b in state.buttons)
+            if selector:
+                target = "os/globe/zone-type-mask"
+            key = _globe_key(reader, state, ui, matches[0], selector=selector)
             sample.update(target=target, actionable=key is not None, blocked=key is None)
             if key is not None:
-                sample["globe"] = _canonical_sha256({"globe": key})
+                kind = "zone_selector" if selector else "globe"
+                sample[kind] = _canonical_sha256({kind: key})
         else:
             sample.update(target=target, actionable=bool(
                 len(matches) == 1 and matches[0].actionable and getattr(reader, predicate)()

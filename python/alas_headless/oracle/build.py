@@ -543,8 +543,8 @@ class BuildOracle:
             raise SemanticGateClosed("construction batch-finish Image is ambiguous")
         return len(images) == 1
 
-    def en_empty_build_queue(self, state, ui):
-        """Prove the empty EN queue and its return tab, never a batch-launch request."""
+    def _en_build_queue_owner(self, state, ui):
+        """Read-only identity of the EN construction tab and its unobstructed navigation."""
         pid = self.fingerprint.expected_pid
         if (not pid or self.fingerprint.package != 'com.YoStarEN.AzurLane'
                 or state.generation != ui.generation or ui.image_truncated or ui.skipped_count
@@ -576,13 +576,38 @@ class BuildOracle:
                 or not pools[0].active_in_hierarchy or not pools[0].active_and_enabled or not pools[0].interactable
                 or not pools[0].point or not pools[0].bounds or not pools[0].bounds.contains(pools[0].point)
                 or any(t.checked and t.active_in_hierarchy and '/tagRoot/' in t.path
-                       and t.path != selected[0].path for t in ui.toggles)
-                or not self.build_queue_empty()):
+                       and t.path != selected[0].path for t in ui.toggles)):
             return None
         ids = queue[0].raw.get('instance_id'), back[0].raw.get('instance_id')
         if any(type(i) is not int or not i for i in ids) or ids[0] == ids[1]:
             return None
         return pid, state.scene_handle, ids, selected[0].path, pools[0].path, pools[0].bounds, pools[0].point
+
+    def en_empty_build_queue(self, state, ui):
+        """Only an empty queue may authorize the existing navigation path."""
+        owner = self._en_build_queue_owner(state, ui)
+        return owner if owner and self.build_queue_empty() else None
+
+    def en_pending_build_queue(self, state, ui):
+        """Read-only restart proof. Never authorize finishing, collecting or starting an order."""
+        owner = self._en_build_queue_owner(state, ui)
+        if not owner:
+            return None
+        timers = self.build_queue_timers()
+        if not timers or any(value in ("99:99:99", "00:00:00") for value in timers):
+            return None
+        prefix = 'UICamera/Canvas/UIMain/BuildShipDetailUI1(Clone)/'
+        paths = tuple(prefix + f'list_single_line/content/project_{i}/frame/buiding/quick_btn'
+                      for i in range(1, len(timers) + 1))
+        active = [b for b in state.buttons if b.active_in_hierarchy and 'BuildShipDetailUI1(Clone)/' in b.path]
+        if sorted(b.path for b in active) != sorted((*paths, prefix + 'adapt/quick_count', prefix + 'adapt/all_launch')):
+            return None
+        ids = tuple(next(b for b in active if b.path == path).raw.get("instance_id") for path in paths)
+        if len(set(ids)) != len(ids) or any(type(v) is not int or not v or v in owner[2] for v in ids):
+            return None
+        seconds = tuple(sum(n * scale for n, scale in zip(map(int, timer.split(":")), (3600, 60, 1)))
+                        for timer in timers)
+        return owner, ids, seconds
 
     def click_build_empty_queue_return(self) -> ActionReceipt:
         """Use the native empty batch-button edge to return to construction."""

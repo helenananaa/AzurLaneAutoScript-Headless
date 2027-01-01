@@ -1,6 +1,6 @@
 const { app, BrowserWindow, dialog, Menu, Tray, shell, ipcMain } = require('electron')
-const { readFileSync } = require('node:fs')
-const { join } = require('node:path')
+const { readFileSync, existsSync } = require('node:fs')
+const { join, dirname } = require('node:path')
 const { Controller } = require('./service.cjs')
 const { updates } = require('./updates.cjs')
 
@@ -9,7 +9,7 @@ const root = join(process.resourcesPath, 'controller')
 const icon = join(root, 'webui/dist/favicon.ico')
 let window, tray, service, updater, check, quitting = false, stopping = false
 let state = { label: '检查更新…' }
-let popup
+let popup, portable
 
 function show() {
   if (!window || window.isDestroyed()) return
@@ -55,11 +55,18 @@ async function exit(install = false) {
       message('任务仍在运行或状态待确认', '控制台已保留，请在任务、登录和主机操作结束后再试。')
       return
     }
+    // Only this branch has successfully stopped our controller, including
+    // every background template and host operation. Never update a shared UI.
     quitting = true
-    if (install) {
+    if (!state.ready || service.external) return app.quit()
+    if (portable) {
+      const commit = await portable.prepare(state.ready, install)
+      commit(true)
+      app.quit()
+    } else {
       updater.once('error', err => fatal(new Error('更新安装失败，请重新打开桌面版。\n' + err.message)))
-      updater.quitAndInstall(false, true)
-    } else app.quit()
+      updater.quitAndInstall(true, install)
+    }
   } catch (err) {
     if (service.closed) return fatal(err)
     message('无法安全退出', err.message)
@@ -127,8 +134,15 @@ async function launch() {
     await new Promise(resolve => listener.close(resolve))
   }
   service = new Controller(root, port, () => fatal(new Error('本机控制服务已退出，请重新启动桌面版。')))
-  const url = await service.start()
   Menu.setApplicationMenu(null)
+  let loading
+  if (!smoke) {
+    loading = new BrowserWindow({ width: 398, height: 166, frame: false, resizable: false, icon,
+      show: false, backgroundColor: '#f6f8fc', webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+    await loading.loadFile(join(__dirname, 'starting.html'))
+    loading.showInactive()
+  }
+  const url = await service.start()
   window = new BrowserWindow({
     width: 1460, height: 940, minWidth: 860, minHeight: 600, icon,
     show: false, backgroundColor: '#f5f8fc',
@@ -157,6 +171,7 @@ async function launch() {
     if (!quitting) { e.preventDefault(); exit() }
   })
   await window.loadURL(url)
+  loading?.destroy()
   updater = require('electron-updater').autoUpdater
   if (smoke) {
     menus(state)
@@ -199,11 +214,18 @@ async function launch() {
   tray = new Tray(icon)
   tray.setToolTip('ALAS Headless')
   tray.on('click', show)
-  check = updates(updater, menus, message)
+  if (existsSync(join(process.resourcesPath, 'portable.json'))) {
+    const { Portable } = require('./portable.cjs')
+    const home = process.env.ALAS_HOME || join(process.env.LOCALAPPDATA, 'ALAS-Headless')
+    portable = new Portable(dirname(process.resourcesPath), join(app.getPath('userData'), 'portable-updates'), home)
+  }
+  check = updates(updater, menus, message, portable)
   menus(state)
   show()
-  check()
-  setInterval(() => check(), 6 * 60 * 60 * 1000).unref()
+  if (!service.external) {
+    check()
+    setInterval(() => check(), 6 * 60 * 60 * 1000).unref()
+  }
 }
 
 if (smoke) {

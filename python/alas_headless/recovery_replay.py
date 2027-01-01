@@ -160,11 +160,93 @@ def _storage_activity(task):
     return counts
 
 
+def _port_activity(task):
+    """Count only typed port evidence. A scroll alone says nothing about a debit."""
+    if "port_shop_scrolls" not in task and not (
+            task.get("command") == "opsi_shop" and "opsi_purchases" in task):
+        return {}
+    scrolls, orders = task.get("port_shop_scrolls", []), task.get("opsi_purchases", [])
+    if (task.get("command") != "opsi_shop" or task.get("selected_task") != "OpsiShop"
+            or not isinstance(scrolls, list) or not isinstance(orders, list)):
+        raise ValueError("invalid port activity")
+
+    def positive(n):
+        return type(n) is int and 0 < n < 2**63
+
+    def valid(entry):
+        return (isinstance(entry, dict) and type(entry.get("index")) is int and entry["index"] >= 0
+                and type(entry.get("verified")) is bool)
+
+    counts = Counter()
+    for entry in scrolls:
+        if (not valid(entry) or entry.get("direction") not in ("up", "down")
+                or not positive(entry.get("generation"))):
+            raise ValueError("invalid port scroll")
+        if entry["verified"]:
+            if not positive(entry.get("after")) or entry["after"] <= entry["generation"]:
+                raise ValueError("invalid port scroll outcome")
+            counts["port_shop_scrolls"] += 1
+        elif "after" in entry:
+            raise ValueError("contradictory port scroll")
+        else:
+            counts["unverified_port_shop_scrolls"] += 1
+    for order in orders:
+        if (not valid(order) or not positive(order.get("price")) or not isinstance(order.get("item"), str)
+                or not order["item"] or order.get("currency") != "SpecialExchangeTicket"
+                or type(order.get("not_submitted", False)) is not bool):
+            raise ValueError("invalid port exchange")
+        if order["verified"]:
+            if (order.get("not_submitted") or order.get("capability") != "shop.purchase"
+                    or not positive(order.get("generation"))):
+                raise ValueError("invalid port exchange outcome")
+            counts["port_shop_confirmed"] += 1
+        elif "generation" in order or "capability" in order:
+            raise ValueError("contradictory port exchange")
+        elif order.get("not_submitted"):
+            counts["port_shop_not_submitted"] += 1
+        else:
+            counts["port_shop_unconfirmed"] += 1
+    if orders:
+        units = task.get("action_units", {})
+        n = units.get("shop.purchase", 0) if isinstance(units, dict) else None
+        if (type(n) is not int or not counts["port_shop_confirmed"] <= n
+                <= counts["port_shop_confirmed"] + counts["port_shop_unconfirmed"]):
+            raise ValueError("inconsistent port purchase count")
+    return dict(counts)
+
+
 def _effects(task):
     units = task.get("action_units")
     if not isinstance(units, dict) or any(type(value) is not int or value < 0 for value in units.values()):
         return None
     return sum(units.values())
+
+
+def _exercise_yield(task):
+    """An exercise stop may have earlier, fully recorded bouts in this call."""
+    if (task.get("selected_task") != "Exercise" or task.get("command") != "exercise"
+            or task.get("operator_interrupted") != "exercise-overview" or _effects(task) is None):
+        return False
+    actions, taps = task.get("actions"), task.get("native_taps")
+    if (not isinstance(actions, list) or not isinstance(taps, list) or len(actions) != len(taps)
+            or any(not isinstance(a, dict) or not isinstance(a.get("semantic_id"), str)
+                   or not a["semantic_id"] for a in actions)
+            or any(not isinstance(t, dict) or t.get("returned") is not True for t in taps)
+            or any(task.get(k) for k in ("recording_error", "action_recording_errors",
+                                         "resource_recording_error", "fault_frame_error"))):
+        return False
+    if "fault_frame" in task:
+        fault = task["fault_frame"]
+        if (not isinstance(fault, dict) or fault.get("pages") != ["exercise"]
+                or fault.get("same_identity") is not True or fault.get("truncated") is not False
+                or fault.get("uncertain") is not False or type(fault.get("units")) is not int
+                or fault["units"] != _effects(task)):
+            return False
+    counts = Counter(a["semantic_id"] for a in actions)
+    return Counter(task["action_units"]) == Counter({
+        "exercise.execute": counts["exercise/execute"],
+        "exercise.refresh": counts["exercise/opponent/refresh"],
+    })
 
 
 def _interruption(task, receipt):
@@ -173,7 +255,7 @@ def _interruption(task, receipt):
             or any(receipt.get(k) for k in ("error", "cleanup_error", "project_cleanup_error"))
             or (receipt.get("project") or {}).get("cleanup_completed") is not True
             or task.get("return") is not None or task.get("exception") or task.get("failed_click")
-            or _effects(task) != 0 or (task.get("fault_frame") or {}).get("uncertain")
+            or (task.get("fault_frame") or {}).get("uncertain")
             or task.get("failure_isolation")):
         return None
     error = task.get("native_error") or {}
@@ -181,6 +263,9 @@ def _interruption(task, receipt):
             or error.get("input_outcome_uncertain")):
         return None
     command = task.get("command")
+    exercise = _exercise_yield(task)
+    if not exercise and _effects(task) != 0:
+        return None
     startup = task.get("startup_interrupted") if command == "restart" else None
     if startup in ("agreement", "login"):
         return "login-required"
@@ -189,6 +274,8 @@ def _interruption(task, receipt):
             or (reason == "deadline" and receipt.get("stop_at"))):
         if startup == "stop":
             return "startup-stopped"
+        if exercise:
+            return "exercise-stopped"
         if command in ("commission", "tactical") and task.get("operator_interrupted") == command + "-reward":
             return "reward-stopped"
     return None
@@ -262,10 +349,12 @@ def _decision(task, *, final_receipt=None):
         return outcome["outcome"]
     if result is False:
         return "native-failure"
+    if (interruption := _interruption(task, final_receipt)):
+        return interruption
     if (err.get("input_outcome_uncertain") or (task.get("fault_frame") or {}).get("uncertain")
             or _effects(task)):
         return "effect-unverified"
-    return _interruption(task, final_receipt) or "insufficient-evidence"
+    return "insufficient-evidence"
 
 
 def replay_receipts(paths, *, frames=True, events=False, tail=None, titles=None):
@@ -334,6 +423,13 @@ def replay_receipts(paths, *, frames=True, events=False, tail=None, titles=None)
                         counts["invalid_storage_records"] += 1
                         counts["errors"] += 1
                     counts.update(storage)
+                    try:
+                        port = _port_activity(task)
+                    except ValueError:
+                        port = {}
+                        counts["invalid_port_shop_records"] += 1
+                        counts["errors"] += 1
+                    counts.update(port)
                     timeline = None
                     if events and decision != "returned":
                         page = surface((task.get("fault_frame") or {}).get("pages"))
@@ -341,6 +437,8 @@ def replay_receipts(paths, *, frames=True, events=False, tail=None, titles=None)
                                      page=page if page in PAGES else "unknown")
                         if storage:
                             event["storage"] = storage
+                        if port:
+                            event["port"] = port
                         if titles is not None:
                             _web_event(task, event, titles, action)
                             timeline = event

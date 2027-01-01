@@ -10,7 +10,7 @@ from .guild_shop import (
 )
 from .shop_journal import ordinary_purchase
 from ...oracle.en_inventory import EN
-from ...oracle.guild_shop import CN, guild_fixed_offer
+from ...oracle.guild_shop import AmbiguousGuildOffer, CN, guild_fixed_offer
 
 
 class ShopAdapterPorts:
@@ -80,7 +80,16 @@ class ShopAdapterPorts:
             if order:
                 order.prepare(reader, before_balance)
             if fixed:
-                opening = reader.open_guild_fixed(item, before_balance)
+                try:
+                    opening = reader.open_guild_fixed(item, before_balance)
+                except AmbiguousGuildOffer as exc:
+                    # This exception is raised only before opening the card.
+                    # Never turn a pending or uncertain debit into a deferral.
+                    if fixed.pending.exists():
+                        raise
+                    from .contracts import AlasSemanticActionDeferred
+                    raise AlasSemanticActionDeferred(
+                        f'舰队商店有多格同名同图标的 {item.display_name}，无法唯一核实确认框，未购买') from exc
                 opened = opening.receipt
             else:
                 opened = reader.click_shop_item(index, selected=item)

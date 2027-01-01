@@ -264,9 +264,18 @@ def _gear_owner(reader, state, ui):
                             for group in (ui.texts, ui.images, ui.toggles) for v in group))
 
 
-def selected_gear(reader, equipment):
+def progress_points_toast(ui):
+    """A passive battle pass notification, never authority to click through it."""
+    root = 'OverlayCamera/Overlay/UIOverlay/ToastUI(Clone)/container/crusing_pt_tpl(Clone)/'
+    return bool(_text(ui, root + 'info/name') == 'Progress Pts'
+                and re.fullmatch(r'\+[1-9][0-9]*', _text(ui, root + 'info/pt'))
+                and _sprite(ui, root + 'PointIcon') == 'battlepass_pt'
+                and _sprite(ui, root + 'BG') == 'bg')
+
+
+def selected_gear(reader, equipment, *, records=None):
     """Prove the selected quantity of every Common stack, including duplicates."""
-    state, ui = reader.read_state(), reader.read_ui_state()
+    state, ui = records if records is not None else (reader.read_state(), reader.read_ui_state())
     root = EQUIPMENT_ROOT + 'main/'
     if (not _gear_owner(reader, state, ui) or state.generation != equipment.generation
             or _text(ui, root + 'title/Text') != RETIRE['请选择需要拆解的装备，未选的装备将放入仓库']
@@ -281,6 +290,30 @@ def selected_gear(reader, equipment):
                 or not re.fullmatch(r'[1-9][0-9]*', _sprite(ui, row + 'icon_bg/icon'))):
             return False
     return True
+
+
+def inherited_gear(reader, state, ui):
+    """Identify a stable selection for re-login only. Never carry it into a new task."""
+    if reader is None or ui is None or not _gear_owner(reader, state, ui):
+        return None
+    if not any(b.active_in_hierarchy and b.path.startswith(GRID) for b in state.buttons):
+        return None
+    controls = tuple(_one(state.buttons, EQUIPMENT_ROOT + 'main/' + name)
+                     for name in ('ok_btn', 'cancel_btn'))
+    if (not all(b and b.actionable for b in controls)
+            or not _valid_controls(controls[0], controls[1:])
+            or any(b.active_in_hierarchy and b.path.startswith(EQUIPMENT_ROOT + 'destroy_confirm/')
+                   for b in state.buttons)):
+        return None
+    equipment = reader._retirement_equipment_state((state, ui))
+    if (not equipment.all_checked
+            or equipment.selected_slots != tuple(slot for slot, _ in equipment.item_quantities)
+            or not selected_gear(reader, equipment, records=(state, ui))):
+        return None
+    root = EQUIPMENT_ROOT + 'main/frame/view/content/'
+    items = tuple((slot, count, _sprite(ui, root + str(slot) + '/frame/bg/icon_bg/icon'))
+                  for slot, count in equipment.item_quantities)
+    return (state.snapshot['pid'], state.scene_handle, *(b.raw['instance_id'] for b in controls), items)
 
 
 def gear_confirmation(reader, state, ui):

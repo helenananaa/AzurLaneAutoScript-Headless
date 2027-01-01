@@ -39,7 +39,7 @@ ALAS Headless 通过 ANGLE NULL 跳过画面绘制，让《碧蓝航线》客户
 
 ## 快速开始
 
-**Windows x64 桌面版**可在 [GitHub Releases](https://github.com/helenananaa/AzurLaneAutoScript-Headless/releases) 下载已发布的 `ALAS-Headless-版本号-x64.exe`。它内置正式控制台和本机控制服务，沿用现有模板与实例。新版会自动下载，停止任务后在「应用」菜单中选择安装并重启。[本地打包、发布和更新说明](docs/desktop-release.zh-CN.md)
+**Windows x64 桌面版**可在 [GitHub Releases](https://github.com/helenananaa/AzurLaneAutoScript-Headless/releases) 下载。0.2.0 起，选安装包 `ALAS-Headless-版本号-x64.exe` 或完整解压 `-portable.zip` 即可使用。桌面版内置控制台、ALAS、Python、ANGLE NULL 和美服 ARM64 组件，无需单独下载这些附件。使用 MuMu Android 15 时，在实例管理中连接已有实例、启用无渲染，再选择模板和区服。停止任务并退出后自动应用已下载的稳定更新。[安装、更新与回退说明](docs/desktop-release.zh-CN.md)
 
 > [!IMPORTANT]
 > **一键安装能简化部署，但不能保证游戏在每台设备上都能跑起来。** 我们在同一台电脑上测试 MuMu 6.8.21.0 时，Android 12 实例无法持续读取游戏状态，换到 Android 15 副本后就能进入母港、收取奖励。[查看实测记录](docs/mumu-system-angle-20261223.zh-CN.md)

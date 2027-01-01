@@ -114,3 +114,21 @@ def test_empty_handoff_cannot_hide_the_new_order_queue():
     assert a.appear('BUILD_FINISH_ORDERS')
     latest.build_queue_all_launch_visible.assert_called_once()
     assert not b.taps
+
+
+@pytest.mark.parametrize('case', ['countdown', 'missing-button', 'truncated', 'mixed', 'blocked', 'reward'])
+def test_pending_construction_only_proves_readonly_startup(case):
+    b, reader = queue_page(10, invalid=case)
+    path = 'UICamera/Canvas/UIMain/BuildShipDetailUI1(Clone)/list_single_line/content/project_1/frame/buiding/'
+    b.ui['texts'].append(make_text('01:01:59', path + 'timer/Text'))
+    b.ui['text_count'] += 1
+    if case != 'missing-button':
+        b.buttons['buttons'].append(dict(make_button('quick_btn', path + 'quick_btn'), instance_id=50))
+        b.buttons['button_count'] += 1
+    state, ui = reader.read_state(), reader.read_ui_state()
+    if case == 'countdown':
+        assert reader.en_pending_build_queue(state, ui)[2] == (3719,)
+        assert reader.en_empty_build_queue(state, ui) is None
+    else:
+        assert reader.en_pending_build_queue(state, ui) is None
+    assert b.taps == []

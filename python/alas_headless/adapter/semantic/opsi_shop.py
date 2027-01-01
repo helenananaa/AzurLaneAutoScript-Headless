@@ -14,6 +14,8 @@ class OpsiShopAdapterPorts:
         index: int,
         expected_name: str,
         expected_price: int,
+        *,
+        scroll_history=None,
     ) -> ActionReceipt:
         """Purchase exactly one proven unified Operation Siren shop item."""
 
@@ -43,16 +45,30 @@ class OpsiShopAdapterPorts:
         if before_currency < expected_price:
             raise SemanticGateClosed("Operation Siren shop currency is insufficient")
 
+        reader = self.oracle
+        if (self._frame_observation_oracle is not None and self._input_frame_refresher is not None
+                and reader.fingerprint.package == "com.bilibili.azurlane"):
+            from ...oracle.opsi_port_card import reveal
+
+            def refresh(delay):
+                time.sleep(delay)
+                self._package_gate()
+                return self._fresh_input_oracle()
+
+            # Keep any scroll strictly outside the item-tap recovery scope.
+            reader = reveal(self._fresh_input_oracle(), before, before_currency, refresh,
+                            scroll_history if scroll_history is not None else [])
         try:
-            self.oracle.click_operation_siren_shop_item(
-                index, expected_name, expected_price
-            )
+            opened = reader.click_operation_siren_shop_item(index, expected_name, expected_price)
         except ObserverTransportError:
             # ``adb shell input tap`` can execute on-device while its host
             # acknowledgement times out.  Continue only when the exact
             # quantity-one dialog proves that this item click committed.
             if self.oracle.shop_purchase_dialog_quantity(before.display_name) != 1:
                 raise
+        else:
+            if isinstance(opened, ActionReceipt):
+                self._record_direct_action('opsi_shop', opened)
         deadline = time.monotonic() + 5.0
         while True:
             quantity = self.oracle.shop_purchase_dialog_quantity(before.display_name)
@@ -71,11 +87,13 @@ class OpsiShopAdapterPorts:
             "shop.purchase",
             lambda: self.oracle.click_shop_purchase_confirm(before.display_name, 1),
         )
+        self._record_direct_action('opsi_shop', receipt)
         deadline = time.monotonic() + 120.0
         while True:
             if self.oracle.shop_purchase_dialog_quantity(before.display_name) is None:
                 if self.oracle.award_info_page_visible():
-                    self.oracle.click_exercise_award_info_close()
+                    closed = self.oracle.click_exercise_award_info_close()
+                    self._record_direct_action('opsi_shop', closed)
                     time.sleep(0.5)
                 try:
                     after_items = self.oracle._retry_transition_read(

@@ -360,13 +360,15 @@ class LoginOracle:
         resource_advisory = (
             r"本次更新需要下载的资源大小约为" + size + r"（建议在WIFI环境下下载）"
         )
-        return (
-            re.fullmatch(
-                r"(?:" + update_prompt + r"|" + resource_advisory + r")",
-                plain,
-            )
-            is not None
+        # The split resource client leaves a passive download status behind
+        # the prompt. Only the Wi-Fi minimum pack has this full advisory.
+        minimum_pack = (
+            r"您当前处于Wi-Fi下载环境下最小资源包需要下载" + size + r"的文件，是否继续下载？"
+            r"下载完成后，剩余基础资源" + size + r"将在游玩过程中自动下载，"
+            r"可前往设置-资源-资源管理界面查看下载进度"
         )
+        return any(re.fullmatch(pattern, plain)
+                   for pattern in (update_prompt, resource_advisory, minimum_pack))
 
     @staticmethod
     def _login_update_status_text_matches(value: str) -> bool:
@@ -392,14 +394,14 @@ class LoginOracle:
         return any(re.fullmatch(pattern, plain) is not None for pattern in patterns)
 
     def login_update_in_progress(self) -> bool:
-        # UpdatePanel keeps its background "checking" status visible while
-        # DialogPanel is waiting for the user's download confirmation.  The
-        # prompt is the actionable state and must win; otherwise ALAS keeps
-        # treating the screen as passive progress and never reaches its
-        # LOGIN_GAME_UPDATE click branch.
-        if self.login_update_download_available():
-            return False
         state = self.read_text_state()
+        # UpdatePanel stays mounted behind DialogPanel. Don't keep clearing
+        # ALAS' stuck timer for an unrecognized prompt. LOGIN_GAME_UPDATE
+        # separately requires a reviewed prompt and a fresh button match.
+        if any(text.path.endswith("DialogPanel/dialog/content/Text")
+               and text.active_in_hierarchy and text.active_and_enabled
+               for text in state.texts):
+            return False
         progress = tuple(
             text
             for text in state.texts

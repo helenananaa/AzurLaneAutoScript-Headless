@@ -209,3 +209,26 @@ def test_unrelated_or_spent_start_cannot_fund_a_running_project(case):
     with pytest.raises(AlasSemanticActionDeferred):
         adapter.click('RESEARCH_QUEUE_ADD')
     assert oracle.click_calls[-1] == 'research/project/2'
+
+
+@pytest.mark.parametrize("case", ["landed", "stale", "covered", "different-page", "still-open"])
+def test_research_double_exit_requires_an_advancing_unblocked_card_page(case):
+    from alas_headless import SemanticGateClosed
+    adapter, oracle = selected_adapter()
+    target = "research/detail/root"
+    receipt = adapter.click("RESEARCH_DETAIL_QUIT")
+    oracle.state_generation = receipt.generation + (case != "stale")
+    oracle.exists_values[target] = case == "still-open"
+    oracle.enabled_values["research/page/back"] = case != "different-page"
+    if case == "covered":
+        oracle.blocking_rules = ("unknown",)
+    if case == "landed":
+        assert adapter.click("RESEARCH_DETAIL_QUIT") is receipt
+        assert oracle.click_calls == [target]
+        adapter.click_research_project_code("G-412-MI", position=1, series=9)
+        assert adapter.click("RESEARCH_DETAIL_QUIT") is not receipt
+        assert oracle.click_calls.count(target) == 2
+    else:
+        with pytest.raises(SemanticGateClosed, match="no verified card-page result"):
+            adapter.click("RESEARCH_DETAIL_QUIT")
+        assert oracle.click_calls == [target]

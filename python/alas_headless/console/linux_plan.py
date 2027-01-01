@@ -1,4 +1,4 @@
-"""Native Linux counterpart of the managed, continuous Windows launch plan."""
+"""Native scheduler launch for Linux and packaged Windows external devices."""
 from __future__ import annotations
 
 import re
@@ -13,11 +13,11 @@ def linux_plan(bundle: Bundle, repo: Path, output: Path) -> dict:
     check(Bundle.load(bundle.directory)[0] == bundle, "配置已变化，请重新打开。")
     runner = repo / "scripts/python/run_alas_configured_scheduler_live.py"
     check(runner.is_file() and output.parent == bundle.directory and output.resolve() == output,
-          "未找到 Linux 调度器或运行目录已变化。")
+          "未找到调度器或运行目录已变化。")
     revision = manifest.get("observer", {}).get("revision") or ""
     check(re.fullmatch("[0-9a-f]{40}", revision), "请先在实例管理中启用无渲染。")
     worker = local_path(manifest.get("python"), "ALAS Python")
-    check(worker.is_file(), "Linux 运行环境不完整，请在软件设置中准备环境。")
+    check(worker.is_file(), "调度运行环境不完整，请在软件设置中准备环境。")
     args = [str(runner), "--alas-root", str(bundle.root), "--seed-config", manifest["scheduler_seed"],
             "--persistent-config", bundle.name, "--driver-revision", revision, "--output", str(output),
             "--continuous", "--restart-before-loop", "if-missing", "--runtime-config", str(bundle.runtime_path),

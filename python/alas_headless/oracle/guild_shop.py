@@ -21,6 +21,10 @@ REFRESH_TEXT = ('Would you like to spend Guild Tokens <color=#92fc63>50</color>'
                 '<icon name=guildicon w=0.7 h=0.7/> to refresh the shop lineup?')
 
 
+class AmbiguousGuildOffer(SemanticGateClosed):
+    """The offer is still on the shelf, but no unique confirmation can be bound."""
+
+
 def _require(ok, detail):
     if not ok:
         raise SemanticGateClosed('Guild shop ' + detail)
@@ -463,9 +467,9 @@ class GuildShopOracle:
                  and not self._blocking_rules(state, 'shop/item/' + str(item.index)),
                  'fixed offer needs a clear current shop')
         cards, resources = self._fixed_shelf(state, ui, ROOT, balance)
-        _require(self._same_shop_offer(cards[item.index], item)
-                 and sum(c.icon_sprite == item.icon_sprite and c.display_name == item.display_name
-                         for c in cards) == 1, 'fixed offer is not unique')
+        _require(self._same_shop_offer(cards[item.index], item), 'fixed offer changed')
+        if sum(c.icon_sprite == item.icon_sprite and c.display_name == item.display_name for c in cards) > 1:
+            raise AmbiguousGuildOffer('Guild shop fixed offer is not unique')
         path = ROOT + 'ShopSupplyShopUI(Clone)/scroll/content/' + str(item.index)
         button = _one(state.buttons, path)
         card_id = button.raw.get('instance_id')

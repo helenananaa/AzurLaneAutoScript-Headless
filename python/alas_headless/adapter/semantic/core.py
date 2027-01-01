@@ -583,6 +583,16 @@ class CoreAdapterPorts:
             # the live oracle's unchanged coherence and structural checks.
             return self.oracle
 
+    def _current_or_refreshed_observation(self) -> Any:
+        """Keep an existing ALAS frame, or refresh once after an accepted input."""
+        if self._frame_observation_oracle is None or self._input_frame_refresher is None:
+            return self._frame_or_live_observation_oracle()
+        try:
+            return self._require_frame_observation_oracle()
+        except StaleFrameError:
+            self._input_frame_refresher()
+            return self._require_frame_observation_oracle()
+
     def _current_frame_identity(self) -> SemanticFrameIdentity:
         provider = self._frame_identity_provider
         if provider is None:

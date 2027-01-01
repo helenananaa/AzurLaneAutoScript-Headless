@@ -69,7 +69,13 @@ def main(argv=None):
         if not seed and args.default_bundle and (args.default_bundle / "manifest.json").is_file():
             seed = ManagedInstance("ALAS", args.default_bundle, control_enabled=True, repo=args.repo)
         try:
-            workspace = Workspace(args.home or home_path(), seed, repo=args.repo, fallback=not args.bundle)
+            home = args.home or home_path()
+            desktop = None
+            if args.desktop:
+                from ..instances.components import activate
+                print("ALAS_DESKTOP_PREPARING", flush=True)
+                desktop = activate(home)
+            workspace = Workspace(home, seed, repo=args.repo, fallback=not args.bundle, desktop=desktop)
         except ConsoleError as exc:
             parser.error(str(exc))
         hub = workspace.hub

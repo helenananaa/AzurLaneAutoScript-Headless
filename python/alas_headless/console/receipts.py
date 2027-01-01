@@ -405,11 +405,13 @@ def _summary(session: Session, version: tuple) -> Report:
                 and not task.get("exception") and not task.get("return")):
             interrupted = task["startup_interrupted"]
             status = "等待授权" if interrupted != "stop" else "已停止"
-        elif (task["terminal"] and i == len(tasks) - 1 and command in ("commission", "tactical")
-              and task.get("operator_interrupted") == command + "-reward"
+        elif (task["terminal"] and i == len(tasks) - 1
+              and (command, task.get("operator_interrupted")) in (
+                  ("commission", "commission-reward"), ("tactical", "tactical-reward"),
+                  ("exercise", "exercise-overview"))
               and task.get("return") is None and not task.get("exception")
               and data.get("cooperative_stop_request", {}).get("reason") in ("stop-file", "deadline")):
-            status = "已请求停止，未完成"
+            status = "已在演习列表停止，未开启下一场" if command == "exercise" else "已请求停止，未完成"
         elif task["terminal"]:
             returned = task.get("return") is True
             failed += int(not returned)

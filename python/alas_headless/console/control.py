@@ -204,7 +204,8 @@ def request_stop(bundle: Bundle, session: Session, runner: Path):
 
 
 def launch_plan(bundle: Bundle, repo: Path, output: Path) -> dict:
-    if sys.platform == "linux":
+    if sys.platform == "linux" or (sys.platform == "win32" and bundle.backend == "external-adb"
+                                    and (repo / "runtime/components.json").is_file()):
         from .linux_plan import linux_plan
         return linux_plan(bundle, repo, output)
     launcher = repo / "scripts/windows/run-alas-local-scheduler.ps1"
@@ -280,7 +281,7 @@ def spawn(plan: dict, repo: Path, *, resume=None):
     """Run exactly the native -Plan command outside Textual's terminal and environment."""
     executable = local_path(plan["executable"], "托管 Python")
     check(executable.is_file() and executable.name.lower() in (("python", "python3", "python3.11") if sys.platform == "linux" else ("python.exe",)), "找不到托管 Python")
-    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
     from ..idle_recovery import ENV, LAUNCH_ENV
     env.pop(ENV, None)
     env[LAUNCH_ENV] = uuid4().hex

@@ -280,8 +280,7 @@ def click_reset_fleet(oracle):
     return _dispatch_control(oracle, state, target, 'os/reset/fleet')
 
 
-def reset_ticket(oracle):
-    state = oracle.read_state()
+def _reset_ticket(oracle, state):
     path = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/'
     if not any(v.path.startswith(path + 'world_reset_panel/') and _active(v) for v in state.buttons):
         return None
@@ -299,7 +298,41 @@ def reset_ticket(oracle):
     targets = [v for v in state.buttons if v.path == path + 'top/btnBack' and _active(v)]
     if len(targets) != 1:
         raise SemanticGateClosed('monthly reset ticket close is ambiguous')
-    target = targets[0]
+    return targets[0], _text(ui, item + 'icon_bg/count')
+
+
+def _ticket_story(state):
+    root = 'OverlayCamera/Overlay/UIOverlay/NewStoryUI(Clone)'
+    top = [b for b in state.buttons if _active(b) and b.path == root and b.raycast_top is True]
+    skip = [b for b in state.buttons if _active(b) and b.path == root + '/front/btns/btns/skip_button']
+    return len(top) == len(skip) == 1
+
+
+def inherited_ticket(oracle, state):
+    """Only for a read-only handoff to ALAS Restart. No dialog action is granted."""
+    panel = _reset_ticket(oracle, state)
+    if panel is None:
+        return None
+    target, count = panel
+    owner = target.raw.get('instance_id')
+    root = 'OverlayCamera/Overlay/UIMain/Msgbox(Clone)/'
+    allowed = {root + 'window/top/btnBack', root + 'bg',
+               root + 'window/world_reset_panel/content/item_list/IconTpl(Clone)'}
+    if (not owner or type(owner) is not int or state.buttons_snapshot.get('truncated') is not False
+            or any(_active(b) and '/Msgbox(Clone)/' in b.path and b.path not in allowed for b in state.buttons)
+            or not target.actionable and not _ticket_story(state)):
+        return None
+    return state.snapshot['pid'], state.scene_handle, owner, count
+
+
+def reset_ticket(oracle):
+    state = oracle.read_state()
+    panel = _reset_ticket(oracle, state)
+    if panel is None or _ticket_story(state):
+        # NewStory can still own the top raycast while Unity has already
+        # mounted this receipt. Let ALAS process the story first.
+        return None
+    target, _ = panel
     if not (target.interactable and target.raycast_top is not False and target.point is not None and target.bounds.contains(target.point)):
         raise SemanticGateClosed('monthly reset ticket close is not actionable')
     return state, target

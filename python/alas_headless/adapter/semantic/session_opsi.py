@@ -100,8 +100,10 @@ class SessionOpsiPorts(SessionOpsiExchanges):
         self, index: int, expected_name: str, expected_price: int
     ) -> ActionReceipt:
         self.refresh_frame()
+        record = self.opsi_current_record() if hasattr(self, "opsi_current_record") else None
+        history = record.setdefault("port_shop_scrolls", []) if record is not None else []
         return self.open().purchase_operation_siren_shop_item_once(
-            index, expected_name, expected_price
+            index, expected_name, expected_price, scroll_history=history
         )
 
     def resume_operation_siren_shop_purchase_once(
@@ -706,8 +708,11 @@ class SessionOpsiPorts(SessionOpsiExchanges):
         return self.open().operation_siren_storage_state()
 
     def operation_siren_sample_buttons(self, template_name):
-        self.open()._package_gate()
-        return self.open()._frame_or_live_observation_oracle().operation_siren_sample_buttons(template_name)
+        adapter = self.open()
+        adapter._package_gate()
+        # The inventory also contains coordinates whose item identity must
+        # come from one generation, even when ALAS is only looking for samples.
+        return adapter._current_or_refreshed_observation().operation_siren_sample_buttons(template_name)
 
     def operation_siren_sample_use(self, selected):
         from ...opsi_monthstart import sample_use

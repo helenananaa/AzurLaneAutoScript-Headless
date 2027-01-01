@@ -93,27 +93,31 @@ def panel(change=None, step=0):
     return b, r, a
 
 
-@pytest.mark.parametrize('change', ['complete', 'reordered', 'remount', 'different-title', 'description',
-                                    'use-label', 'amount', 'underlying', 'other-input', 'covered',
-                                    'duplicate', 'partial', 'split', 'wrong-icon'])
-def test_inherited_pack_may_verify_the_selected_server_only(monkeypatch, change):
-    b, first, _ = panel()
-    c, second, _ = panel(change, step=1)
+def verify_startup(monkeypatch, first, second):
     pid = first.fingerprint.expected_pid
-    assert information(first, first.read_state(), first.read_ui_state())
     runtime = NS(package=PACKAGE, component=COMPONENT)
     session = NS(runtime_handle=NS(pid=pid, foreground_component=lambda: COMPONENT), open=lambda: NS(oracle=second))
     bridge = NS(pid=pid, verify_environment=Mock(), frame=Mock(side_effect=[
         (r, r.read_state(), r.read_ui_state()) for r in (first, second)]))
     profile = NS(native_schedule=True, server='en-3', events=[], bridge=bridge)
     monkeypatch.setattr(device, 'current_pid', lambda _: pid)
-    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(module, 'time', NS(sleep=lambda _: None, monotonic=Mock(side_effect=[0, 13])))
+    return module.verify_running_client(runtime, session, pid, en_profile=profile)
+
+
+@pytest.mark.parametrize('change', ['complete', 'reordered', 'remount', 'different-title', 'description',
+                                    'use-label', 'amount', 'underlying', 'other-input', 'covered',
+                                    'duplicate', 'partial', 'split', 'wrong-icon'])
+def test_inherited_pack_may_verify_the_selected_server_only(monkeypatch, change):
+    b, first, _ = panel()
+    c, second, _ = panel(change, step=1)
+    assert information(first, first.read_state(), first.read_ui_state())
     if change in ('complete', 'reordered'):
-        startup = module.verify_running_client(runtime, session, pid, en_profile=profile)
+        startup = verify_startup(monkeypatch, first, second)
         assert startup['mode'] == 'restart' and startup['inherited'] == 'storage-tech-pack-info'
     else:
         with pytest.raises((RuntimeError, SemanticGateClosed)):
-            module.verify_running_client(runtime, session, pid, en_profile=profile)
+            verify_startup(monkeypatch, first, second)
     assert not b.taps and not c.taps
 
 

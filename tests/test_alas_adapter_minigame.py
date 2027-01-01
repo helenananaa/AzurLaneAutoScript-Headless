@@ -17,6 +17,39 @@ class TicketOracle:
 
 
 class AlasSemanticAdapterMinigameTests(unittest.TestCase):
+    def test_fushun_entry_waits_for_coin_controls_without_another_tap(self):
+        oracle = FakeOracle()
+        entry = oracle.click_receipt('minigame/new-year/entry')
+        oracle.click_new_year_challenge_entry = Mock(return_value=entry)
+        oracle.minigame_coin_amount = Mock(return_value=40)
+        oracle.new_year_challenge_prepare_visible = Mock(side_effect=[False, False, True])
+        adapter = AlasSemanticAdapter(oracle, lambda: None)
+        adapter.begin_minigame()
+        self.assertIs(adapter.click(NamedButton('NEW_YEAR_CHALLENGE_ENTRANCE')), entry)
+        oracle.click_new_year_challenge_entry.assert_called_once_with()
+        self.assertEqual(oracle.new_year_challenge_prepare_visible.call_count, 3)
+        oracle.new_year_challenge_prepare_visible.assert_called_with(
+            after_generation=entry.generation, expected_owned=40)
+
+    def test_fushun_entry_receipt_survives_a_bad_counter(self):
+        from tests.test_original_scheduler_strategy_copy import module
+        oracle = FakeOracle()
+        entry = oracle.click_receipt('minigame/new-year/entry')
+        oracle.click_new_year_challenge_entry = Mock(return_value=entry)
+        oracle.minigame_coin_amount = Mock(return_value=40)
+        oracle.new_year_challenge_prepare_visible = Mock(side_effect=SemanticGateClosed("counter changed"))
+        adapter = AlasSemanticAdapter(oracle, lambda: None)
+        record = dict(command='minigame', actions=[])
+        seen = []
+        module.record_direct_actions(adapter, lambda: record, seen)
+        adapter.begin_minigame()
+        with self.assertRaisesRegex(SemanticGateClosed, 'counter changed'):
+            adapter.click(NamedButton('NEW_YEAR_CHALLENGE_ENTRANCE'))
+        oracle.click_new_year_challenge_entry.assert_called_once_with()
+        self.assertEqual([a['semantic_id'] for a in record['actions']], [entry.semantic_id])
+        module.record_action_receipt(record, entry, seen)
+        self.assertEqual(len(record['actions']), 1)
+
     def test_startup_discovers_inherited_build_queue_before_transition_grace(self):
         oracle = FakeOracle()
         oracle.build_queue_visible_value = True

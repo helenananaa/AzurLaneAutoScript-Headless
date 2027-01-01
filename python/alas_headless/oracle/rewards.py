@@ -731,7 +731,7 @@ class RewardsOracle:
             path=target.path,
         )
 
-    def _new_ship_reward_visible_in_state(self, state: OracleState) -> bool:
+    def _new_ship_reward_visible_in_state(self, state: OracleState, *, ui_state=None) -> bool:
         """Prove the typed, topmost NewShipUI acquisition page."""
 
         matches = self._matches(state, "reward/new-ship/continue")
@@ -759,7 +759,8 @@ class RewardsOracle:
         ):
             return False
 
-        ui_state = self.read_ui_state()
+        if ui_state is None:
+            ui_state = self.read_ui_state()
         # A full NewShipUI tree is substantially larger than its companion
         # Button snapshot.  On the observed client, the sequential observer
         # reads can span four monotonically increasing generations while both

@@ -318,7 +318,7 @@ class EnRestart:
             from ..instances import library, mumu_angle
             machine = getattr(runtime, "local_profile", {}).get("machine", {})
             target = profile["mumu"]
-            expected_hashes = dict(library.EN_HASHES, guest_egl=mumu_angle.GUEST_SHA,
+            expected_hashes = dict(library.EN_HASHES, angle=mumu_angle.HOST_SHA, guest_egl=mumu_angle.GUEST_SHA,
                                    bridge=mumu_angle.BRIDGE_SHA, platform_egl=mumu_angle.PLATFORM_SHA)
             matches = (native_schedule and machine.get("kind") == "mumu" and bool(machine.get("created"))
                        and target == {"created": machine["created"], "index": machine.get("index")}

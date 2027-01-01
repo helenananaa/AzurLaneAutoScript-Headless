@@ -347,7 +347,7 @@ def continue_login(item, bundle, progress, stop):
             "steps": [], "at": datetime.now().astimezone().isoformat(timespec="seconds")}
 
 
-def operate(item, operation, sources, progress, persist, *, origin=None, watch=None):
+def operate(item, operation, sources, progress, persist, *, origin=None, watch=None, game_sources=None):
     """The host retains its normal endpoint lease, including during rendered login."""
     report = {"action": operation, "steps": [], "ready": False}
     def finish(state, message, sample=None):
@@ -413,6 +413,10 @@ def operate(item, operation, sources, progress, persist, *, origin=None, watch=N
         return finish("device", resources.copy_resources(source, backend, progress,
                                                             upload=emulators.local_kvm_upload(item)))
     if operation == "installGame" or (operation == "prepare" and not game):
+        if game_sources:
+            sources = game_sources()
+            check_target(item)
+            check(game == device.package_path(backend, backend.package), "游戏下载期间设备状态已变化，请重新检测。")
         value = packages.install(sources, backend, progress)
         item["installed"] = report["installed"] = True
         game_step["text"] = client_label + " · " + value

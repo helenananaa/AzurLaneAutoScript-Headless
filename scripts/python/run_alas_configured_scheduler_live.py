@@ -181,6 +181,8 @@ def project_backend(path):
         manifest = json.loads(manifest_path.read_text(encoding='utf-8-sig'))
         if manifest.get('schema') == 'alas-headless.task-profile/v2':
             backend.desktop_machine = dict(manifest['machine'], runtime=config)
+            if path.parent.parent.name == 'config' and path.parent.name == manifest.get('scheduler_config', '')[5:]:
+                backend.desktop_home = path.parent.parent.parent
         if (manifest.get('schema') in ('alas-headless.local-profile/v1', 'alas-headless.task-profile/v2')
                 or config['backend'] == 'external-adb'):
             if manifest.get('create_project'):
@@ -227,6 +229,14 @@ def managed_project(backend, record, *, disconnect_owned=False, require_running=
                 check_target(machine)
             if isinstance(getattr(backend, 'local_profile', None), dict):
                 from alas_headless.instances.device import check_ready_for_launch
+                if (machine and machine.get('kind') == 'mumu' and not require_running
+                        and getattr(backend, "desktop_home", None)):
+                    from alas_headless.instances.mumu_update import reconcile
+                    from module.logger import logger
+                    def progress(message):
+                        logger.info(message)
+                        record.setdefault("component_updates", []).append(message)
+                    reconcile(backend, backend.desktop_home, progress)
                 check_ready_for_launch(backend, backend.local_profile)
             yield
         finally:
@@ -303,6 +313,26 @@ def poll_reward_stop(stop_event, task, button):
             return
     task['operator_interrupted'] = command + '-reward'
     raise SystemExit(0)
+
+
+@contextmanager
+def exercise_stop_boundary(session, record, stop_event, logger):
+    """Yield at ALAS' next opponent check, never inside a fight or result flow."""
+    allowed = session.exercise_execute_allowed
+
+    def before_opponent():
+        if not stop_event.is_set():
+            return allowed()
+        session.exercise_wait_overview()
+        record['operator_interrupted'] = 'exercise-overview'
+        logger.info('收到停止请求，已回到演习列表，不再挑战下一位对手')
+        raise SystemExit(0)
+
+    session.exercise_execute_allowed = before_opponent
+    try:
+        yield
+    finally:
+        session.exercise_execute_allowed = allowed
 
 
 def managed_startup_poll(stop_event, get_task):
@@ -387,6 +417,7 @@ def request_startup_restart(app, requested):
 def startup_restart_reason(reason):
     """Describe a Restart already chosen by the startup checks, without issuing input."""
     return {
+        'inherited-meta-repeat': 'META 同步奖励已领取，未重复领取或操作遗留获得页',
         'inherited-meta-award': '上次 META 支援已到奖励页，未重发支援',
         'inherited-mission-award': '上次任务停在奖励展示页，未重复提交领取',
         'inherited-mission-overflow': '上次领取遗留奖励溢出弹窗，未点击弹窗',
@@ -394,6 +425,7 @@ def startup_restart_reason(reason):
         'inherited-empty-enhancement': '进入时强化素材栏已空，未重复提交',
         'inherited-enhancement-preview': '上次强化停在素材预览，重登后由 ALAS 重新检查，未沿用旧选择',
         'inherited-minigame-ticket-limit': '上次游戏屋遗留奖券上限提示，未继续旧游戏',
+        'inherited-fushun-lobby': '上次抚顺大冒险停在零选币准备页，未投币或开局',
         'inherited-selected-mail': '上次任务遗留邮件领取确认框，未提交旧操作',
         'inherited-collected-mail': '上次任务遗留邮件清理确认框，未提交旧操作',
         'inherited-meta-preparation': '上次任务停在 META 支援准备页，未发起战斗',
@@ -414,7 +446,8 @@ def startup_restart_reason(reason):
     }.get(reason, '启动检查要求重新登录')
 
 
-def verify_running_client(runtime, session, pid, *, en_profile=None, cn_server=None, main_stage=None):
+def verify_running_client(runtime, session, pid, *, en_profile=None, cn_server=None, main_stage=None,
+                          cancelled=None, waiting=None):
     """Attach read-only first. A failed observation never authorizes killing a live game."""
     from alas_headless.instances.device import current_pid
     from alas_headless.game_monitor import STARTUP_SURFACES
@@ -459,18 +492,45 @@ def verify_running_client(runtime, session, pid, *, en_profile=None, cn_server=N
         from alas_headless.oracle.opsi_order import inherited_idle_map
         return inherited_idle_map(reader, state, ui)
 
+    def repeat_result(state):
+        if not any('/NewShipUI(Clone)/' in b.path and b.active_in_hierarchy for b in state.buttons):
+            return None
+        if not any(b.active_in_hierarchy and ('/MetaCharacterSynUI(Clone)/' in b.path
+                   or '/ArchivesWorldBossListUI(Clone)/' in b.path) for b in state.buttons):
+            return None
+        reader, _, ui = en_frame if en_profile else (oracle, state, oracle.read_ui_state(check_foreground=False))
+        return reader.completed_meta_repeat(state, ui) if reader and ui else None
+
     first = sample()
+    ticket = None
+    if not en_profile and any('/world_reset_panel/' in b.path and b.active_in_hierarchy for b in first.buttons):
+        from alas_headless.opsi_monthstart import inherited_ticket
+        ticket = inherited_ticket(oracle, first)
+    repeat = repeat_result(first)
+    fushun = None
+    if not en_profile and any('/GameRoomFushun2UI(Clone)/' in b.path and b.active_in_hierarchy
+                              for b in first.buttons):
+        fushun = oracle.unstarted_fushun_key(first)
     first_en_frame = en_frame
     first_order = inherited_en_order()
     first_map = None if first_order is not None else inherited_en_map()
-    deadline = time.monotonic() + 12
+    # A freshly opened MuMu client can publish empty/loading Unity frames
+    # throughout a resource update. Wait read-only, never promote a blank
+    # frame to a login surface or restart an unrecognized live client.
+    started = last_advance = time.monotonic()
+    slow_boot = (getattr(runtime, 'desktop_machine', None) or {}).get('kind') == 'mumu'
+    next_check = started + 12
     previous = first.generation
+    pages = []
     while True:
-        time.sleep(.15)
+        if cancelled and cancelled():
+            return dict(mode='stopped', pid=pid)
+        time.sleep(.35 if last_advance - started >= 12 else .15)
         frame = sample()
         if frame.generation < previous:
             raise RuntimeError('游戏语义帧倒退，未接管。')
-        if frame.generation > previous:
+        advanced = frame.generation > previous
+        if advanced:
             previous = frame.generation
             roots = {part for button in frame.buttons if button.active_in_hierarchy
                      for part in button.path.split('/')}
@@ -494,6 +554,18 @@ def verify_running_client(runtime, session, pid, *, en_profile=None, cn_server=N
                 prior = en_awaken.inherited_entry(*first_en_frame)
                 if prior and prior == en_awaken.inherited_entry(*en_frame):
                     pages.append('awaken-detail')
+            if (en_profile and pages == ['meta']
+                    and {'NewShipUI(Clone)', 'ArchivesWorldBossListUI(Clone)'}.issubset(roots)):
+                if not repeat or repeat_result(frame) != repeat:
+                    raise RuntimeError('美服档案同步奖励或重复获得页未核实，未操作或重新领取。')
+                pages = ['meta-repeat']
+            if not pages and {'NewShipUI(Clone)', 'MetaCharacterSynUI(Clone)'}.issubset(roots):
+                if not repeat or repeat_result(frame) != repeat:
+                    raise RuntimeError('META 重复获得页或已领取数量尚未核实，未操作或重新领取。')
+                pages.append('meta-repeat')
+            if (fushun and not pages and 'GameRoomFushun2UI(Clone)' in roots
+                    and oracle.unstarted_fushun_key(frame) == fushun):
+                pages.append('unstarted-fushun')
             if en_profile and en_profile.server and not pages and 'GameRoomSnackUI(Clone)' in roots:
                 from alas_headless.adapter.en_restart import inherited_snack_lobby
                 old = inherited_snack_lobby(first_en_frame)
@@ -552,12 +624,27 @@ def verify_running_client(runtime, session, pid, *, en_profile=None, cn_server=N
             if (pages == ['dialog'] and 'ShipMainScene(Clone)' in roots
                     and oracle.temporary_ship_warning_visible()):
                 pages.append('enhancement')
+            if ticket and pages == ['dialog'] and ticket[0] == pid and ticket == inherited_ticket(oracle, frame):
+                if current_pid(runtime) != pid or handle.foreground_component() != runtime.component:
+                    raise RuntimeError('大型作战结算页所属进程已改变，未接管。')
+                return dict(mode='restart', reason='verify-selected-server', inherited='monthly-reset-ticket',
+                            pid=pid, foreground=runtime.component, pages=pages,
+                            generations=[first.generation, frame.generation])
             if pages and pages[0] != 'loading' and pages != ['dialog']:
                 break
-        if time.monotonic() >= deadline:
-            if previous == first.generation:
+        now = time.monotonic()
+        if advanced:
+            last_advance = now
+        if now >= next_check:
+            if now - last_advance >= 12 or previous == first.generation:
                 raise RuntimeError('游戏语义帧未更新，请在实例管理中检测连接。')
-            raise RuntimeError('当前游戏界面尚未识别，请回到母港后重试。')
+            if not slow_boot or now - started >= 150 or (pages and pages[0] != 'loading'):
+                raise RuntimeError('当前游戏界面尚未识别，请回到母港后重试。')
+            if current_pid(runtime) != pid or handle.foreground_component() != runtime.component:
+                raise RuntimeError('等待加载期间游戏进程或前台已变化，未接管。')
+            if waiting:
+                waiting(f'游戏仍在加载，已等待 {int(now - started)} 秒，语义帧 {previous}，继续只读检查')
+            next_check = now + 3
     if current_pid(runtime) != pid or handle.foreground_component() != runtime.component:
         raise RuntimeError('验证期间游戏进程或前台已变化，未接管。')
     login = 'login' in pages
@@ -692,6 +779,10 @@ def verify_running_client(runtime, session, pid, *, en_profile=None, cn_server=N
         return dict(evidence, mode='restart', reason='verify-selected-server', inherited='opsi-vouchers')
     if pages in (['awaken-offer'], ['awaken-detail'], ['awaken-complete']):
         return dict(evidence, mode='restart', reason='verify-selected-server', inherited=pages[0])
+    if pages == ['meta-repeat']:
+        return dict(evidence, mode='restart', reason='inherited-meta-repeat')
+    if pages == ['unstarted-fushun']:
+        return dict(evidence, mode='restart', reason='inherited-fushun-lobby')
     if pages == ['unstarted-snack']:
         return dict(evidence, mode='restart', reason='verify-selected-server', inherited='unstarted-snack')
     if pages == ['shipyard-selection']:
@@ -840,6 +931,15 @@ def verify_running_client(runtime, session, pid, *, en_profile=None, cn_server=N
         oracle._enhancement_filter_option(ui, 'camp', 'tpl', '全阵营')
         return dict(evidence, mode='restart', reason='inherited-dock-filter')
     if not login and (cn_server or (en_profile and en_profile.server)):
+        if en_profile and pages == ['exercise'] and 'MilitaryExerciseUI(Clone)' in roots:
+            def overview(sample):
+                reader, state, ui = sample
+                return reader.inherited_exercise_overview(state, ui) if reader and ui else None
+            prior = overview(first_en_frame)
+            if prior and prior[0] == pid and first.generation < frame.generation and prior == overview(en_frame):
+                return dict(evidence, mode='restart', reason='verify-selected-server',
+                            inherited='exercise-overview')
+            raise RuntimeError('美服演习列表尚未稳定，未选择对手或开始演习。')
         if en_profile and pages == ['dialog', 'opsi', 'map'] and 'WorldResPanel(Clone)' in roots:
             from alas_headless.oracle.opsi_dock import zone_dock_key
             prior = zone_dock_key(*first_en_frame)
@@ -858,7 +958,16 @@ def verify_running_client(runtime, session, pid, *, en_profile=None, cn_server=N
             prior = empty_queue(first_en_frame)
             if prior and prior[0] == pid and first.generation < frame.generation and prior == empty_queue(en_frame):
                 return dict(evidence, mode='restart', reason='verify-selected-server', inherited='empty-build-queue')
-            raise RuntimeError('美服建造队列未核实为空，未接管或点击批量完成。')
+            def building(sample):
+                reader, state, ui = sample
+                return reader.en_pending_build_queue(state, ui) if reader and ui else None
+            pending = building(first_en_frame)
+            if pending and pending[0][0] == pid and first.generation < frame.generation:
+                newer = building(en_frame)
+                if (newer and newer[:2] == pending[:2] and len(newer[2]) == len(pending[2])
+                        and all(0 <= a - b <= 3 for a, b in zip(pending[2], newer[2]))):
+                    return dict(evidence, mode='restart', reason='verify-selected-server', inherited='pending-build-queue')
+            raise RuntimeError('美服建造队列未核实，未接管或点击批量完成。')
         if en_profile and set(pages) == {'dialog', 'build'} and 'Msgbox(Clone)' in roots:
             def build_cap(sample):
                 reader, state, ui = sample
@@ -892,6 +1001,14 @@ def verify_running_client(runtime, session, pid, *, en_profile=None, cn_server=N
                             inherited='opsi-inventory')
             raise RuntimeError('美服大世界仓库页面或选择状态尚未核实，未接管或处理物品。')
         if en_profile and pages == ['storage'] and 'StoreHouseUI(Clone)' in roots:
+            if 'ResolveEquipmentUI(Clone)' in roots:
+                from alas_headless.oracle.en_tech_pack import inherited_gear
+                prior = inherited_gear(*first_en_frame)
+                if (prior and prior[0] == pid and first.generation < frame.generation
+                        and prior == inherited_gear(*en_frame)):
+                    return dict(evidence, mode='restart', reason='verify-selected-server',
+                                inherited='storage-gear-selection')
+                raise RuntimeError('美服科技箱装备选择页未核实，未确认拆解。')
             if 'ItemInfoUI(Clone)' in roots:
                 from alas_headless.oracle.en_tech_pack import inherited
                 prior = inherited(*first_en_frame)
@@ -1250,7 +1367,16 @@ def native_task(session, record, directory, *, config=None):
                     raise AlasSemanticActionDeferred('Unverified exchange: reconcile stock and balance') from None
                 record.setdefault('opsi_purchases', []).append(attempt)
                 args = (index, expected_name, expected_price)
-                receipt = original(*args) if store else original(*args, expected_currency)
+                from alas_headless.oracle.opsi_port_card import PortCardUnavailable
+                try:
+                    receipt = original(*args) if store else original(*args, expected_currency)
+                except PortCardUnavailable:
+                    # Only this pre-selection check can prove the exchange was
+                    # never submitted. All later/uncertain failures keep the journal.
+                    if store and json.loads(pending.read_text(encoding='utf-8')) == attempt:
+                        pending.unlink()
+                        attempt['not_submitted'] = True
+                    raise
                 attempt.update(generation=receipt.generation, capability=receipt.capability_id, verified=True)
                 pending.unlink()
                 return receipt
@@ -2430,6 +2556,8 @@ def run_scheduler(owner):
                             task.enter_context(en_profile.daily_command(scheduled, command, app.config.data[scheduled]))
                         task.enter_context(native_task(session, current, runtime_path.parent / journal / name,
                                                        config=app.config))
+                        if args.continuous and runtime and command == 'exercise':
+                            task.enter_context(exercise_stop_boundary(session, current, app.stop_event, logger))
                         if args.continuous and runtime and command != 'restart':
                             from alas_headless.adapter.managed_recovery import managed_recovery
                             from module.exception import GamePageUnknownError, ScriptError
@@ -2605,6 +2733,7 @@ def run_scheduler(owner):
                 main_campaign = source.get('Main', {}).get('Campaign', {})
                 result['startup'] = verify_running_client(
                     runtime, session, pid, en_profile=en_profile, cn_server=args.cn_login_server,
+                    cancelled=cancelled, waiting=logger.info,
                     main_stage=(main_campaign.get('Name') if main_campaign.get('Event') == 'campaign_main'
                                 and main_campaign.get('Mode') == 'normal' else None))
                 if cancelled():

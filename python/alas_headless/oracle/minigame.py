@@ -395,7 +395,9 @@ class MinigameOracle:
     def new_year_challenge_ticket_count(self) -> Tuple[int, int]:
         """Read the exact ``selected/owned`` counter on Fushun's prepare page."""
 
-        state = self.read_state()
+        return self._new_year_counter(self.read_state())
+
+    def _new_year_counter(self, state, *, mounting=False, ui_state=None):
         required = {
             "sub": "GameRoomCoinUI(Clone)/ad/window/sub",
             "add": "GameRoomCoinUI(Clone)/ad/window/add",
@@ -413,11 +415,16 @@ class MinigameOracle:
                 and button.bounds is not None
                 and button.point is not None
             )
+            if mounting and not matches and not any(
+                b.active_in_hierarchy and b.path.endswith(suffix) for b in state.buttons
+            ):
+                return None
             if len(matches) != 1:
                 raise SemanticGateClosed(
                     "new-year challenge prepare controls are incomplete"
                 )
-        ui_state = self.read_ui_state()
+        if ui_state is None:
+            ui_state = self.read_ui_state()
         if (
             ui_state.generation < state.generation
             or ui_state.generation > state.generation + 2
@@ -435,6 +442,11 @@ class MinigameOracle:
             and not text.truncated
             and text.bounds is not None
         )
+        if mounting and not counters and not any(
+            t.active_in_hierarchy and t.path.endswith("GameRoomCoinUI(Clone)/ad/window/text")
+            for t in ui_state.texts
+        ):
+            return None
         if len(counters) != 1:
             raise SemanticGateClosed(
                 "new-year challenge ticket counter is absent or ambiguous"
@@ -449,13 +461,51 @@ class MinigameOracle:
             )
         return selected, owned
 
-    def new_year_challenge_prepare_visible(self) -> bool:
+    def new_year_challenge_prepare_visible(self, *, after_generation=None, expected_owned=None) -> bool:
         state = self.read_state()
+        if after_generation is not None and state.generation <= after_generation:
+            return False
         if not any(button.active_in_hierarchy and button.active_and_enabled
                    for button in self._matches(state, 'minigame/new-year/back')):
             return False
-        self.new_year_challenge_ticket_count()
+        # The back button can mount several frames before the coin selector.
+        # Only the post-entry observer may wait; input never accepts a partial page.
+        counter = self._new_year_counter(state, mounting=after_generation is not None)
+        if counter is None:
+            return False
+        if expected_owned is not None and counter[1] != expected_owned:
+            raise SemanticGateClosed("new-year challenge coin inventory changed during entry")
         return True
+
+    def unstarted_fushun_key(self, state):
+        """Only a zero-coin lobby may be abandoned by a new scheduler via Restart."""
+        root = 'UICamera/Canvas/UIMain/'
+        game = root + 'GameRoomFushun2UI(Clone)/'
+        coins = root + 'GameRoomCoinUI(Clone)/ad/window/'
+        paths = {game + 'back', game + 'btn_start', game + 'btn_help', coins + 'add', coins + 'sub'}
+        buttons = [b for b in state.buttons if b.active_in_hierarchy]
+        if (state.snapshot.get('package') != 'com.bilibili.azurlane'
+                or len(buttons) != len(paths) or {b.path for b in buttons} != paths
+                or any(not b.active_and_enabled or not b.interactable or b.raycast_top is False
+                       or not b.point or not b.bounds or not b.bounds.contains(b.point) for b in buttons)
+                or self._blocking_rules(state, 'minigame/new-year/back')):
+            return None
+        ids = [b.raw.get('instance_id') for b in buttons]
+        if any(type(i) is not int or not i for i in ids) or len(set(ids)) != len(ids):
+            return None
+        ui = self.read_ui_state()
+        if (ui.skipped_count or ui.image_truncated or ui.snapshot.get('text_truncated') is not False
+                or ui.snapshot.get('toggle_truncated') is not False
+                or any(v.active_in_hierarchy and (v.path.startswith('OverlayCamera/Overlay/')
+                       and v.path != 'OverlayCamera/Overlay/UIOverlay/FpsPanel'
+                       or '/FushunAdventureGame(Clone)/' in v.path)
+                       for group in (ui.images, ui.texts, ui.toggles) for v in group)):
+            return None
+        selected, owned = self._new_year_counter(state, ui_state=ui)
+        if selected:
+            return None
+        return (state.snapshot['pid'], state.scene_handle, owned,
+                tuple(sorted((b.path, b.raw['instance_id']) for b in buttons)))
 
     def new_year_challenge_home_visible(self) -> bool:
         """Identify Fushun's idle home, independently of its coin selector."""

@@ -26,6 +26,8 @@ Windows 的「打开日志目录」打开默认的 `%LOCALAPPDATA%\ALAS-Headless
 
 ## 第一次使用
 
+Windows x64 桌面版从 0.2.0 起会在首次启动时离线部署运行环境。使用已有 MuMu Android 15 和已安装的游戏时，无需手动选择 ANGLE、ARM64 EGL、Git、Python、Node.js 或 PowerShell 7。首次启用无渲染需要在该 MuMu 实例开启 Root 权限，并允许它使用独立可写系统盘。组件版本见「软件设置」，修复环境前请先停止全部本机模板。具体步骤见[桌面版说明](desktop-release.zh-CN.md)。
+
 Windows 源码版使用 Git、uv 或 Python 3.11、PowerShell 7 和 Node.js 22.12 以上。使用预构建 WebUI 时可以省去 Node.js。启动器会准备 Web 依赖、校验共享运行库并按需构建前端。独立使用时无需运行 Core 服务。首次准备 ALAS 会从本机或上游取得固定版本的代码，应用本项目的校验补丁并创建 Python 环境。
 
 1. 点击标签栏加号，在「使用默认配置」「导入外部配置」「复制现有配置」中选一种。导入时选择普通 ALAS 的 `config/*.json`。保留匹配任务的开关、时间、参数和进度。新配置可先编辑任务，连接和 OnePush 凭据单独设置。

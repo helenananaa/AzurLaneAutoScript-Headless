@@ -412,3 +412,33 @@ def test_incomplete_ui_retries_only_with_owned_opsi_transition():
     session._frame_clock.acquire.side_effect = SemanticGateClosed('typed main-thread UI probe is incomplete')
     with pytest.raises(SemanticGateClosed, match='probe is incomplete'):
         session.refresh_frame()
+
+
+def test_story_keeps_monthly_receipt_nonactionable_until_it_leaves():
+    from alas_headless.opsi_monthstart import inherited_ticket
+    b = ticket_backend()
+    b.buttons['buttons'][0].update(raycast_top=False, instance_id=-1932)
+    story = 'OverlayCamera/Overlay/UIOverlay/NewStoryUI(Clone)'
+    b.buttons['buttons'].extend([
+        make_button('NewStoryUI(Clone)', story, raycast_top=True),
+        make_button('skip_button', story + '/front/btns/btns/skip_button')])
+    b.buttons['button_count'] += 2
+    reader = make_oracle(b)
+    assert inherited_ticket(reader, reader.read_state())[-1] == '11874'
+    assert not reader.operation_siren_reset_ticket_visible()
+    with pytest.raises(SemanticGateClosed):
+        reader.click_operation_siren_reset_ticket()
+    assert not b.taps
+
+
+def test_monthly_shop_prompt_owns_navigation_while_map_is_mounted():
+    from unittest.mock import Mock
+    from alas_headless.adapter.semantic.dispatch_observation import ObservationSurface
+    from alas_headless import AlasSemanticAdapter
+    reader = Mock()
+    reader.observation_target_present.side_effect = lambda target: target == 'os/page/back'
+    reader.observation_surface_present.side_effect = lambda s: s == ObservationSurface.RESET_SHOP
+    adapter = AlasSemanticAdapter(reader, lambda: None)
+    for name in ('OS_CHECK', 'GOTO_MAIN', 'GOTO_MAIN_WHITE', 'RPG_HOME'):
+        assert not adapter.appear(name)
+    reader.click.assert_not_called()

@@ -572,3 +572,42 @@ def test_en_guild_offer_must_survive_fresh_input_frame(case):
     with pytest.raises(SemanticGateClosed):
         oracle.click_shop_item(3, selected=item)
     assert not b.taps
+
+
+def test_refresh_rereads_mounting_shelf_after_exact_debit_without_resubmitting(tmp_path, monkeypatch):
+    from types import SimpleNamespace as State
+    from unittest.mock import Mock
+    from alas_headless.adapter.semantic import guild_shop as handler
+    from alas_headless import SemanticGateClosed
+    pending = tmp_path / "refresh.pending"
+    task = {}
+    monkeypatch.setattr(handler, "_guild_task", lambda: (State(GuildShop_Refresh=True), pending, task))
+    monkeypatch.setattr(handler.time, "sleep", lambda _: None)
+    before, after = tuple(range(10)), tuple(range(1, 11))
+    reader = Mock()
+    reader.general_shop_items.side_effect = [
+        before, SemanticGateClosed("general-shop item image is absent or ambiguous"), after]
+    reader.shop_currency_balance.side_effect = [61592, 61542, 61542]
+    reader._other_balances.return_value = (100, 200)
+    reader._blocking_rules.return_value = ()
+    reader._munitions_page_visible_from_states.return_value = True
+    reader.guild_shop_offers_match.side_effect = lambda a, b: a == b
+    reader.guild_refresh_quote.return_value = State(generation=1738, resources=(100, 200),
+                                                     balance=61592, offers=before)
+    reader.read_state.return_value = State(generation=1737, buttons=[
+        State(active_in_hierarchy=True, path="UI/Msgbox(Clone)/question")])
+    reader._coherent_image_input_states.side_effect = [
+        (State(generation=t), State(generation=t, skipped_count=0, snapshot={"text_truncated": False}))
+        for t in (1726, 1756, 1759)]
+    def submit(*args):
+        pending.write_text("pending")
+        return State(generation=1741)
+    sender = Mock(side_effect=submit)
+    monkeypatch.setattr(handler, "_submit", sender)
+    adapter = Mock()
+    adapter._fresh_input_oracle.return_value = reader
+    adapter._record_direct_action.return_value = State(generation=1727)
+    assert handler.refresh_guild_shop(adapter).generation == 1741
+    sender.assert_called_once()
+    assert task["guild_shop_refreshes"][0]["after_generation"] == 1759
+    assert not pending.exists()

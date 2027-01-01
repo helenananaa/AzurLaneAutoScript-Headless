@@ -58,7 +58,8 @@ def _notification(bundle, value):
 
 
 class Workspace:
-    def __init__(self, home, seed=None, *, repo=ROOT, fallback=False):
+    def __init__(self, home, seed=None, *, repo=ROOT, fallback=False, desktop=None):
+        self.desktop = desktop
         self.home = Path(home).resolve()
         self.diagnostics = Diagnostics(self)
         self.repo = repo
@@ -284,11 +285,12 @@ class Workspace:
 
     def _discover(self):
         seed = self.entries[self.active][1] if self.active else None
-        selected = Sources.discover(self.home, self.choices, seed)
+        options = {"desktop": self.desktop} if self.desktop else {}
+        selected = Sources.discover(self.home, self.choices, seed, **options)
         # A seed can supply desktop dependencies even after switching to an
         # unbound template. It never supplies the new profile's device identity.
         if self.seed_directory and self.seed_directory != seed:
-            base = Sources.discover(self.home, self.choices, self.seed_directory)
+            base = Sources.discover(self.home, self.choices, self.seed_directory, **options)
             for field in ("root", "python", "artifact", "observer", "observer_sha", "driver", "game", "mirror"):
                 if not getattr(selected, field):
                     setattr(selected, field, getattr(base, field))
@@ -311,6 +313,8 @@ class Workspace:
             selected = self._discover()
             from .mumu_angle import guest_file
             assets = selected.public()
+            if self.desktop:
+                assets["desktopVersion"] = self.desktop["version"]
             guest = guest_file(self.home, selected.choices.get("mumuGuest"))
             assets["mumuGuest"] = guest is not None
             if guest:
@@ -705,6 +709,11 @@ class Workspace:
                 check(len(installed) < 2, "两个客户端都已安装，请在 ALAS 设置中选择国服或美服。")
                 client = installed[0] if installed else item.get("lastClient", "cn")
             item = self.library.get(item["id"], client)
+            if self.desktop:
+                from . import library, mumu_update
+                if mumu_update.owned(item, item["runtime"]["package"]):
+                    item["observer"] = library.observer(selected)
+                    item["enProfile"] = library.guest_profile(item, selected.driver)
         return item
 
     def _set_connection(self, spec):
@@ -856,11 +865,16 @@ class Workspace:
         if operation in ("login", "mirror") and not selected.mirror and not host.NATIVE:
             self._perform(Download(action="download", kind="mirror", revision=self.revision))
             selected = self._discover()
-        if operation in ("installGame", "prepare"):
+
+        def game_sources():
             installer = "enGame" if runtime["package"] == sources.EN else "game"
             if not (Path(selected.choices.get("enGame") or "").is_file() if installer == "enGame" else selected.game):
                 self._perform(Download(action="download", kind=installer, revision=self.revision))
-                selected = self._discover()
+                return self._discover()
+            return selected
+
+        if operation == "installGame":
+            selected = game_sources()
         with ExitStack() as stack:
             for address in sorted({original_serial} | ({origin["runtime"]["serial"]} if origin else set())):
                 stack.enter_context(endpoint_lock(address))
@@ -894,7 +908,8 @@ class Workspace:
                     result = operations.continue_login(item, bundle, self._progress, self.stop_login)
                 else:
                     result = operations.operate(item, operation, selected, self._progress, self.library.save,
-                                                origin=origin, watch=self._watch_login)
+                                                origin=origin, watch=self._watch_login,
+                                                **({"game_sources": game_sources} if operation == "prepare" else {}))
             except (device.RuntimeBackendError, device.ObserverTransportError, *READ_ERRORS, subprocess.SubprocessError) as exc:
                 if isinstance(exc, device.RuntimeBackendError):
                     message = device.MESSAGES.get(exc.code, "设备操作未完成。") + f"（{exc.code}）"
@@ -988,7 +1003,14 @@ class Workspace:
             check(not self.host["error"], self.host["error"])
             return "WSL 运行环境可用"
         if action == "prepare":
-            install.prepare(self._discover(), self._progress)
+            if self.desktop:
+                from .components import activate
+                for key in self.channels:
+                    self._idle(key)
+                self._progress("正在校验并重新部署内置 ALAS 运行环境")
+                self.desktop = activate(self.home, repair=True)
+            else:
+                install.prepare(self._discover(), self._progress)
             return "ALAS 运行环境已就绪"
         if action == "switch":
             check(spec.id in self.entries, "未找到所选实例。")

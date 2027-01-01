@@ -13,6 +13,37 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
+@pytest.mark.parametrize("stable", [True, False])
+def test_exercise_stop_waits_for_the_next_native_overview_check(stable):
+    import threading
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    stop = threading.Event()
+    allowed = Mock(side_effect=[True, False])
+    session = SimpleNamespace(exercise_execute_allowed=allowed,
+                              exercise_wait_overview=Mock(side_effect=None if stable else RuntimeError("loading")))
+    task = {"command": "exercise"}
+    logger = Mock()
+    with pytest.raises(SystemExit if stable else RuntimeError) as result:
+        with module.exercise_stop_boundary(session, task, stop, logger):
+            assert session.exercise_execute_allowed()
+            assert not session.exercise_execute_allowed()
+            stop.set()
+            session.exercise_wait_overview.assert_not_called()
+            session.exercise_execute_allowed()
+    assert session.exercise_execute_allowed is allowed
+    assert allowed.call_count == 2
+    session.exercise_wait_overview.assert_called_once_with()
+    if stable:
+        assert result.value.code == 0
+        assert task['operator_interrupted'] == 'exercise-overview'
+        logger.info.assert_called_once()
+    else:
+        assert 'operator_interrupted' not in task
+        logger.info.assert_not_called()
+
+
 @pytest.mark.parametrize('code,requested', [(0, True), (None, True), (1, True), (0, False)])
 def test_native_loop_stop_exit_preserves_real_failure_codes(code, requested):
     import threading

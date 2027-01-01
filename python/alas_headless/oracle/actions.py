@@ -455,6 +455,13 @@ class ActionsOracle:
             "os/map/strategic-search/off", "os/map/strategic-search/on",
             "os/map/mission-list", "os/map/storage", "os/port/enter",
         )
+        if operation_siren_header_control and any(
+            b.active_in_hierarchy and b.path.startswith("OverlayCamera/Overlay/UIMain/blur_panel/adapt/new_shop/")
+            for b in state.buttons
+        ):
+            # The local map header is still present under the unified port
+            # shop and can report unknown raycast ownership. It is not usable.
+            raise SemanticInputBlocked(semantic_id, state.generation, ("港口商店尚未关闭，未点击下层地图",))
         if semantic_id == 'event/black-sun/home' and not self._black_sun_home_proven(state):
             raise SemanticTargetNotActionable(semantic_id, state.generation)
         delegated_activity_archive_home = bool(

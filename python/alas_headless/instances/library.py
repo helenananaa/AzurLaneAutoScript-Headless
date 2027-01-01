@@ -47,7 +47,7 @@ def guest_profile(item, revision):
     if mumu_angle.supported(item) and runtime["package"] == EN:
         return {"serial": runtime["serial"], "server": "", "driver_revision": revision,
                 "mumu": {"index": item["index"], "created": item["created"]},
-                "hashes": dict(EN_HASHES, guest_egl=mumu_angle.GUEST_SHA, bridge=mumu_angle.BRIDGE_SHA,
+                "hashes": dict(EN_HASHES, angle=mumu_angle.HOST_SHA, guest_egl=mumu_angle.GUEST_SHA, bridge=mumu_angle.BRIDGE_SHA,
                                platform_egl=mumu_angle.PLATFORM_SHA)}
     return en_profile(runtime, revision)
 

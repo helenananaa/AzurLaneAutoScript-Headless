@@ -212,3 +212,29 @@ def test_exchange_receipt_survives_unverified_debit(monkeypatch, tmp_path, cn, c
     assert len(b.taps) == (case not in ('separate-input', 'price'))
     assert pending.exists() == (case not in ('ok', 'separate-input', 'price'))
     assert not sb.taps
+
+
+def test_duplicate_guild_card_defers_without_opening_or_charging(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from alas_headless.adapter.semantic import shop
+
+    b, reader, item = shelf(True, 0)
+    text_at(b, '/content/2/name_mask/name')['text'] = item.display_name
+    b.ui['images'][5]['sprite'] = item.icon_sprite
+    pending = tmp_path / 'guild-shop.pending.json'
+    monkeypatch.setattr(shop, 'pending_guild_item', lambda: port.GuildPurchase(None, pending, {}))
+    reader.general_shop_items = lambda: [item]
+    reader.shop_currency_balance = lambda cost: 1200
+    adapter = Mock(oracle=reader)
+    adapter._native_guild_shop_active.return_value = True
+    adapter._action_ledger.remaining.return_value = None
+    adapter._fresh_input_oracle.return_value = reader
+    with pytest.raises(AlasSemanticActionDeferred, match='同名同图标'):
+        shop.ShopAdapterPorts.purchase_shop_item_once(
+            adapter, item.index, item.canonical_name, item.cost, item.price, guild_order=lambda: None)
+    assert not b.taps and not pending.exists()
+    pending.write_text("unsettled")
+    with pytest.raises(shop.AmbiguousGuildOffer):
+        shop.ShopAdapterPorts.purchase_shop_item_once(
+            adapter, item.index, item.canonical_name, item.cost, item.price, guild_order=lambda: None)
+    assert not b.taps and pending.read_text() == "unsettled"

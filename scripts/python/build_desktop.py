@@ -32,7 +32,8 @@ def assemble(uv, cache):
                         ignore=shutil.ignore_patterns("site-packages", "__pycache__", "*.pyc", "test", "tests"))
     python = host / "python.exe"
     subprocess.run([uv, "pip", "install", "--python", python, "--target", host / "Lib/site-packages",
-                    "--link-mode", "copy", "--only-binary", ":all:", "-r", ROOT / "requirements-webui.txt"], check=True)
+                    "--link-mode", "copy", "--only-binary", ":all:", "--require-hashes",
+                    "-r", ROOT / "desktop/requirements-webui-win.lock"], check=True)
     shared_library(uv, STAGE / "python")
     # uv's CLI wrappers contain absolute build paths. The controller imports packages directly.
     packages = host / "Lib/site-packages"
@@ -56,6 +57,7 @@ def copy_files():
     from alas_headless.remote.deploy import application_files
 
     files = application_files(include_core=False)
+    files.append(ROOT / "scripts/python/portable_update.py")
     files.extend(ROOT / "scripts/windows" / (script + ".ps1") for script in (
         "manage-redroid-wsl-local-dev", "run-alas-local-scheduler",
         "start-android-image-foundation-avd", "whpx-clock",

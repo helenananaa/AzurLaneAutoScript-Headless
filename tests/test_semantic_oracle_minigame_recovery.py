@@ -125,6 +125,75 @@ def test_fushun_zero_selection_identifies_prepare_and_back_uses_native_point():
     assert receipt.semantic_id == 'minigame/new-year/back'
     assert backend.taps == [(int(receipt.point.x), int(receipt.point.y))]
 
+
+@pytest.mark.parametrize('case', ['same', 'mounting', 'missing-text', 'stock', 'invalid', 'duplicate', 'ready'])
+def test_fushun_entry_waits_only_for_missing_controls_on_a_newer_frame(case):
+    b = prepare_backend('0/39' if case == 'stock' else 'unknown' if case == 'invalid' else '0/40')
+    if case == 'mounting':
+        del b.buttons['buttons'][-2:]
+    if case == 'duplicate':
+        b.buttons['buttons'].append(dict(b.buttons['buttons'][-1]))
+    if case == 'missing-text':
+        b.ui = make_ui([])
+    b.buttons['button_count'] = len(b.buttons['buttons'])
+    r = make_oracle(b)
+
+    def arrived():
+        return r.new_year_challenge_prepare_visible(
+            after_generation=b.snapshot['generation'] - int(case != 'same'), expected_owned=40)
+
+    if case in ('invalid', 'duplicate', 'stock'):
+        with pytest.raises(SemanticGateClosed):
+            arrived()
+    else:
+        assert arrived() is (case == 'ready')
+    if case in ('mounting', 'missing-text'):
+        with pytest.raises(SemanticGateClosed):
+            r.click_new_year_challenge_prepare_control('start')
+    assert not b.taps
+
+
+@pytest.mark.parametrize('case', ['zero', 'selected', 'replaced', 'extra', 'same', 'hidden', 'blocked'])
+def test_inherited_fushun_only_restarts_an_unchanged_zero_coin_lobby(monkeypatch, case):
+    from types import SimpleNamespace as NS
+    from unittest.mock import Mock
+    from alas_headless.instances import device
+    from tests.test_original_scheduler_strategy_copy import module
+
+    b = prepare_backend('1/40' if case == 'selected' else '0/40')
+    buttons = b.buttons['buttons']
+    if case == 'extra':
+        buttons.append(make_button('other', 'OverlayCamera/Overlay/UIMain/other'))
+        b.buttons['button_count'] += 1
+    for index, button in enumerate(buttons):
+        button['instance_id'] = index + 1
+    if case == 'hidden':
+        buttons[0]['active_and_enabled'] = False
+    if case == 'blocked':
+        buttons[0]['raycast_top'] = False
+    r = make_oracle(b)
+    runtime = NS(package=b.snapshot['package'], component=b.foreground)
+    handle = NS(pid=b.snapshot['pid'], foreground_component=lambda: runtime.component)
+    session = NS(runtime_handle=handle, open=lambda: NS(oracle=r))
+    monkeypatch.setattr(device, 'current_pid', lambda _: handle.pid)
+
+    def step(_):
+        if case != 'same':
+            for doc in (b.snapshot, b.buttons, b.ui):
+                doc['generation'] += 1
+        if case == 'replaced':
+            buttons[0]['instance_id'] = 100
+
+    monkeypatch.setattr(module, 'time', NS(sleep=step, monotonic=Mock(side_effect=[0, 13])))
+    if case == 'zero':
+        result = module.verify_running_client(runtime, session, handle.pid)
+        assert result['mode'] == 'restart' and result['reason'] == 'inherited-fushun-lobby'
+    else:
+        with pytest.raises((RuntimeError, SemanticGateClosed)):
+            module.verify_running_client(runtime, session, handle.pid)
+    assert not b.taps and not b.swipes
+
+
 def test_capped_selector_can_be_observed_but_disabled_add_cannot_be_clicked():
     backend = prepare_backend('1/1')
     for button in backend.buttons['buttons']:

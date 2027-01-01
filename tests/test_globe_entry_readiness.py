@@ -38,10 +38,13 @@ def test_globe_entry_waits_for_complete_panel_after_one_input():
 
 def test_globe_entry_does_not_repeat_input_when_destination_stays_unknown():
     b, o = setup_entry()
+    o._mission_action_sink = Mock()
     o.operation_siren_globe_state = Mock(side_effect=SemanticGateClosed('unknown globe'))
     with pytest.raises(SemanticGateClosed, match='unknown globe'):
         o.click_operation_siren_globe()
     assert len(b.taps) == 1
+    o._mission_action_sink.assert_called_once()
+    assert o._mission_action_sink.call_args.args[0].semantic_id == 'os/map/globe'
     assert o.operation_siren_globe_state.call_count == 32
 
 

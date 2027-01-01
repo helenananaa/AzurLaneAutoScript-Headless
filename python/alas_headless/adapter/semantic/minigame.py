@@ -238,12 +238,17 @@ class MinigameAdapterPorts:
                 context.coins_owned = self.oracle.minigame_coin_amount()
                 receipt = self.oracle.click_new_year_challenge_entry()
                 context.entry_receipt = receipt
+                # Record dispatch before waiting. If the lobby never mounts,
+                # a failed postcondition must not erase this input.
+                self._record_direct_action('minigame', receipt)
                 context.ticket_prompt_confirmed = False
                 context.ticket_confirm_receipt = None
                 context.passive_transition_until = time.monotonic() + 12.0
                 deadline = time.monotonic() + 5.0
                 while time.monotonic() < deadline:
-                    if self.oracle.new_year_challenge_prepare_visible():
+                    if self.oracle.new_year_challenge_prepare_visible(
+                        after_generation=receipt.generation, expected_owned=context.coins_owned
+                    ):
                         return receipt
                     time.sleep(0.1)
                 raise SemanticGateClosed('new-year entry did not reach its exact prepare page')

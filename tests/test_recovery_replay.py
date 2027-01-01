@@ -14,6 +14,65 @@ from tests.test_operator_console import publish, read, write
 from alas_headless.oracle.errors import SemanticReadUnavailable
 
 
+@pytest.mark.parametrize("change", [
+    "ok", "not-submitted", "unknown", "scroll-only", "same-generation", "invalid-index", "mixed",
+    "broken-scroll", "unknown-order", "wrong-task", "no-confirmation", "no-units", "wrong-quote",
+])
+def test_port_shop_replay_keeps_scrolls_separate_from_real_exchanges(tmp_path, change):
+    path = tmp_path / "port.json"
+    scroll = dict(index=13, generation=61, direction="down", verified=True, after=74, note="PRIVATE")
+    order = dict(index=13, price=1, item="PRIVATE", currency="SpecialExchangeTicket",
+                 generation=83, verified=True, capability="shop.purchase")
+    task = dict(command="opsi_shop", selected_task="OpsiShop", terminal=True,
+                opsi_purchases=[order], port_shop_scrolls=[scroll], action_units={"shop.purchase": 1})
+    if change == "ok":
+        task["return"] = True
+    if change in ("not-submitted", "unknown", "scroll-only"):
+        scroll["verified"] = False
+        del scroll["after"]
+        task["action_units"] = {}
+        order["verified"] = False
+        del order["generation"], order["capability"]
+        if change == "not-submitted":
+            order["not_submitted"] = True
+        if change == "scroll-only":
+            task["opsi_purchases"] = []
+    if change == "same-generation":
+        scroll["after"] = scroll["generation"]
+    if change == "invalid-index":
+        scroll["index"] = True
+    if change == "mixed":
+        order["not_submitted"] = True
+    if change == "broken-scroll":
+        scroll["verified"] = False
+    if change == "unknown-order":
+        order["verified"] = "yes"
+    if change == "wrong-task":
+        task["selected_task"] = "Research"
+    if change == "no-confirmation":
+        del order["generation"]
+    if change == "no-units":
+        task["action_units"] = {}
+    if change == "wrong-quote":
+        order["price"] = True
+    write(path, dict(schema="alas-headless.original-scheduler-live/v1", tasks=[task]))
+    report = replay_receipts([path], events=True, titles={})
+    counts = report["counts"]
+    assert "PRIVATE" not in json.dumps(report)
+    if change == "ok":
+        assert counts["port_shop_confirmed"] == counts["port_shop_scrolls"] == 1
+        assert not counts["errors"] and not report["events"]
+    elif change in ("not-submitted", "unknown", "scroll-only"):
+        assert not counts["errors"] and counts["unverified_port_shop_scrolls"] == 1
+        assert not counts["port_shop_confirmed"] and not counts["port_shop_scrolls"]
+        assert counts["port_shop_not_submitted"] == int(change == "not-submitted")
+        assert counts["port_shop_unconfirmed"] == int(change == "unknown")
+        assert report["events"][0]["port"]["unverified_port_shop_scrolls"] == 1
+    else:
+        assert counts["errors"] == counts["invalid_port_shop_records"] == 1
+        assert not counts["port_shop_confirmed"] and "port" not in report["events"][0]
+
+
 def large():
     return {"command": "hard", "selected_task": "Hard", "terminal": True, "return": None,
             "native_error": {"type": "SemanticGateClosed", "proof": {"secret": "TOKEN" * 10000}},
@@ -41,6 +100,44 @@ def test_stop_request_never_hides_terminal_errors(tmp_path, stop, reason, failed
     assert (c["exceptional_exits"], c["exceptional_with_stop"], c["cleanup_failures"]) == expected
     assert c["before_task"] == expected[0] and not c["errors"]
     assert "SENSITIVE" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("change", ["manual", "deadline", "missing-tap", "spent", "unknown", "lost-stop",
+                                    "other-page", "counter", "foreign", "recording-error", "invalid-id"])
+def test_exercise_stop_preserves_recorded_bouts(tmp_path, change):
+    output = tmp_path / "scheduler.json"
+    task = dict(command="exercise", selected_task="Exercise", terminal=True,
+                operator_interrupted="exercise-overview", native_error=dict(type="SystemExit", message="0"),
+                actions=[dict(semantic_id="exercise/execute"), dict(semantic_id="daily/battle/result")],
+                native_taps=[dict(returned=True), dict(returned=True)], action_units={"exercise.execute": 1})
+    data = dict(schema="alas-headless.original-scheduler-live/v1", tasks=[task], terminal=True,
+                native_stop_exit=True, project=dict(cleanup_completed=True), stop_file_requested=True,
+                cooperative_stop_request=dict(reason="stop-file"))
+    task["fault_frame"] = dict(pages=["exercise"], same_identity=True, truncated=False, uncertain=False, units=1)
+    if change == "other-page":
+        task["fault_frame"]["pages"] = ["combat"]
+    elif change == "counter":
+        task["fault_frame"]["units"] = 0
+    elif change == "foreign":
+        task["fault_frame"]["same_identity"] = False
+    elif change == "recording-error":
+        task["action_recording_errors"] = ["unknown"]
+    elif change == "invalid-id":
+        task["actions"][-1]["semantic_id"] = True
+    if change == "deadline":
+        data.update(stop_file_requested=False, stop_at="2026-12-31T22:25:00+08:00",
+                    cooperative_stop_request=dict(reason="deadline"))
+    elif change == "missing-tap":
+        task["native_taps"].pop()
+    elif change == "spent":
+        task["action_units"]["other"] = 1
+    elif change == "unknown":
+        task["native_error"]["input_outcome_uncertain"] = True
+    elif change == "lost-stop":
+        data["stop_file_requested"] = False
+    write(output, data)
+    decision = "exercise-stopped" if change in ("manual", "deadline") else "effect-unverified"
+    assert replay_receipts([output])["decisions"] == {decision: 1}
 
 
 @pytest.mark.parametrize("change,decision", [

@@ -158,20 +158,24 @@ def test_manual_stop_after_deferred_task_preserves_history(instance):
     assert instance.snapshot().report.state == "failed"
 
 
-def test_stopped_commission_poll_is_neither_an_error_nor_a_returned_task(instance):
+@pytest.mark.parametrize("command,marker,detail", [
+    ("commission", "commission-reward", "已请求停止，未完成"),
+    ("exercise", "exercise-overview", "已在演习列表停止，未开启下一场"),
+])
+def test_operator_yield_is_neither_an_error_nor_a_returned_task(instance, command, marker, detail):
     from tests.test_operator_console import publish as example, read
 
     output, _ = example(instance)
     receipt = read(output)
     receipt.update(passed=False, native_stop_exit=True, stop_file_requested=True,
                    cooperative_stop_request=dict(reason="stop-file"))
-    receipt["tasks"][-1].update(command="commission", operator_interrupted="commission-reward")
+    receipt["tasks"][-1].update(command=command, operator_interrupted=marker)
     receipt["tasks"][-1]["return"] = None
     write(output, receipt)
     report = instance.snapshot().report
     assert report.state == "stopped" and report.stop_reason == "手动"
     assert report.failed == 0 and report.passed is False
-    assert "已请求停止，未完成" in report.history[-1]
+    assert detail in report.history[-1]
     receipt["tasks"][-1]["exception"] = {"type": "SystemExit"}
     write(output, receipt)
     assert instance.snapshot().report.state == "failed"

@@ -165,6 +165,31 @@ def attach_peer(app, local, stack):
     }), encoding="utf8")
     previous = waiting.stat().st_mtime - 2
     os.utime(waiting, (previous, previous))
+    stopped = log_dir / ("operator-tui-" + "e" * 32 + ".json")
+    stopped.write_text(json.dumps({
+        "schema": "alas-headless.original-scheduler-live/v1", "terminal": True, "native_stop_exit": True,
+        "project": {"cleanup_completed": True}, "stop_file_requested": True,
+        "cooperative_stop_request": {"reason": "stop-file"},
+        "tasks": [{"selected_task": "Exercise", "command": "exercise", "terminal": True,
+                   "operator_interrupted": "exercise-overview", "native_error": {"type": "SystemExit", "message": "0"},
+                   "action_units": {"exercise.execute": 1},
+                   "actions": [{"semantic_id": "exercise/execute"}, {"semantic_id": "daily/battle/result"}],
+                   "native_taps": [{"returned": True}, {"returned": True}]}],
+    }), encoding="utf8")
+    os.utime(stopped, (previous - 2, previous - 2))
+    port = log_dir / ("operator-tui-" + "a" * 32 + ".json")
+    order = dict(item="private-replay-text", price=1, currency="SpecialExchangeTicket")
+    port.write_text(json.dumps({
+        "schema": "alas-headless.original-scheduler-live/v1", "terminal": True,
+        "tasks": [{"selected_task": "OpsiShop", "command": "opsi_shop", "terminal": True,
+                   "port_shop_scrolls": [dict(index=13, generation=61, direction="down", verified=True, after=74),
+                                         dict(index=2, generation=85, direction="up", verified=False)],
+                   "opsi_purchases": [dict(order, index=13, generation=80, capability="shop.purchase", verified=True),
+                                      dict(order, index=2, verified=False, not_submitted=True)],
+                   "action_units": {"shop.purchase": 1},
+                   "task_outcome": {"outcome": "input-unavailable"}}],
+    }), encoding="utf8")
+    os.utime(port, (previous - 4, previous - 4))
     (log_dir / ("operator-tui-" + "d" * 32 + ".json")).write_text(json.dumps({
         "schema": "alas-headless.original-scheduler-live/v1", "terminal": True,
         "stop_file_requested": True, "cooperative_stop_request": {"reason": "stop-file"},

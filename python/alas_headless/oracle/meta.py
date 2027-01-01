@@ -309,8 +309,122 @@ class MetaOracle:
         ui = self.read_ui_state()
         return self._meta_character_sync_rewards_in_state(state, ui)
 
+    def claimed_dossier_key(self, state, ui):
+        """Read the EN archive underlay. This proof can never select or claim an item."""
+        world = 'UICamera/Canvas/UIMain/WorldBossUI(Clone)/'
+        root = world + 'pages/ArchivesWorldBossListUI(Clone)/'
+        award = root + 'main/award/'
+        rows = award + 'scrollrect/conent/'
+        ship = 'OverlayCamera/Overlay/UIMain/NewShipUI(Clone)/shake_panel/'
+        loading = 'OverlayCamera/Overlay/UIOverlay/Loading(Clone)'
+        if (self.fingerprint.package != 'com.YoStarEN.AzurLane' or state.generation != ui.generation
+                or state.buttons_snapshot.get('truncated') is not False or ui.skipped_count
+                or ui.image_truncated or ui.snapshot.get('text_truncated') is not False
+                or any(b.active_in_hierarchy and not b.path.startswith((root, ship))
+                       and b.path not in (world + 'option', loading) for b in state.buttons)):
+            return None
+        back = [b for b in state.buttons if b.active_in_hierarchy and b.path == root + 'blur_panel/adapt/top/back']
+        markers = [i for i in ui.images if i.path == award + 'get_all']
+        if (len(back) != 1 or not back[0].active_and_enabled or not back[0].interactable
+                or type(back[0].raw.get('instance_id')) is not int or not back[0].raw['instance_id']
+                or len(markers) != 1 or markers[0].truncated or markers[0].sprite != 'get_all'
+                or markers[0].active_in_hierarchy or markers[0].active_and_enabled
+                or any(b.active_in_hierarchy and b.path == award + 'get_all' for b in state.buttons)):
+            return None
+
+        def one(group, path, key):
+            values = [v for v in group if v.active_in_hierarchy and v.path == path]
+            if len(values) == 1 and values[0].active_and_enabled and not values[0].truncated:
+                return getattr(values[0], key)
+            return ''
+
+        icon = one(ui.images, award + 'pt/icon', 'sprite')
+        if (not re.fullmatch(r'[1-9][0-9]*', icon)
+                or one(ui.texts, award + 'pt/label', 'text') != 'Synchronization Progress'):
+            return None
+        points, maximum = self._meta_dossier_progress_in_ui(ui)
+        # The list is virtualized. Require adjacent claimed and locked milestones
+        # bracketing the exact points, in addition to the inactive Get All marker.
+        thresholds = {}
+        for text in ui.texts:
+            if not text.active_in_hierarchy or not text.path.startswith(rows):
+                continue
+            if text.path.endswith('/get') and text.text.strip():
+                return None
+            if not text.path.endswith('/point/text'):
+                continue
+            index = text.path[len(rows):-len('/point/text')]
+            if (not text.active_and_enabled or text.truncated or not re.fullmatch('[0-9]+', index)
+                    or not re.fullmatch('[1-9][0-9]*', text.text) or int(index) in thresholds):
+                return None
+            thresholds[int(index)] = int(text.text)
+        if not thresholds or sorted(set(thresholds.values())) != [thresholds[i] for i in sorted(thresholds)]:
+            return None
+        claimed = max((i for i, value in thresholds.items() if value <= points), default=None)
+        if claimed is None or not points < thresholds.get(claimed + 1, 0) <= maximum:
+            return None
+        prior, following = rows + str(claimed) + '/', rows + str(claimed + 1) + '/'
+        if (one(ui.texts, prior + 'got', 'text') != 'Claimed'
+                or one(ui.images, prior + 'item/mask/Got', 'sprite') != 'item_tag_got'
+                or one(ui.images, following + 'item/mask/Lock', 'sprite') != 'item_tag_lock'
+                or any(i.active_in_hierarchy and i.path in (
+                    prior + 'item/mask/Lock', following + 'item/mask/Got') for i in ui.images)):
+            return None
+        return (state.snapshot['pid'], state.scene_handle, back[0].raw['instance_id'], icon, points,
+                maximum, claimed, thresholds[claimed], thresholds[claimed + 1])
+
+    def completed_meta_repeat(self, state, ui):
+        """A duplicate ship already awarded by the covered synchronization page.
+
+        This proof can retire the previous award-close receipt or request a
+        clean re-login. It never authorizes another claim or ship operation.
+        """
+        ship = 'OverlayCamera/Overlay/UIMain/NewShipUI(Clone)/shake_panel/'
+        sync = 'UICamera/Canvas/UIOrigin/MetaCharacterSynUI(Clone)/'
+        dossier = None
+        if any(b.active_in_hierarchy and '/ArchivesWorldBossListUI(Clone)/' in b.path for b in state.buttons):
+            dossier = self.claimed_dossier_key(state, ui)
+            if not dossier:
+                return None
+        if (not state.generation <= ui.generation <= state.generation + 2
+                or state.buttons_snapshot.get('truncated') is not False or ui.skipped_count
+                or ui.image_truncated or ui.snapshot.get('text_truncated') is not False
+                or (not dossier and any(b.active_in_hierarchy and not b.path.startswith((
+                    ship, sync, 'UICamera/Canvas/UIOrigin/blur_panel/')) for b in state.buttons))
+                or not self._new_ship_reward_visible_in_state(state, ui_state=ui)):
+            return None
+        badge = ship + 'rarity/MetaRepeat'
+        def one(group, path, attr):
+            values = [v for v in group if v.active_in_hierarchy and v.path == path]
+            if (len(values) == 1 and values[0].active_and_enabled
+                    and not values[0].truncated and values[0].bounds):
+                return getattr(values[0], attr)
+            return ''
+        icon = one(ui.images, badge + '/Icon', 'sprite')
+        if (not re.fullmatch(r'[1-9][0-9]*', icon)
+                or one(ui.images, badge, 'sprite') != 'meta_repeat'
+                or one(ui.images, badge + '/Special', 'sprite') != 'meta_repeat_special'
+                or one(ui.texts, badge + '/Count', 'text') != '1'
+                or one(ui.texts, badge + '/Symbol', 'text') != 'X'):
+            return None
+        if dossier:
+            click = [b.raw.get('instance_id') for b in state.buttons if b.active_in_hierarchy and b.path == ship + 'click']
+            if len(click) != 1 or type(click[0]) is not int or not click[0] or click[0] == dossier[2]:
+                return None
+            return (*dossier, icon, click[0])
+        controls = [b.raw.get('instance_id') for b in state.buttons if b.active_in_hierarchy
+                    and b.path in (ship + 'click', sync + 'TaskPanel/BtnGetMore')]
+        if len(controls) != 2 or any(type(i) is not int or not i for i in controls) or len(set(controls)) != 2:
+            return None
+        points, eligible, claimed = self._meta_sync_totals(state, ui, sync)
+        if eligible != claimed or not claimed:
+            return None
+        return state.snapshot['pid'], state.scene_handle, tuple(sorted(controls)), icon, points, claimed
+
     def _meta_character_sync_rewards_in_state(self, state, ui) -> Tuple[int, int, int]:
-        root = 'OverlayCamera/Overlay/UIMain/MetaCharacterSynUI(Clone)/'
+        return self._meta_sync_totals(state, ui, 'OverlayCamera/Overlay/UIMain/MetaCharacterSynUI(Clone)/')
+
+    def _meta_sync_totals(self, state, ui, root):
         if not state.generation <= ui.generation <= state.generation + 2:
             raise SemanticGateClosed('META synchronization reward frames are incoherent')
         paths = (root+'TaskPanel/BtnGetMore', root+'TaskPanel/BtnGetAll')
@@ -1281,6 +1395,9 @@ class MetaOracle:
                 or not state.generation <= ui.generation <= state.generation + 2
                 or self._blocking_rules(state, 'ui/absence-probe')):
             raise SemanticGateClosed('META dossier sync page is not coherent or unobscured')
+        return self._meta_dossier_progress_in_ui(ui)
+
+    def _meta_dossier_progress_in_ui(self, ui):
         root = 'WorldBossUI(Clone)/pages/ArchivesWorldBossListUI(Clone)/'
         values = [t.text.strip() for t in ui.texts if t.path.endswith(root+'main/award/pt/Text')
                   and t.active_in_hierarchy and t.active_and_enabled and not t.truncated]

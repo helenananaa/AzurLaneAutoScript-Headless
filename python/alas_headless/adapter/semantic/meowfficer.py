@@ -135,6 +135,7 @@ class MeowfficerAdapterPorts:
         deadline = time.monotonic() + timeout_seconds
         confirmed = False
         skipped = False
+        award_closed = False
         last_error: Optional[BaseException] = None
         while time.monotonic() < deadline:
             try:
@@ -173,7 +174,14 @@ class MeowfficerAdapterPorts:
                 time.sleep(0.2)
                 continue
             if self.oracle.enabled("reward/award-info/close"):
-                self.oracle.click("reward/award-info/close")
+                # The reward may stay visible for several frames after the
+                # single purchase. Wait for the quota/coins/box postconditions
+                # above, never resubmit or click through a fading overlay.
+                if not award_closed:
+                    overlay = self._fresh_input_oracle()
+                    if overlay.enabled("reward/award-info/close"):
+                        overlay.click("reward/award-info/close")
+                        award_closed = True
                 time.sleep(0.2)
                 continue
             try:

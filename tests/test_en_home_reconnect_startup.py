@@ -12,6 +12,45 @@ from tests.semantic_support.observer_fixtures import FakeBackend, make_button, m
 from tests.test_original_scheduler_strategy_copy import module
 
 
+@pytest.mark.parametrize('case', ['stable', 'count', 'remount', 'covered', 'extra', 'stale'])
+def test_en_exercise_list_rechecks_server_without_challenging(monkeypatch, case):
+    from tests.test_game_tips_loading_presence import host
+    from tests.test_en_tech_pack_information import verify_startup
+    from alas_headless.adapter.en_restart import COMPONENT, PACKAGE
+
+    def frame(generation, changed=False):
+        backend, reader, _ = host(fixture='exercise-retained-r185.json')
+        reader.fingerprint = replace(reader.fingerprint, package=PACKAGE, component=COMPONENT)
+        backend.foreground = COMPONENT
+        for doc in (backend.buttons, backend.ui, backend.snapshot):
+            doc.update(package=PACKAGE, generation=generation)
+        if changed:
+            for b in backend.buttons['buttons']:
+                if b['name'] == 'rivaltpl_1':
+                    if case == 'remount':
+                        b['instance_id'] -= 100
+                    if case == 'covered':
+                        b['raycast_top'] = False
+            if case == 'extra':
+                backend.buttons['buttons'].append(make_button('unknown', 'Foreign/unknown'))
+                backend.buttons['button_count'] += 1
+            if case == 'count':
+                for t in backend.ui['texts']:
+                    if t['path'].endswith('/season_info/count'):
+                        t['text'] = '9/10'
+        return backend, reader
+
+    b, first = frame(18)
+    c, second = frame(18 if case == 'stale' else 19, True)
+    if case == 'stable':
+        result = verify_startup(monkeypatch, first, second)
+        assert result['mode'] == 'restart' and result['inherited'] == 'exercise-overview'
+    else:
+        with pytest.raises((RuntimeError, SemanticGateClosed)):
+            verify_startup(monkeypatch, first, second)
+    assert not b.taps and not c.taps
+
+
 @pytest.mark.parametrize('case', [
     'ConnectionReset', 'NetworkDown', 'HostNotFound', 'unknown', 'wrong-title', 'buy',
     'no-home', 'missing-choice', 'extra-choice', 'duplicate', 'covered', 'truncated',
@@ -234,3 +273,39 @@ def test_restarting_from_meta_summary_requires_complete_matching_counts(monkeypa
             module.verify_running_client(runtime, session, handle.pid, en_profile=profile)
     reader.click.assert_not_called()
     assert profile.verified_pid is None
+
+
+@pytest.mark.parametrize('case', ['ready', 'cancel', 'stale', 'background', 'pid', 'timeout'])
+def test_mumu_startup_only_extends_advancing_readonly_loading(case, monkeypatch):
+    package = 'com.YoStarEN.AzurLane'
+    runtime = NS(package=package, component=package + '/com.manjuu.azurlane.MainActivity',
+                 desktop_machine={'kind': 'mumu'})
+    handle = NS(pid=1234, foreground_component=Mock(return_value=runtime.component))
+    reader = Mock()
+    session = NS(runtime_handle=handle, open=lambda: NS(oracle=reader))
+    clock = iter([0, 13, 17, 151])
+    monkeypatch.setattr(module, 'time', NS(sleep=lambda _: None, monotonic=lambda: next(clock)))
+    monkeypatch.setattr(device, 'current_pid', lambda _: 1235 if case == 'pid' else 1234)
+    ticks = []
+    def sample():
+        n = len(ticks)
+        ticks.append(n)
+        if case == 'background' and n:
+            handle.foreground_component.return_value = 'other'
+        gen = 1 if case == 'stale' else n + 1
+        buttons = ([NS(active_in_hierarchy=True, path='UI/LoginUI2(Clone)/background')]
+                   if n > 1 and case == 'ready' else [])
+        return reader, NS(generation=gen, buttons=buttons, snapshot=dict(
+            pid=1234, package=package, generation=gen)), None
+    profile = NS(native_schedule=True, server='', bridge=NS(pid=1234, frame=sample, verify_environment=lambda: None))
+    waiting = []
+    def attach():
+        return module.verify_running_client(runtime, session, 1234, en_profile=profile,
+            waiting=waiting.append, cancelled=lambda: case == 'cancel' and bool(waiting))
+    if case in ('ready', 'cancel'):
+        assert attach()['mode'] == ('login' if case == 'ready' else 'stopped')
+        assert len(waiting) == 1
+    else:
+        with pytest.raises(RuntimeError):
+            attach()
+    reader.click.assert_not_called()

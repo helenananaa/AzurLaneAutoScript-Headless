@@ -50,7 +50,7 @@ def checked_patch(*, installed_source=None):
     return patch, result["upstream_commit"]
 
 
-def prepare_alas(target, progress):
+def prepare_alas(target, progress, *, upstream=None):
     progress("核对 ALAS 版本和本项目的适配补丁")
     patch, commit = checked_patch()
     git = shutil.which("git")
@@ -59,7 +59,7 @@ def prepare_alas(target, progress):
     check(not target.exists(), "基础目录已有不完整的 ALAS，请选择其他运行包，或检查环境目录。")
     with TemporaryDirectory(prefix=".source-", dir=target.parent) as tmp:
         temp = Path(tmp)
-        repo = ROOT / "artifacts/alas-upstream" / commit
+        repo = upstream or ROOT / "artifacts/alas-upstream" / commit
         if not (repo / ".git").exists():
             repo = ROOT.parent / "AzurLaneAutoScript-upstream-readonly"
         try:
@@ -86,7 +86,7 @@ def prepare_alas(target, progress):
 
 
 def check_worker(python):
-    env = dict(os.environ, PYTHONPATH=str(ROOT / "python"), PYTHONUTF8="1")
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "python"), PYTHONUTF8="1", PYTHONNOUSERSITE="1")
     env.pop("PYTHONHOME", None)
     run([python, "-B", "-c", NATIVE_IMPORTS], ROOT, "ALAS 运行依赖不完整，请在软件设置中准备运行环境。", 55, env)
 

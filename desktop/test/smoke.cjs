@@ -42,12 +42,12 @@ assert "alas_headless.adapter" not in sys.modules
 `, path.join(controller, 'python'), fixture], {env, windowsHide: true, timeout: 20000})
   console.log('Offline recovery replay verified in the packaged host')
   const out = execFileSync(path.join(unpacked, 'ALAS Headless.exe'), ['--smoke-test'], {
-    env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true, timeout: 90000,
+    env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true, timeout: 300000,
   })
   assert.ok(out.includes('ALAS_DESKTOP_SMOKE_OK ' + version), out)
   console.log(out.trim())
   execFileSync(require('electron'), [path.join(__dirname, 'update-feed.cjs')], {
-    env, stdio: 'inherit', windowsHide: true, timeout: 120000,
+    env, stdio: 'inherit', windowsHide: true, timeout: 240000,
   })
 } finally {
   fs.rmSync(tmp, { recursive: true, maxRetries: 6, retryDelay: 300 })

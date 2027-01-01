@@ -371,3 +371,108 @@ def test_english_arbiter_award_rejects_practice_or_unrelated_inventory(case):
     with pytest.raises(SemanticGateClosed):
         english(b).operation_siren_arbiter_award()
     assert not b.taps
+
+
+def _moved_selector():
+    """The EN client moves the marking to select_mask when the menu expands."""
+    b, reader = special('Hidden')
+    old = next(t for t in b.ui['texts'] if t['path'].endswith('/icon/marking/Text'))
+    old.update(active_in_hierarchy=False, active_and_enabled=False)
+    root = 'OverlayCamera/Overlay/UIMain/top/SVFloatPanel(Clone)/select_mask/'
+    b.buttons['buttons'][0]['instance_id'] = -30
+    b.buttons['buttons'].append(make_button(
+        'res', 'OverlayCamera/Overlay/UIMain/top/adapt/top_chapter/resources/WorldResPanel(Clone)/res/stamina'))
+    b.buttons['button_count'] += 1
+    b.buttons['buttons'].append(dict(make_button('bg', root + 'bg', raycast_top=None), instance_id=-31))
+    b.buttons['button_count'] += 1
+    b.ui['texts'].append(make_text('Hidden', root + 'marking/Text'))
+    for n, name in enumerate(('Hidden', 'Secured', 'Explorable')):
+        box = dict(left=100, right=200, top=100 + n * 60, bottom=150 + n * 60)
+        path = root + 'marking/toggles/toggle' + ('(Clone)' if n else '')
+        b.ui['toggles'].append(make_toggle(path, checked=n == 0, x=144, y=119 + n * 60,
+                                            bounds=box, raycast_top=None))
+        b.ui['texts'].append(make_text(name, path + '/Text', box))
+    b.ui['text_count'] += 4
+    b.ui['toggle_count'] = 3
+    reader._en_globe_profile = lambda: NS(
+        verified_pid=1234, active_command='opsi_meowfficer_farming',
+        bridge=NS(frame=lambda: (reader, reader.read_state(), reader.read_ui_state())))
+
+    def selected():
+        advance(b)
+        b.buttons['buttons'].pop()
+        b.buttons['button_count'] -= 1
+        old.update(active_in_hierarchy=True, active_and_enabled=True)
+        marking(b, 'Secured')
+
+    b.on_tap = selected
+    return b, reader
+
+
+@pytest.mark.parametrize('case', ['valid', 'header', 'title', 'inactive', 'truncated', 'toggle', 'mask',
+                                  'ambiguous', 'disagree', 'corrupt'])
+def test_en_open_menu_replaces_only_the_moved_pin_marking(case):
+    b, reader = _moved_selector()
+    with pytest.raises(SemanticGateClosed):
+        reader.operation_siren_globe_state()  # The underlying pin is still covered.
+    if case == 'header':
+        b.ui['texts'][-4]['text'] = 'Explorable'
+    if case == 'title':
+        next(t for t in b.ui['texts'] if t['path'].endswith('/name/subText'))['text'] = 'Méditerranée C - Safe Zone'
+    if case == 'inactive':
+        b.ui['texts'][-4]['active_in_hierarchy'] = False
+    if case == 'truncated':
+        b.ui['texts'][-4]['flags'] |= 0x10
+    if case == 'toggle':
+        b.ui['toggles'][0]['checked'] = False
+    if case == 'mask':
+        b.buttons['buttons'][-1]['raycast_top'] = False
+    if case == 'ambiguous':
+        b.ui['texts'].append(dict(b.ui['texts'][-4]))
+        b.ui['text_count'] += 1
+    if case == 'disagree':
+        old = next(t for t in b.ui['texts'] if t['path'].endswith('/icon/marking/Text'))
+        old.update(active_in_hierarchy=True, active_and_enabled=True, text='Secured')
+    if case == 'corrupt':
+        b.ui['toggle_truncated'] = True
+    if case == 'valid':
+        assert reader.click_operation_siren_globe_zone_type('SAFE').semantic_id == 'os/globe/zone-type/safe'
+        assert b.taps == [(144, 179)]
+    else:
+        with pytest.raises(SemanticGateClosed):
+            reader.click_operation_siren_globe_zone_type('SAFE')
+        assert not b.taps
+
+
+def test_recovery_requires_two_identical_en_menu_owners_and_no_resource_action():
+    from unittest.mock import Mock
+    from alas_headless.adapter.managed_recovery import _probe
+    from alas_headless.recovery_policy import SCHEMA, evaluate
+
+    b, reader = _moved_selector()
+    def sample():
+        state = reader.read_state()
+        frame = NS(frame_id=1, generation=state.generation, pid=1234, scene_handle=state.scene_handle,
+                   fingerprint_sha256='fingerprint')
+        session = NS(runtime_handle=NS(pid=1234, foreground_component=lambda: COMPONENT,
+                                      validate_input_process=Mock()),
+                     _frame_clock=NS(acquire=lambda **kw: frame, borrow=Mock()),
+                     adapter=NS(oracle=reader, _require_frame_observation_oracle=lambda: reader))
+        return dict(_probe(session, NS(package=PACKAGE, component=COMPONENT), 1234, 'fingerprint'), gaps=0)
+
+    first = sample()
+    advance(b)
+    second = sample()
+    case = dict(schema=SCHEMA, task='OpsiMeowfficerFarming', command='opsi_meowfficer_farming', stopping=False,
+                handle_errors=True, uncertain=False, pending=False, units=0, cause='SemanticReadUnavailable',
+                classified=True, generation=9, dispatches=0, probe_failed=False, samples=[first, second])
+    assert first['target'] == 'os/globe/zone-type-mask' and first['zone_selector'] == second['zone_selector']
+    assert evaluate(case) == 'defer-local'
+    assert evaluate(dict(case, units=1)) == evaluate(dict(case, pending=True)) == 'effect-unverified'
+    assert evaluate(dict(case, task='Commission', command='commission')) == 'unsafe-surface'
+    assert evaluate(dict(case, samples=[first, dict(second, target='os/globe/map')])) == 'unsafe-surface'
+    assert evaluate(dict(case, samples=[first, dict(second, zone_selector='')])) == 'unsafe-surface'
+    advance(b)
+    b.buttons['buttons'][-1]['instance_id'] -= 1
+    assert evaluate(dict(case, samples=[first, sample()])) == 'waiting'
+    assert not b.taps and not b.swipes

@@ -75,6 +75,7 @@ export type Setup = {
     steps: { title: string; text: string }[]
   } | null
   assets: Record<Source, boolean> & {
+    desktopVersion?: string
     linux?: boolean
     alas: boolean
     python: boolean

@@ -29,3 +29,6 @@
 /integration/alas/research-native-continuity-live-validation-receipt-20260926.json -text whitespace=cr-at-eol
 /integration/alas/research-navigation-continuity-receipt-20260926.json -text whitespace=cr-at-eol
 /integration/alas/shipyard-series3-live-validation-20260926.json -text whitespace=cr-at-eol
+
+# Preserve the upstream license texts in the binary notice bundle.
+/LICENSES/desktop/ANGLE-NULL.txt text eol=lf whitespace=-trailing-space

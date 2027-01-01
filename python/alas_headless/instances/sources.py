@@ -136,7 +136,7 @@ class Sources:
     mirror: Path | None = None
 
     @classmethod
-    def discover(cls, home, choices, seed=None):
+    def discover(cls, home, choices, seed=None, *, desktop=None):
         resources = home / "runtime"
         if sys.platform == "linux" and (resources / "translated" / (OCI + "-build.json")).is_file():
             choices = {"enImage": str(resources / "translated"), **choices}
@@ -161,6 +161,8 @@ class Sources:
                 break
         obj.python = first_file(resources / ("python/bin/python" if sys.platform == "linux" else "python/Scripts/python.exe"), bundled / "python/python.exe",
                                 bundled / "python/Scripts/python.exe", manifest.get("python"))
+        if desktop:
+            obj.python = first_file(resources / "worker/python.exe")
         candidates = [choices.get("adb"), runtime.get("adb"), resources / "linux-sdk/platform-tools/adb",
                       resources / "platform-tools/adb", bundled / "platform-tools/adb.exe"]
         if choices.get("sdk"):
@@ -186,7 +188,11 @@ class Sources:
                 obj.artifact = Path(raw).resolve()
                 break
         manual = first_file(choices.get("observer"))
-        if manual:
+        if desktop:
+            row = desktop["android"]["angle-null-x86_64.apk"]
+            obj.observer = first_file(bundled / row["file"])
+            obj.driver, obj.observer_sha = desktop["driver"], row["sha256"]
+        elif manual:
             obj.observer = manual
             obj.driver, obj.observer_sha = choices["driver"], choices["observer_sha"]
         elif not obj.observer:

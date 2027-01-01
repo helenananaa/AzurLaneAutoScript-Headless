@@ -83,6 +83,9 @@ class OpsiGlobeOracle:
             days = re.fullmatch(r"Operation Siren resets in\s+([0-9]+)\s+day\(s\)", text)
             if days is not None:
                 return int(days.group(1))
+            tomorrow = re.fullmatch(r"Operation Siren resets tomorrow at\s+([0-9]{1,2})", text)
+            if tomorrow is not None and int(tomorrow.group(1)) < 24:
+                return 1
             raise SemanticGateClosed("operation siren globe reset text is malformed")
         days = re.fullmatch(r"距离大型作战重置\s*([0-9]+)\s*天", text)
         if days is not None:
@@ -122,6 +125,13 @@ class OpsiGlobeOracle:
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("game activity is not top-resumed")
         self._tap(int(round(target.point.x)), int(round(target.point.y)))
+        receipt = ActionReceipt(
+            semantic_id="os/map/globe", generation=state.generation,
+            point=target.point, bounds=target.bounds, path=target.path,
+        )
+        # A later panel error must not hide the already dispatched entry.
+        if self._mission_action_sink is not None:
+            self._mission_action_sink(receipt)
         if self._foreground_component() != self.fingerprint.component:
             raise SemanticGateClosed("game activity changed after globe entry")
 
@@ -142,13 +152,7 @@ class OpsiGlobeOracle:
         # One input, followed only by complete typed reads. This publication
         # wait leaves task selection and navigation with the original ALAS.
         self._retry_transition_read(ready_globe, attempts=32)
-        return ActionReceipt(
-            semantic_id="os/map/globe",
-            generation=state.generation,
-            point=target.point,
-            bounds=target.bounds,
-            path=target.path,
-        )
+        return receipt
 
     def _operation_siren_globe_zone_name_from_ui(self, ui_state: UiState, *, marking=None) -> str:
         path = "SVFloatPanel(Clone)/point/line/bg/title/name/subText"
@@ -177,8 +181,8 @@ class OpsiGlobeOracle:
             return en_zone_row(decorated, marking=marking)["cn"]
         return zone_name
 
-    def operation_siren_globe_state(self) -> OperationSirenGlobeState:
-        """Read the selected zone and global exploration summary."""
+    def operation_siren_globe_state(self, *, selector=False) -> OperationSirenGlobeState:
+        """Read a pin. Only explicit menu observations can use the moved marking."""
 
         button_state = self.read_state()
         back = self._unique(button_state, "os/globe/map")
@@ -224,7 +228,27 @@ class OpsiGlobeOracle:
         # zone resolution and its Zone table contains the undecorated name,
         # just like the local-map OCR path after it removes the same suffix.
         # Keep the typed boundary equivalent by exposing only that base name.
-        zone_type = self._globe_zone_label(suffix("SVFloatPanel(Clone)/point/line/bg/icon/marking/Text"))
+        marking_path = "SVFloatPanel(Clone)/point/line/bg/icon/marking/Text"
+        if selector:
+            # EN reparents the marking when opening the type selector. The
+            # dropdown header, checked toggle and decorated title must agree.
+            mask = self._unique(button_state, "os/globe/zone-type-mask")
+            header = suffix("SVFloatPanel(Clone)/select_mask/marking/Text")
+            if (self.fingerprint.package != "com.YoStarEN.AzurLane"
+                    or ui_state.generation != button_state.generation or ui_state.skipped_count
+                    or ui_state.image_truncated or ui_state.snapshot.get("text_truncated") is not False
+                    or ui_state.snapshot.get("toggle_truncated") is not False
+                    or not mask.active_in_hierarchy or not mask.active_and_enabled or not mask.interactable
+                    or mask.raycast_top is False or not mask.bounds
+                    or self._blocking_rules(button_state, "os/globe/zone-switch")
+                    or not self._en_zone_selector_ready(ui_state, header)):
+                raise SemanticGateClosed("EN globe selector is not ready")
+            old = [t for t in ui_state.texts if t.active_in_hierarchy and t.path.endswith(marking_path)]
+            if old and (len(old) != 1 or suffix(marking_path) != header):
+                raise SemanticGateClosed("EN globe markings disagree")
+            zone_type = self._globe_zone_label(header)
+        else:
+            zone_type = self._globe_zone_label(suffix(marking_path))
         zone_name = self._operation_siren_globe_zone_name_from_ui(ui_state, marking=zone_type)
         if self.fingerprint.package == "com.YoStarEN.AzurLane" and "档案海域" in (zone_name, zone_type):
             from ..adapter.task_lifecycle import current_semantic_task
@@ -1396,11 +1420,9 @@ class OpsiGlobeOracle:
                     or reader._blocking_rules(state, "os/globe/zone-switch")
                     or set(reader.operation_siren_globe_zone_types()) != set(options)):
                 raise SemanticGateClosed("EN special zone selector changed")
-            selected = reader.operation_siren_globe_state()
+            selected = reader.operation_siren_globe_state(selector=True)
             special_zone = selected.zone_name
-            marking = next((label for label, kind in EN_MARKINGS.items() if kind == selected.zone_type), None)
-            if (not marking or not reader._en_zone_selector_ready(ui_state, marking)
-                    or selected.zone_type == '档案海域'):
+            if selected.zone_type == '档案海域':
                 raise SemanticGateClosed("EN special zone selector is incomplete")
         else:
             ui_state = self.read_ui_state()

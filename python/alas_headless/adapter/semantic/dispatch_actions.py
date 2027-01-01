@@ -386,15 +386,8 @@ class DispatchActionsPorts:
                 self._storage_box_detail_receipt = receipt
                 self._storage_box_dispatches = oracle.input_dispatch_count
                 return receipt
-            amount = oracle.storage_box_amount()
-            self._validate_storage_box_identity(amount)
+            oracle, amount = self._settled_storage_box_amount(oracle)
             action = {'BOX_AMOUNT_CONFIRM': 'confirm', 'AMOUNT_MINUS': 'minus', 'AMOUNT_PLUS': 'plus'}[name]
-            previous = self._storage_box_adjustment
-            if previous is not None:
-                change = 1 if previous.semantic_id == 'storage/box/amount/plus' else -1
-                if (amount.generation <= previous.generation or amount.name != previous.item_name
-                        or amount.quantity != previous.quantity + change):
-                    raise SemanticGateClosed('storage box adjustment has not reached the expected quantity')
             if action == 'confirm' and self._storage_box_inspection is not None:
                 # ALAS reads the quantity again after its last adjustment.
                 # A later frame cannot silently replace that selection.
