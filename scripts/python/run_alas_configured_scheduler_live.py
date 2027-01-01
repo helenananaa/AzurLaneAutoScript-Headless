@@ -624,6 +624,16 @@ def verify_running_client(runtime, session, pid, *, en_profile=None, cn_server=N
             if (pages == ['dialog'] and 'ShipMainScene(Clone)' in roots
                     and oracle.temporary_ship_warning_visible()):
                 pages.append('enhancement')
+            if (en_profile and 'WorldFleetSelect(Clone)' in roots and 'NewStoryUI(Clone)' in roots
+                    and not pages):
+                from alas_headless.opsi_monthstart import en_reset_story
+                previous_story = en_reset_story(*first_en_frame)
+                if previous_story and previous_story[0] == pid and previous_story == en_reset_story(*en_frame):
+                    if current_pid(runtime) != pid or handle.foreground_component() != runtime.component:
+                        raise RuntimeError('大型作战剧情所属进程已改变，未接管。')
+                    return dict(mode='restart', reason='verify-selected-server', inherited='monthly-reset-story',
+                                pid=pid, foreground=runtime.component, pages=['opsi'],
+                                generations=[first.generation, frame.generation])
             if ticket and pages == ['dialog'] and ticket[0] == pid and ticket == inherited_ticket(oracle, frame):
                 if current_pid(runtime) != pid or handle.foreground_component() != runtime.component:
                     raise RuntimeError('大型作战结算页所属进程已改变，未接管。')
@@ -1030,6 +1040,11 @@ def verify_running_client(runtime, session, pid, *, en_profile=None, cn_server=N
                             inherited='campaign-chapter')
             raise RuntimeError('美服主线章节页还未核实，未接管或出击。')
         if en_profile and pages == ['dialog', 'opsi'] and 'Msgbox(Clone)' in roots:
+            from alas_headless.opsi_monthstart import inherited_reset_shop
+            old_shop = inherited_reset_shop(*first_en_frame)
+            if old_shop and old_shop[0] == pid and old_shop == inherited_reset_shop(*en_frame):
+                return dict(evidence, mode='restart', reason='verify-selected-server',
+                            inherited='monthly-reset-shop')
             # No new worker owns the input which opened this zone boundary.
             # Only the native restart can re-establish the selected server.
             for reader, state, ui in (first_en_frame, en_frame):

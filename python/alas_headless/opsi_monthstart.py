@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from contextlib import contextmanager
 
 from .semantic_oracle import ActionReceipt, Point, SemanticGateClosed, SemanticTargetMissing
-from .oracle.surfaces import RESET_SHOP_MESSAGE, RESET_SHOP_ROOT
+from .oracle.surfaces import RESET_SHOP_ROOT, reset_shop_message
 
 
 FLEET_ROOT = 'UICamera/Canvas/UIMain/WorldFleetSelect(Clone)/bg'
@@ -221,9 +221,9 @@ def _text(ui, path):
     return re.sub(r'<[^>]*>', '', values[0].text).strip()
 
 
-def reset_fleet(oracle):
+def reset_fleet(oracle, *, state=None, ui=None):
     """Recognize the detached reset panel by its persistent Unity owner."""
-    state = oracle.read_state()
+    state = oracle.read_state() if state is None else state
     roots = [v for v in state.buttons if v.path == FLEET_ROOT and _active(v)]
     if not roots:
         return None
@@ -232,13 +232,41 @@ def reset_fleet(oracle):
     starts = [v for v in state.buttons if v.path in tuple(p + 'start_button' for p in FLEET_PANELS) and _active(v)]
     if len(starts) != 1:
         raise SemanticGateClosed('monthly reset fleet start is missing or ambiguous')
-    ui = oracle.read_ui_state()
+    ui = oracle.read_ui_state() if ui is None else ui
     if not state.generation <= ui.generation <= state.generation + 2:
         raise SemanticGateClosed('monthly reset snapshots are incoherent')
     prefix = starts[0].path[:-len('start_button')]
-    if _text(ui, prefix + 'title/Image/text') != '舰队选择':
+    title = 'Select Fleet' if oracle.fingerprint.package == 'com.YoStarEN.AzurLane' else '舰队选择'
+    if _text(ui, prefix + 'title/Image/text') != title:
         raise SemanticGateClosed('monthly reset fleet title changed')
     return state, ui, starts[0]
+
+
+def en_reset_story(oracle, state, ui):
+    """Recognize the inherited monthly intro for a normal login restart only."""
+    if (not oracle or not ui or oracle.fingerprint.package != 'com.YoStarEN.AzurLane'
+            or state.generation != ui.generation or ui.image_truncated or ui.skipped_count
+            or ui.snapshot.get('text_truncated') is not False or state.buttons_snapshot.get('truncated') is not False
+            or any(v.active_in_hierarchy and '/Msgbox' in v.path for v in state.buttons)):
+        return None
+    root = 'OverlayCamera/Overlay/UIOverlay/NewStoryUI(Clone)/front/dialogue/1/'
+    text = ("Operation Siren has been reset! Rewards other than Exploration rewards "
+            "can now be obtained again. Let's sortie forth!")
+    if not any(v.path == root + 'content' and _active(v) and not v.truncated and v.text == text for v in ui.texts):
+        return None
+    panel = reset_fleet(oracle, state=state, ui=ui)
+    if not panel:
+        return None
+    options = [b for b in state.buttons if _active(b) and b.path.startswith(root + 'options_panel/')
+               and b.name.startswith("option_tpl")]
+    path = root + 'options_panel/options_c/option_tpl'
+    if (len(options) != 1 or options[0].path != path or _text(ui, path + '/content/Text') != "Confirm"
+            or _text(ui, root + 'content') != text):
+        return None
+    ids = tuple(b.raw.get('instance_id') for b in (options[0], panel[2]))
+    if any(not v or type(v) is not int for v in ids) or ids[0] == ids[1]:
+        return None
+    return state.snapshot['pid'], state.scene_handle, ids
 
 
 def reset_fleet_ready(oracle):
@@ -262,7 +290,10 @@ def _fleet_ready(oracle, panel):
         raise SemanticGateClosed('monthly reset fleet restrictions are absent')
     for value in conditions:
         text = re.sub(r'<[^>]*>', '', value.text).strip()
-        match = re.fullmatch(r'舰船等级总和大于([0-9]+)的舰队数量大于等于([0-9]+)（([0-9]+)）', text)
+        pattern = (r'Fleets with at least ([0-9]+) total level≥([0-9]+)（([0-9]+)）'
+                   if oracle.fingerprint.package == 'com.YoStarEN.AzurLane' else
+                   r'舰船等级总和大于([0-9]+)的舰队数量大于等于([0-9]+)（([0-9]+)）')
+        match = re.fullmatch(pattern, text)
         if value.truncated or match is None:
             raise SemanticGateClosed('monthly reset fleet restriction is unsupported')
         if int(match[3]) < int(match[2]):
@@ -346,26 +377,54 @@ def click_reset_ticket(oracle):
     return _dispatch_control(oracle, state, target, 'os/reset/ticket')
 
 
-def reset_shop(oracle, *, cancel=False):
-    state = oracle.read_state()
+def inherited_reset_shop(oracle, state, ui):
+    """A matched monthly shop question can only request a normal login on EN handoff."""
+    if (not oracle or not ui or state.generation != ui.generation
+            or state.snapshot.get('package') != 'com.YoStarEN.AzurLane'
+            or ui.skipped_count or ui.image_truncated):
+        return None
+    panel = reset_shop(oracle, state=state, ui=ui)
+    if panel is None:
+        return None
+    ident = panel[1].raw.get('instance_id')
+    if type(ident) is int and ident:
+        return state.snapshot['pid'], state.scene_handle, ident
+    return None
+
+
+def reset_shop(oracle, *, cancel=False, state=None, ui=None):
+    state = oracle.read_state() if state is None else state
     root = RESET_SHOP_ROOT
     if not any(v.path == root + 'button_container/custom_button_1(Clone)' and _active(v) for v in state.buttons):
         return None
-    ui = oracle.read_ui_state()
+    ui = oracle.read_ui_state() if ui is None else ui
     texts = [v for v in ui.texts if v.path == root + 'msg_panel/content' and _active(v)]
-    if len(texts) != 1 or texts[0].text != RESET_SHOP_MESSAGE:
+    if len(texts) != 1 or texts[0].text != reset_shop_message(oracle):
         return None
     if texts[0].truncated or not state.generation <= ui.generation <= state.generation + 2:
         raise SemanticGateClosed('monthly reset shop snapshots are incoherent')
     path = root + ('button_container/custom_button_2(Clone)' if cancel
                    else 'button_container/custom_button_1(Clone)')
-    if _text(ui, path + '/pic').replace(' ', '') != ('取消' if cancel else '确定'):
+    english = oracle.fingerprint.package == 'com.YoStarEN.AzurLane'
+    label = _text(ui, path + '/pic')
+    if english:
+        other = root + ('button_container/custom_button_1(Clone)' if cancel
+                        else 'button_container/custom_button_2(Clone)')
+        if (label != ('Cancel' if cancel else 'Confirm') or _text(ui, root + 'top/bg/infomation/title') != 'Info'
+                or _text(ui, other + '/pic') != ('Confirm' if cancel else 'Cancel')
+                or ui.snapshot.get('text_truncated') is not False
+                or state.buttons_snapshot.get('truncated') is not False
+                or any(_active(b) and b.path.startswith(root + 'button_container/') and b.path not in (path, other)
+                       for b in state.buttons)):
+            raise SemanticGateClosed('monthly reset shop confirmation label changed')
+    elif label.replace(' ', '') != ('取消' if cancel else '确定'):
         raise SemanticGateClosed('monthly reset shop confirmation label changed')
     targets = [v for v in state.buttons if v.path == path and _active(v)]
     if len(targets) != 1:
         raise SemanticGateClosed('monthly reset shop confirmation is ambiguous')
     target = targets[0]
-    if not (target.interactable and target.raycast_top is not False and target.point is not None and target.bounds.contains(target.point)):
+    if not (target.interactable and target.raycast_top is not False and target.point is not None
+            and target.bounds.contains(target.point) and (not english or target.raycast_top is True)):
         raise SemanticGateClosed('monthly reset shop confirmation is not actionable')
     return state, target
 

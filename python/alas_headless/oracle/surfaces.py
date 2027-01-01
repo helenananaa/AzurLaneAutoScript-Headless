@@ -25,6 +25,11 @@ class ObservationSurface(Enum):
 
 RESET_SHOP_ROOT = "OverlayCamera/Overlay/UIMain/Msgbox(Clone)/window/"
 RESET_SHOP_MESSAGE = "大型作战已经重置，是否打开特别兑换商店？"
+RESET_SHOP_EN = "Operation Siren has reset. Would you like to go to the shop?"
+
+
+def reset_shop_message(oracle):
+    return RESET_SHOP_EN if oracle.fingerprint.package == "com.YoStarEN.AzurLane" else RESET_SHOP_MESSAGE
 
 # Root identities are deliberately independent of labels, sprites, card counts,
 # actionability and task context. A broken visible owner remains an obstruction.
@@ -83,7 +88,7 @@ def observation_surface_present(oracle, surface: ObservationSurface) -> bool:
         item.path == RESET_SHOP_ROOT + "msg_panel/content"
         and item.active_in_hierarchy
         and item.active_and_enabled
-        and item.text == RESET_SHOP_MESSAGE
+        and item.text == reset_shop_message(oracle)
         for item in ui.texts
     )
 

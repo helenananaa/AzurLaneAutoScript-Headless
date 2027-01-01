@@ -442,3 +442,93 @@ def test_monthly_shop_prompt_owns_navigation_while_map_is_mounted():
     for name in ('OS_CHECK', 'GOTO_MAIN', 'GOTO_MAIN_WHITE', 'RPG_HOME'):
         assert not adapter.appear(name)
     reader.click.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["ok", "blocked", "title", "requirement", "other-locale"])
+def test_english_reset_fleet_requires_its_own_labels_and_levels(case):
+    from dataclasses import replace
+    from alas_headless.adapter.en_restart import PACKAGE, COMPONENT
+    b = fleet_backend()
+    b.ui["texts"][0]["text"] = "Unknown" if case == "title" else "Select Fleet"
+    count = 0 if case == "blocked" else 4
+    condition = f"Fleets with at least 480 total level≥1（{count}）"
+    b.ui["texts"][1]["text"] = "Unknown" if case == "requirement" else condition
+    oracle = make_oracle(b)
+    if case != "other-locale":
+        for part in (b.snapshot, b.buttons, b.ui):
+            part.update(package=PACKAGE)
+        b.foreground = COMPONENT
+        oracle.fingerprint = replace(oracle.fingerprint, package=PACKAGE, component=COMPONENT)
+    if case in ("ok", "blocked"):
+        assert oracle.operation_siren_reset_fleet_ready() == (case == "ok")
+    else:
+        with pytest.raises(SemanticGateClosed):
+            oracle.operation_siren_reset_fleet_ready()
+    assert not b.taps
+
+
+@pytest.mark.parametrize("case", ["ok", "second-choice", "foreign-story", "wrong-label", "split", "purchase"])
+def test_english_reset_story_is_only_a_readonly_handoff(case):
+    from dataclasses import replace
+    from alas_headless.adapter.en_restart import PACKAGE, COMPONENT
+    from alas_headless.opsi_monthstart import en_reset_story
+    b = fleet_backend()
+    root = 'OverlayCamera/Overlay/UIOverlay/NewStoryUI(Clone)/front/dialogue/1/'
+    path = root + "options_panel/options_c/option_tpl"
+    b.buttons['buttons'][1].update(instance_id=-891)
+    b.buttons['buttons'].append(dict(make_button("option_tpl", path), instance_id=-893))
+    b.ui["texts"][0]["text"] = "Select Fleet"
+    msg = ("Operation Siren has been reset! Rewards other than Exploration rewards "
+           "can now be obtained again. Let's sortie forth!")
+    b.ui["texts"].extend([
+        make_text("Wrong" if case == "foreign-story" else msg, root + "content"),
+        make_text("Buy" if case == "wrong-label" else "Confirm", path + "/content/Text")])
+    if case == "second-choice":
+        b.buttons["buttons"].append(dict(make_button("option_tpl(Clone)", path+"(Clone)"), instance_id=-894))
+    if case == "purchase":
+        b.buttons["buttons"].append(make_button("pay", "OverlayCamera/Overlay/UIMain/Msgbox(Clone)/pay"))
+    b.buttons["button_count"] = len(b.buttons["buttons"])
+    b.ui["text_count"] = len(b.ui["texts"])
+    if case == "split":
+        b.ui["generation"] += 1
+    for part in (b.snapshot, b.buttons, b.ui):
+        part.update(package=PACKAGE)
+    b.foreground = COMPONENT
+    reader = make_oracle(b)
+    reader.fingerprint = replace(reader.fingerprint, package=PACKAGE, component=COMPONENT)
+    proof = en_reset_story(reader, reader.read_state(), reader.read_ui_state())
+    assert bool(proof) == (case == "ok")
+    assert not b.taps
+
+
+@pytest.mark.parametrize("case", ["match", "wrong-title", "covered", "extra", "price", "different-question"])
+def test_english_reset_exchange_routes_only_a_verified_navigation_question(case):
+    from dataclasses import replace
+    from alas_headless.adapter.en_restart import COMPONENT, PACKAGE
+    from alas_headless.oracle.surfaces import RESET_SHOP_EN, RESET_SHOP_ROOT
+    root = RESET_SHOP_ROOT
+    ok = root + "button_container/custom_button_1(Clone)"
+    cancel = root + "button_container/custom_button_2(Clone)"
+    buttons = [make_button("custom_button_1(Clone)", ok, raycast_top=case != "covered"),
+               make_button("custom_button_2(Clone)", cancel, raycast_top=True)]
+    if case == "extra":
+        buttons.append(make_button("other", root + "button_container/other"))
+    b = FakeBackend(buttons)
+    b.ui = make_ui([make_text("Buy?" if case == "different-question" else RESET_SHOP_EN,
+                              root + "msg_panel/content"),
+                    make_text("Sale" if case == "wrong-title" else "Info", root + "top/bg/infomation/title"),
+                    make_text("Buy" if case == "price" else "Confirm", ok + "/pic"),
+                    make_text("Cancel", cancel + "/pic")])
+    b.foreground = COMPONENT
+    for raw in (b.snapshot, b.buttons, b.ui):
+        raw.update(package=PACKAGE)
+    reader = make_oracle(b)
+    reader.fingerprint = replace(reader.fingerprint, package=PACKAGE, component=COMPONENT)
+    if case == "match":
+        assert reader.operation_siren_reset_shop_visible()
+    elif case == "different-question":
+        assert not reader.operation_siren_reset_shop_visible()
+    else:
+        with pytest.raises(SemanticGateClosed):
+            reader.operation_siren_reset_shop_visible()
+    assert not b.taps
