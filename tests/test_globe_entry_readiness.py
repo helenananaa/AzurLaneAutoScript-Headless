@@ -65,3 +65,32 @@ def test_globe_entry_rejects_foreground_loss_without_another_input():
         o.click_operation_siren_globe()
     assert len(b.taps) == 1
     o.operation_siren_globe_state.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["advanced", "stale", "replaced", "loading", "foreground"])
+def test_zone_handoff_waits_before_one_globe_click_only(case):
+    b, oracle = setup_entry()
+    target = b.buttons["buttons"][0]
+    target["instance_id"] = -18162
+    cover = make_button("Loading(Clone)", "OverlayCamera/Overlay/UIOverlay/Loading(Clone)")
+    b.buttons = make_buttons([target, cover])
+    oracle.operation_siren_globe_state = Mock(return_value=object())
+    def advance(_):
+        if b.taps:
+            return
+        if case == "foreground":
+            b.foreground = "other"
+        if case == "replaced":
+            target["instance_id"] -= 1
+        gen = 10 if case == "stale" else 11
+        b.snapshot = make_snapshot(generation=gen)
+        b.buttons = make_buttons([target, cover] if case == "loading" else [target], generation=gen)
+        b.ui["generation"] = gen
+    oracle._sleep = advance
+    if case == "advanced":
+        assert oracle.click_operation_siren_globe().generation == 11
+        assert len(b.taps) == 1
+    else:
+        with pytest.raises(SemanticGateClosed):
+            oracle.click_operation_siren_globe()
+        assert not b.taps

@@ -111,6 +111,36 @@ class OpsiGlobeOracle:
         self.operation_siren_state()
         state = self.read_state()
         target = self._unique(state, "os/map/globe")
+        # A zone transfer can publish the local map before the loading
+        # overlay has left. Wait only for that exact blocker, before input.
+        blockers = self._blocking_rules(state, "os/map/globe")
+        if blockers and all(rule.blocker_id == "loading" for rule in blockers):
+            original, owner = state, target.raw.get("instance_id")
+            if type(owner) is not int or not owner:
+                raise SemanticInputBlocked("os/map/globe", state.generation, ["loading"])
+            for _ in range(32):
+                self._sleep(.25)
+                if self._foreground_component() != self.fingerprint.component:
+                    raise SemanticGateClosed("game activity is not top-resumed")
+                current = self.read_state()
+                if (current.generation < state.generation or current.scene_handle != original.scene_handle
+                        or current.snapshot["pid"] != original.snapshot["pid"]):
+                    raise SemanticGateClosed("world map owner changed during loading")
+                state = current
+                blockers = self._blocking_rules(state, "os/map/globe")
+                if any(b.blocker_id != "loading" for b in blockers):
+                    raise SemanticInputBlocked("os/map/globe", state.generation,
+                                               [b.blocker_id for b in blockers])
+                if not blockers and state.generation > original.generation:
+                    self.operation_siren_state()
+                    state = self.read_state()
+                    target = self._unique(state, "os/map/globe")
+                    if (target.raw.get("instance_id") != owner or state.scene_handle != original.scene_handle
+                            or state.snapshot["pid"] != original.snapshot["pid"] or state.generation < current.generation):
+                        raise SemanticGateClosed("world map entrance changed during loading")
+                    break
+            else:
+                raise SemanticInputBlocked("os/map/globe", state.generation, ["loading"])
         if not (
             target.active_in_hierarchy
             and target.active_and_enabled
