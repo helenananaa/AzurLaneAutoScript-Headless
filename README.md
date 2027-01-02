@@ -14,7 +14,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[快速开始](#快速开始) · [版本下载](https://github.com/helenananaa/AzurLaneAutoScript-Headless/releases) · [任务支持](#任务支持) · [使用指南](docs/operator-webui.zh-CN.md) · [常见问题](#常见问题)
+[快速开始](#快速开始) · [版本下载](https://github.com/helenananaa/AzurLaneAutoScript-Headless/releases) · [任务支持](#任务支持) · [使用指南](docs/operator-webui.zh-CN.md) · [常见问题](#常见问题) · [贡献指南](#贡献指南)
 
 </div>
 
@@ -179,7 +179,25 @@ https://github.com/helenananaa/AzurLaneAutoScript-Headless/blob/main/docs/ai-set
 
 维护者手头的设备有限，有些问题只能在特定环境下复现，无法承诺修复时间。如果你在自己的设备上解决了问题，尤其欢迎提交关联该 Issue 的 [Pull Request](https://github.com/helenananaa/AzurLaneAutoScript-Headless/pulls)，说明改了什么、如何验证。暂时无法复现的问题可能会标记为 `help wanted`，欢迎有相同环境的用户帮忙复测、补充文档或修复代码。
 
-## 参与开发
+## 贡献指南
+
+ALAS Headless 以 [AzurLaneAutoScript（ALAS）](https://github.com/LmeSzinc/AzurLaneAutoScript) 为上游，主要适配无渲染环境下的感知层和输入层，复用原版 ALAS 的游戏决策逻辑。我们通过跟踪上游更新引入新功能和通用修复。
+
+### 开发原则
+
+- 优先复用原版 ALAS 的任务状态机、调度、导航和战斗逻辑，避免在适配层独立维护另一套游戏状态机。
+- 欢迎改进无渲染适配、运行环境兼容性、性能、异常恢复、调度可靠性和用户体验。
+- 如果确实需要调整游戏控制流程，请在 PR 中说明 Headless 的具体适配需求，尽量缩小与上游的差异，并提供回归测试或离线回放。详见[开发规范](AGENTS.md#runtime-ownership)。
+
+### Issue 和 Pull Request 应该提交到哪里？
+
+- 如果游戏决策或任务流程的问题**在原版 ALAS 中也能复现**，请将 Issue 或修复 PR 提交到[上游仓库](https://github.com/LmeSzinc/AzurLaneAutoScript)。本仓库原则上不独立维护此类通用修复或功能更新。
+- 如果问题**仅在 Headless 中出现**，请向[本仓库提交 Issue](https://github.com/helenananaa/AzurLaneAutoScript-Headless/issues/new/choose) 或修复 PR，并附上运行环境、复现步骤和脱敏日志。
+- 如果**暂时无法判断问题来源**，欢迎先在本仓库反馈，我们一起排查。向本仓库反馈无需先在原版中复现。
+
+ALAS Headless 是独立维护的衍生项目。上游维护者没有为 Headless 提供适配、兼容性保障或技术支持的义务。**向上游报告故障前，请先在未经 Headless 修改的原版 ALAS 中确认能够复现。请勿向上游提交 Headless 特有的问题或适配请求。**
+
+### 参与开发
 
 - [架构](docs/architecture.md) · [Python 适配层](python/alas_headless) · [ANGLE 补丁](patches/angle) · [Unity 观察器](overlays/angle-g3) · [验证项目](unity/HeadlessContract)
 - [ALAS 接入](integration/alas/README.md) · [上游版本](integration/alas/upstream-lock.json) · [适配任务表](docs/alas-adaptation-task-board.zh-CN.md) · [Web 配置核验](docs/web-task-validation.zh-CN.md)

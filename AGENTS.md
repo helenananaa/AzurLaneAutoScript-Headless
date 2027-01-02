@@ -2,11 +2,31 @@
 
 ## Runtime ownership
 
-Run the Azur Lane Unity client with ANGLE NULL. ALAS owns scheduling,
-navigation, combat, recovery, retries and task outcomes. Adapt its observation,
-OCR, template and input ports to typed Unity state. Keep task logic in ALAS.
-A semantic screenshot refreshes an immutable frame. Never synthesize pixels
-or use screenshot, OCR, approximate coordinate or generic input fallbacks.
+Use upstream ALAS as the baseline for game decisions. Reuse its task state
+machines, scheduler, priorities, navigation, combat and completion criteria
+by default. Preserve the user's ALAS configuration for purchases, filters,
+resource allocation and stop conditions. Keep one implementation of each
+game workflow. Do not build a parallel task engine in the adapter.
+
+Run the Azur Lane Unity client with ANGLE NULL. Headless adapts observation,
+OCR, template and input ports to typed Unity state. A semantic screenshot
+refreshes an immutable frame. Never synthesize pixels or use screenshot, OCR,
+approximate coordinate or generic input fallbacks.
+
+When behavior diverges, check observation, timing and input mappings first.
+If a verified runtime difference or upstream defect requires a state-machine
+change, make the smallest change in the ALAS integration. Explain the
+divergence and cover the affected path with a regression test or replay.
+Never bypass a missing mapping by changing the task's goal or declaring
+success.
+
+Headless owns instance management, remote connections, diagnostics and
+offline replay. It may extend ALAS retries, recovery and scheduling to
+improve reliability. Respect the user's error-handling settings. Isolate,
+defer or disable a failing task when safe so independent tasks can continue.
+Stop the template if failures are widespread or safe continuation cannot
+be verified. Log the affected task, cause and recovery decision, including
+any automatic disablement. Never repeat an action whose effects are uncertain.
 
 ## Live operations
 
